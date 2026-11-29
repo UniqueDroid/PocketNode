@@ -79,4 +79,8 @@
     <string name="thermal_shutdown">Abschaltung</string>
     <string name="overview_battery">Die Akku-Optimierung ist aktiv. Android kann den Server im Hintergrund drosseln oder beenden.</string>
     <string name="overview_battery_action">Uneingeschränkt erlauben</string>
+    <string name="settings_autostart">Nach Neustart starten (wenn er lief)</string>
+    <string name="settings_idle_unload">Modell im Leerlauf entladen</string>
+    <string name="settings_idle_off">Nie</string>
+    <string name="settings_idle_minutes">%1$d Min.</string>
 </resources>

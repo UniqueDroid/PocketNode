@@ -43,6 +43,8 @@ data class EngineState(
     val lastError: String? = null,
     /** Tokens pro Sekunde der letzten abgeschlossenen Generierung, gemessen ab dem ersten Token. */
     val lastTokensPerSecond: Double? = null,
+    /** Zählt beendete Generierungen. Lässt Beobachter Aktivität erkennen, auch wenn sie Zwischenzustände verpassen. */
+    val finished: Long = 0,
 )
 
 /**
@@ -112,7 +114,7 @@ class EngineManager(
                 }
             } finally {
                 abortWith = null
-                mutableState.update { it.copy(running = false) }
+                mutableState.update { it.copy(running = false, finished = it.finished + 1) }
                 engineLock.unlock()
             }
         } finally {
@@ -131,6 +133,14 @@ class EngineManager(
     suspend fun load(modelId: String): LoadedModel = engineLock.withLock {
         val file = catalog.find(modelId) ?: throw EngineException.ModelNotFound(modelId)
         loadLocked(file)
+    }
+
+    /** Entlädt nur, wenn keine Anfrage läuft oder wartet. Liefert, ob entladen wurde. */
+    suspend fun unloadIfIdle(): Boolean = engineLock.withLock {
+        if (admitted.get() > 0 || mutableState.value.loaded == null) return@withLock false
+        backend.unload()
+        mutableState.update { it.copy(loaded = null) }
+        true
     }
 
     suspend fun unload() = engineLock.withLock {

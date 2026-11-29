@@ -48,6 +48,10 @@ class SettingsViewModel(
 
     fun setCors(value: Boolean): Job = viewModelScope.launch { changeAndRestart { it.copy(corsEnabled = value) } }
 
+    fun setIdleUnloadMinutes(minutes: Int): Job = viewModelScope.launch { changeAndRestart { it.copy(idleUnloadMinutes = minutes) } }
+
+    fun setAutostart(value: Boolean): Job = viewModelScope.launch { store.update { it.copy(autostart = value) } }
+
     fun setAuthDisabled(value: Boolean): Job = viewModelScope.launch { store.update { it.copy(authDisabled = value) } }
 
     fun regenerateApiKey(): Job = viewModelScope.launch { store.regenerateApiKey() }

@@ -81,4 +81,8 @@
     <string name="thermal_shutdown">shutdown</string>
     <string name="overview_battery">Battery optimisation is on. Android may slow down or stop the server in the background.</string>
     <string name="overview_battery_action">Allow unrestricted</string>
+    <string name="settings_autostart">Start after reboot (if it was running)</string>
+    <string name="settings_idle_unload">Unload model when idle</string>
+    <string name="settings_idle_off">Never</string>
+    <string name="settings_idle_minutes">%1$d min</string>
 </resources>

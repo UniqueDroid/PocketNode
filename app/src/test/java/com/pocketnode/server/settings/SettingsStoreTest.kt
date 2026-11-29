@@ -96,4 +96,22 @@ class SettingsStoreTest {
         assertEquals(AcceleratorPreference.AUTO, s.accelerator)
         assertEquals(null, s.selectedModel)
     }
+
+    @Test
+    fun `autostart and idle unload default to off`() = runTest {
+        val s = store().current()
+        assertFalse(s.autostart)
+        assertEquals(0, s.idleUnloadMinutes)
+    }
+
+    @Test
+    fun `idle unload minutes outside 0 to 240 are rejected`() = runTest {
+        val store = store()
+        for (minutes in listOf(-1, 241, 10_000)) {
+            assertFailsWith<IllegalArgumentException> { store.update { it.copy(idleUnloadMinutes = minutes) } }
+        }
+        store.update { it.copy(idleUnloadMinutes = 240, autostart = true) }
+        assertEquals(240, store.current().idleUnloadMinutes)
+        assertTrue(store.current().autostart)
+    }
 }

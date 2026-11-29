@@ -16,6 +16,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -83,6 +84,19 @@ fun SettingsScreen(viewModel: SettingsViewModel, modifier: Modifier = Modifier) 
 
         SwitchRow(stringResource(R.string.settings_auto_switch), current.autoSwitch) { viewModel.setAutoSwitch(it) }
         SwitchRow(stringResource(R.string.settings_cors), current.corsEnabled) { viewModel.setCors(it) }
+        SwitchRow(stringResource(R.string.settings_autostart), current.autostart) { viewModel.setAutostart(it) }
+        Text(stringResource(R.string.settings_idle_unload))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            IDLE_UNLOAD_CHOICES.forEach { minutes ->
+                FilterChip(
+                    selected = current.idleUnloadMinutes == minutes,
+                    onClick = { viewModel.setIdleUnloadMinutes(minutes) },
+                    label = {
+                        Text(if (minutes == 0) stringResource(R.string.settings_idle_off) else stringResource(R.string.settings_idle_minutes, minutes))
+                    },
+                )
+            }
+        }
         SwitchRow(stringResource(R.string.settings_auth_off), current.authDisabled) { off ->
             if (off) confirm = Confirm.AuthOff else viewModel.setAuthDisabled(false)
         }
@@ -122,3 +136,5 @@ private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Un
         Switch(checked = checked, onCheckedChange = onChange)
     }
 }
+
+private val IDLE_UNLOAD_CHOICES = listOf(0, 15, 30, 60, 120)

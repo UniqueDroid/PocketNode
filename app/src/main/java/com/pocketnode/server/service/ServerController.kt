@@ -7,6 +7,7 @@ import com.pocketnode.server.engine.Accelerator
 import com.pocketnode.server.engine.EngineConfig
 import com.pocketnode.server.engine.EngineException
 import com.pocketnode.server.engine.EngineManager
+import com.pocketnode.server.engine.IdleUnloader
 import com.pocketnode.server.hardware.THERMAL_RETRY_AFTER_SECONDS
 import com.pocketnode.server.hardware.ThermalAction
 import com.pocketnode.server.hardware.ThermalLevel
@@ -137,6 +138,9 @@ class ServerController(
             }
         }
         jobs = listOf(settingsJob, mirrorJob, thermalJob)
+        if (settings.idleUnloadMinutes > 0) {
+            jobs = jobs + IdleUnloader(newEngine, settings.idleUnloadMinutes * 60_000L, scope).start()
+        }
         log.log(ServerLog.Level.INFO, "Server läuft auf Port $port", null)
 
         val selected = settings.selectedModel

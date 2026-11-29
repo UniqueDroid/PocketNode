@@ -90,4 +90,20 @@ class SettingsViewModelTest {
         assertNotEquals(old, store.current().apiKey)
         assertEquals(0, restarts)
     }
+
+    @Test
+    fun `idle unload change restarts a running server`() = runBlocking {
+        status.value = ServerStatus.Running(8080, EngineState())
+        viewModel().setIdleUnloadMinutes(30).join()
+        assertEquals(30, store.current().idleUnloadMinutes)
+        assertEquals(1, restarts)
+    }
+
+    @Test
+    fun `autostart is saved without a restart`() = runBlocking {
+        status.value = ServerStatus.Running(8080, EngineState())
+        viewModel().setAutostart(true).join()
+        assertEquals(true, store.current().autostart)
+        assertEquals(0, restarts)
+    }
 }
