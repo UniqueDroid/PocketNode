@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="432" height="432" role="img" aria-label="PocketNode App-Icon"><title>PocketNode App-Icon</title><rect width="108" height="108" rx="24" fill="#0F1F1A"/><g transform="translate(5.4 10.8) scale(1.35)">
+<rect x="12" y="4" width="34" height="56" rx="9" fill="#16302A" stroke="#2BD67B" stroke-width="2"/>
+<rect x="24" y="9" width="10" height="2.5" rx="1.25" fill="#2E4A40"/>
+<g stroke="#2BD67B" stroke-width="2.6" stroke-linecap="round"><line x1="29" y1="34" x2="21" y2="22"/><line x1="29" y1="34" x2="37" y2="21"/><line x1="29" y1="34" x2="22" y2="47"/></g>
+<line x1="29" y1="34" x2="56" y2="40" stroke="#FFB020" stroke-width="2.6" stroke-linecap="round"/>
+<circle cx="29" cy="34" r="6" fill="#2BD67B"/><circle cx="21" cy="22" r="3.2" fill="#2BD67B"/><circle cx="37" cy="21" r="3.2" fill="#2BD67B"/><circle cx="22" cy="47" r="3.2" fill="#2BD67B"/>
+<circle cx="56" cy="40" r="4.5" fill="#FFB020"/></g></svg>

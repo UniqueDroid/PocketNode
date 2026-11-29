@@ -1,4 +1,11 @@
-# PocketNode
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="branding/pocketnode-logo-dark.svg">
+    <img alt="PocketNode" src="branding/pocketnode-logo.svg" height="96">
+  </picture>
+</h1>
+
+<p align="center"><b>Your AI server, running locally on Android.</b></p>
 
 **PocketNode** turns an Android smartphone into a local, hardware-aware LLM inference server with an OpenAI-compatible HTTP API, foreground service persistence, and GPU acceleration.
 
