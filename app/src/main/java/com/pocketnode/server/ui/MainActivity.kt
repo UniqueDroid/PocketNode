@@ -91,6 +91,7 @@ private enum class Tab(val label: Int, val icon: Int) {
     Overview(R.string.tab_overview, android.R.drawable.ic_menu_info_details),
     Models(R.string.tab_models, android.R.drawable.ic_menu_agenda),
     Settings(R.string.tab_settings, android.R.drawable.ic_menu_preferences),
+    Diagnosis(R.string.tab_diagnosis, android.R.drawable.ic_menu_manage),
 }
 
 @Composable
@@ -126,6 +127,7 @@ private fun PocketNodeUi(factory: ViewModelProvider.Factory) {
             Tab.Overview -> OverviewScreen(viewModel(factory = factory), modifier)
             Tab.Models -> ModelsScreen(viewModel(factory = factory), modifier)
             Tab.Settings -> SettingsScreen(viewModel(factory = factory), modifier)
+            Tab.Diagnosis -> DiagnosisScreen(modifier)
         }
     }
 }

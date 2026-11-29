@@ -94,4 +94,16 @@
     <string name="msg_download_rejected">Download nicht gestartet: %1$s</string>
     <string name="msg_downloaded">%1$s heruntergeladen.</string>
     <string name="msg_download_failed">Download von %1$s fehlgeschlagen: %2$s</string>
+    <string name="tab_diagnosis">Diagnose</string>
+    <string name="diag_soc">SoC: %1$s</string>
+    <string name="diag_cores">CPU-Kerne: %1$d · empfohlene Threads: %2$d</string>
+    <string name="diag_addresses">Adressen: %1$s</string>
+    <string name="diag_local_network">Berechtigung lokales Netz: %1$s</string>
+    <string name="diag_battery_exempt">Akku uneingeschränkt: %1$s</string>
+    <string name="diag_thermal">Thermik-Status: %1$s</string>
+    <string name="diag_copy">Kopieren</string>
+    <string name="diag_log">Protokoll</string>
+    <string name="diag_log_empty">Noch keine Einträge.</string>
+    <string name="yes">ja</string>
+    <string name="no">nein</string>
 </resources>
