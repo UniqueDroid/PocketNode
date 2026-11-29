@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Markenfarben aus branding/README.md -->
+    <color name="pocketnode_ink">#0F1F1A</color>
+    <color name="pocketnode_green_dark">#0B8A4E</color>
+</resources>

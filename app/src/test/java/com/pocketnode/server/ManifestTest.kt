@@ -16,4 +16,16 @@ class ManifestTest {
     fun `manifest declares local network access`() {
         assertTrue("android.permission.ACCESS_LOCAL_NETWORK" in manifest)
     }
+
+    @Test
+    fun `manifest uses the pocketnode launcher icon`() {
+        assertTrue("android:icon=\"@mipmap/ic_launcher\"" in manifest)
+        assertTrue(File("src/main/res/mipmap-anydpi/ic_launcher.xml").readText().contains("<monochrome"))
+    }
+
+    @Test
+    fun `notification uses the pocketnode status icon`() {
+        val service = File("src/main/java/com/pocketnode/server/service/PocketNodeService.kt").readText()
+        assertTrue("R.drawable.ic_stat_pocketnode" in service)
+    }
 }

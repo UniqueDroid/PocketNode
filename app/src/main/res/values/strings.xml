@@ -68,4 +68,5 @@
     <string name="cancel">Cancel</string>
     <string name="overview_local_network">Local network access is not allowed. Devices on your network cannot reach the server; only routed networks work. Allow \"Nearby devices\" in the app settings.</string>
     <string name="overview_local_network_action">Open app settings</string>
+    <string name="tagline" translatable="false">Your AI server, running locally on Android.</string>
 </resources>

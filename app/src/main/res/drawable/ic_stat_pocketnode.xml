@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Benachrichtigungssymbol (einfarbig), nach branding/pocketnode-mark.svg. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="64" android:viewportHeight="64">
+    <group>
+        <path android:pathData="M21,4 H37 A9,9 0 0 1 46,13 V51 A9,9 0 0 1 37,60 H21 A9,9 0 0 1 12,51 V13 A9,9 0 0 1 21,4 Z" android:strokeColor="#FFFFFFFF" android:strokeWidth="3" />
+        <path android:pathData="M29,34 L21,22 M29,34 L37,21 M29,34 L22,47 M29,34 L56,40" android:strokeColor="#FFFFFFFF" android:strokeWidth="2.6" android:strokeLineCap="round" />
+        <path android:pathData="M23,34 A6,6 0 1 0 35,34 A6,6 0 1 0 23,34 Z M17.8,22 A3.2,3.2 0 1 0 24.2,22 A3.2,3.2 0 1 0 17.8,22 Z M33.8,21 A3.2,3.2 0 1 0 40.2,21 A3.2,3.2 0 1 0 33.8,21 Z M18.8,47 A3.2,3.2 0 1 0 25.2,47 A3.2,3.2 0 1 0 18.8,47 Z M51.5,40 A4.5,4.5 0 1 0 60.5,40 A4.5,4.5 0 1 0 51.5,40 Z" android:fillColor="#FFFFFFFF" />
+    </group>
+</vector>
