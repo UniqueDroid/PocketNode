@@ -30,6 +30,7 @@ fun Throwable.toApiError(): ApiError = when (this) {
     is EngineException.NoModelAvailable -> ApiError(503, SERVER_ERROR, "no_model", message!!)
     is EngineException.ModelLoadFailed -> ApiError(503, SERVER_ERROR, "model_load_failed", message!!)
     is EngineException.Unavailable -> ApiError(503, SERVER_ERROR, "unavailable", message!!, retryAfterSeconds)
+    is EngineException.InsufficientMemory -> ApiError(503, SERVER_ERROR, "insufficient_memory", message!!)
     is EngineException.TooHot -> ApiError(503, SERVER_ERROR, "too_hot", message!!, retryAfterSeconds)
     is EngineException.ContextLengthExceeded -> ApiError(400, INVALID_REQUEST, "context_length_exceeded", message!!)
     is SerializationException, is BadRequestException ->

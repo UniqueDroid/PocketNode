@@ -20,6 +20,9 @@ sealed class EngineException(message: String, cause: Throwable? = null) : Except
     class Unavailable(val reason: String, val retryAfterSeconds: Int) :
         EngineException(reason)
 
+    class InsufficientMemory(val modelId: String, val requiredMb: Long, val availableMb: Long) :
+        EngineException("Zu wenig freier Speicher für '$modelId': $requiredMb MB nötig, $availableMb MB frei")
+
     class TooHot(val retryAfterSeconds: Int) :
         EngineException("Das Gerät ist zu heiß")
 

@@ -11,7 +11,10 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import com.pocketnode.server.hardware.requiredMemoryBytes
 import java.util.concurrent.atomic.AtomicInteger
+
+private const val MIB = 1024L * 1024
 
 /** Entscheidet vor dem Einreihen, ob eine Anfrage angenommen wird (z. B. Thermik in Stufe 3). */
 fun interface AdmissionGate {
@@ -52,6 +55,8 @@ class EngineManager(
     private val config: EngineConfig = EngineConfig(),
     private val gate: AdmissionGate = AdmissionGate.Open,
     private val nanoTime: () -> Long = System::nanoTime,
+    /** Freier Arbeitsspeicher in Bytes; `null` schaltet die Prüfung vor dem Laden ab. */
+    private val availableMemoryBytes: () -> Long? = { null },
 ) {
     private val mutableState = MutableStateFlow(EngineState())
     val state: StateFlow<EngineState> = mutableState.asStateFlow()
@@ -153,7 +158,20 @@ class EngineManager(
     }
 
     /** Nur mit gehaltenem [engineLock] aufrufen. */
+    /** Wirft [EngineException.InsufficientMemory], ohne etwas zu entladen. Nur mit gehaltenem [engineLock]. */
+    private fun checkMemory(file: ModelFile) {
+        val free = availableMemoryBytes() ?: return
+        // Das geladene Modell wird vor dem Laden entladen, sein Speicher zählt deshalb als frei.
+        val reclaimable = mutableState.value.loaded?.let { loaded -> catalog.find(loaded.id)?.let(::requiredMemoryBytes) } ?: 0L
+        val available = free + reclaimable
+        val required = requiredMemoryBytes(file)
+        if (required > available) {
+            throw EngineException.InsufficientMemory(file.id, required / MIB, available / MIB)
+        }
+    }
+
     private suspend fun loadLocked(file: ModelFile): LoadedModel {
+        checkMemory(file)
         try {
             if (mutableState.value.loaded != null) backend.unload()
             mutableState.update { it.copy(loaded = null, loading = file.id) }

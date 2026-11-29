@@ -304,4 +304,13 @@ class ModuleTest {
         }.json()
         assertEquals("m1", body.getValue("model").jsonPrimitive.content)
     }
+
+    @Test
+    fun `insufficient memory returns 503 with numbers and no path`() {
+        val fixture = ApiFixture(availableMemoryBytes = { 1L })
+        fixture.run {
+            val message = client.post("/v1/chat/completions") { chat() }.assertError(503, "server_error", "insufficient_memory")
+            assertTrue("MB" in message && "/models" !in message, message)
+        }
+    }
 }

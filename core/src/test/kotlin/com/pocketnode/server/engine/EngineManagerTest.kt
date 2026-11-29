@@ -317,4 +317,42 @@ class EngineManagerTest {
         manager.abortRunning(EngineException.TooHot(30))
         assertEquals(fullText, manager.generate(null, request).text())
     }
+
+    private val mib = 1024L * 1024
+    private val bigCatalog = InMemoryModelCatalog(
+        listOf(ModelFile("klein", "/klein", 1000 * mib), ModelFile("gross", "/gross", 4000 * mib)),
+    )
+
+    @Test
+    fun `too large model is rejected and the old model stays loaded`() = runTest {
+        val backend = FakeBackend()
+        // klein braucht 1712 MiB, gross 5312 MiB. Frei: 3000 MiB, mit klein entladen 4712 MiB.
+        val manager = EngineManager(backend, bigCatalog, availableMemoryBytes = { 3000 * mib })
+        manager.generate("klein", request).text()
+        val error = assertFailsWith<EngineException.InsufficientMemory> { manager.generate("gross", request).toList() }
+        assertEquals("gross", error.modelId)
+        assertEquals(5312, error.requiredMb)
+        assertEquals(4712, error.availableMb)
+        assertEquals("klein", manager.state.value.loaded?.id)
+        assertEquals(listOf("klein"), backend.loadCalls)
+        assertEquals(0, backend.unloadCalls)
+        assertEquals(fullText, manager.generate("klein", request).text())
+    }
+
+    @Test
+    fun `memory of the loaded model counts as available for a switch`() = runTest {
+        val backend = FakeBackend()
+        // Frei: 3700 MiB. gross braucht 5312 MiB; mit entladenem klein (1712 MiB) sind es 5412 MiB.
+        val manager = EngineManager(backend, bigCatalog, availableMemoryBytes = { 3700 * mib })
+        manager.generate("klein", request).text()
+        manager.generate("gross", request).text()
+        assertEquals("gross", manager.state.value.loaded?.id)
+    }
+
+    @Test
+    fun `no memory source means no check`() = runTest {
+        val manager = EngineManager(FakeBackend(), bigCatalog)
+        manager.generate("gross", request).text()
+        assertEquals("gross", manager.state.value.loaded?.id)
+    }
 }

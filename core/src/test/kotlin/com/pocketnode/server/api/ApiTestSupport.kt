@@ -33,11 +33,12 @@ class ApiFixture(
     apiKey: String? = TEST_KEY,
     cors: Boolean = false,
     streamWriteTimeoutMs: Long = 30_000,
+    availableMemoryBytes: () -> Long? = { null },
 ) {
     val catalog = InMemoryModelCatalog(
         listOf(ModelFile("m1", "/models/m1.litertlm", 1), ModelFile("m2", "/models/m2.litertlm", 1)),
     )
-    val engine = EngineManager(backend, catalog, config, gate)
+    val engine = EngineManager(backend, catalog, config, gate, availableMemoryBytes = availableMemoryBytes)
     /** Alles, was der Server protokolliert hat. */
     val logs = CopyOnWriteArrayList<LogEntry>()
     val deps = ApiDeps(
