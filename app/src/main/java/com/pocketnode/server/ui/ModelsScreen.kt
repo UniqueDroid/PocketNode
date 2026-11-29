@@ -82,10 +82,14 @@ fun ModelsScreen(viewModel: ModelsViewModel, modifier: Modifier = Modifier) {
             OutlinedButton(onClick = { showDownload = true }) { Text(stringResource(R.string.models_download)) }
         }
         state.downloads.forEach { (id, p) ->
-            Text(
-                if (p.totalBytes > 0) stringResource(R.string.models_downloading_of, id, (p.bytes / MIB).toInt(), (p.totalBytes / MIB).toInt())
-                else stringResource(R.string.models_downloading, id, (p.bytes / MIB).toInt()),
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (p.totalBytes > 0) stringResource(R.string.models_downloading_of, id, (p.bytes / MIB).toInt(), (p.totalBytes / MIB).toInt())
+                    else stringResource(R.string.models_downloading, id, (p.bytes / MIB).toInt()),
+                    Modifier.weight(1f),
+                )
+                TextButton(onClick = { viewModel.cancelDownload(id) }) { Text(stringResource(R.string.cancel)) }
+            }
             if (p.totalBytes > 0) LinearProgressIndicator(progress = { p.bytes.toFloat() / p.totalBytes }, modifier = Modifier.fillMaxWidth())
             else LinearProgressIndicator(Modifier.fillMaxWidth())
         }

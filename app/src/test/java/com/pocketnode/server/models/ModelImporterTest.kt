@@ -111,4 +111,13 @@ class ModelImporterTest {
         assertEquals(ModelImporter.Result.Imported("a_b"), result)
         assertEquals(listOf("a_b"), com.pocketnode.server.engine.DirectoryModelCatalog(models).list().map { it.id })
     }
+
+    @Test
+    fun `part files of running downloads are kept`() {
+        models.mkdirs()
+        File(models, "laeuft.litertlm.part").writeBytes(bytes(10))
+        File(models, "rest.litertlm.part").writeBytes(bytes(10))
+        ModelImporter(models, keepParts = setOf("laeuft.litertlm.part"))
+        assertEquals(listOf("laeuft.litertlm.part"), models.list()!!.toList())
+    }
 }

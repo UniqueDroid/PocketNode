@@ -32,8 +32,9 @@ class AppContainer(context: Context) {
     val engineCacheDir: File = File(appContext.cacheDir, "litert").apply { mkdirs() }
 
     val catalog = DirectoryModelCatalog(modelsDir)
-    val importer = ModelImporter(modelsDir)
+    // Erst die Downloads übernehmen, dann aufräumen: Teildateien laufender Downloads bleiben.
     val downloader = ModelDownloader(appContext, modelsDir)
+    val importer = ModelImporter(modelsDir, keepParts = downloader.ownedPartNames())
     val deviceInfo = DeviceInfo(appContext)
     val eventLog = EventLog()
     val thermalMonitor = ThermalMonitor(appContext)

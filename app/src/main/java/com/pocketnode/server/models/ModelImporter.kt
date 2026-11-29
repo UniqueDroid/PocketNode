@@ -13,10 +13,14 @@ const val PART_SUFFIX = ".part"
 private const val BUFFER_BYTES = 64 * 1024
 
 /** Kopiert Modelldateien in den Modellordner. Halbe Dateien landen nie unter ihrem endgültigen Namen. */
-class ModelImporter(private val modelsDir: File) {
+class ModelImporter(
+    private val modelsDir: File,
+    /** Teildateien laufender Downloads, die beim Aufräumen bleiben. */
+    keepParts: Set<String> = emptySet(),
+) {
     init {
         // Reste abgebrochener Importe und Downloads, z. B. nach einem Absturz.
-        modelsDir.listFiles { f -> f.isFile && f.name.endsWith("$EXTENSION$PART_SUFFIX", ignoreCase = true) }
+        modelsDir.listFiles { f -> f.isFile && f.name.endsWith("$EXTENSION$PART_SUFFIX", ignoreCase = true) && f.name !in keepParts }
             ?.forEach { it.delete() }
     }
 

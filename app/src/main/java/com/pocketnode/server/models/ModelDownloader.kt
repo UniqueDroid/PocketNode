@@ -22,6 +22,22 @@ sealed interface DownloadResult {
 
 enum class DownloadStatus { RUNNING, DONE, NAME_TAKEN, FAILED }
 
+/** Was mit einem Download geschieht, den ein früherer App-Prozess gestartet hat. */
+enum class AdoptAction { FINISH, RESUME, DROP }
+
+fun adoptAction(status: Int): AdoptAction = when (status) {
+    DownloadManager.STATUS_SUCCESSFUL -> AdoptAction.FINISH
+    DownloadManager.STATUS_FAILED -> AdoptAction.DROP
+    else -> AdoptAction.RESUME
+}
+
+/** Modell-ID aus `<id>.litertlm.part`, oder null, wenn der Name nicht passt. */
+fun modelIdFromPartName(name: String): String? {
+    val suffix = "$MODEL_EXTENSION$PART_SUFFIX"
+    if (!name.endsWith(suffix) || sanitizeModelFileName(name) != name) return null
+    return name.dropLast(suffix.length).takeIf { it.isNotEmpty() }
+}
+
 /** [totalBytes] ist −1, solange der Server die Größe nicht genannt hat. */
 data class DownloadProgress(val bytes: Long, val totalBytes: Long, val status: DownloadStatus, val reason: String? = null)
 
@@ -32,7 +48,7 @@ data class DownloadProgress(val bytes: Long, val totalBytes: Long, val status: D
 class ModelDownloader(context: Context, private val modelsDir: File) {
     private val appContext = context.applicationContext
     private val manager = appContext.getSystemService(DownloadManager::class.java)
-    /** DownloadManager-ID → Modell-ID. Lebt nur im Speicher; nach einem Neustart räumt der ModelImporter die Teildatei weg. */
+    /** DownloadManager-ID → Modell-ID. Nach einem Neustart des Prozesses aus dem DownloadManager wiederhergestellt. */
     private val active = mutableMapOf<Long, String>()
     private val mutableProgress = MutableStateFlow<Map<String, DownloadProgress>>(emptyMap())
     val progress: StateFlow<Map<String, DownloadProgress>> = mutableProgress.asStateFlow()
@@ -48,6 +64,39 @@ class ModelDownloader(context: Context, private val modelsDir: File) {
         ContextCompat.registerReceiver(
             appContext, receiver, IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE), ContextCompat.RECEIVER_EXPORTED,
         )
+        adoptEarlierDownloads()
+    }
+
+    /** Teildateien, die zu laufenden Downloads gehören. Der ModelImporter lässt sie beim Aufräumen stehen. */
+    @Synchronized
+    fun ownedPartNames(): Set<String> = active.values.map { "$it$MODEL_EXTENSION$PART_SUFFIX" }.toSet()
+
+    /**
+     * Der DownloadManager lädt weiter, auch wenn Android den App-Prozess beendet. Beim Start werden
+     * fertige Downloads übernommen, laufende wieder verfolgt und fehlgeschlagene entfernt.
+     */
+    @Synchronized
+    private fun adoptEarlierDownloads() {
+        val rows = runCatching { queryAll() }.getOrDefault(emptyList())
+        rows.forEach { (downloadId, title) ->
+            val id = modelIdFromPartName("$title$PART_SUFFIX") ?: return@forEach
+            active[downloadId] = id
+            when (adoptAction(query(downloadId)?.status ?: DownloadManager.STATUS_FAILED)) {
+                AdoptAction.FINISH -> finish(downloadId)
+                AdoptAction.RESUME -> mutableProgress.update { it + (id to DownloadProgress(0, -1, DownloadStatus.RUNNING)) }
+                AdoptAction.DROP -> fail(downloadId, id, "Abgebrochen")
+            }
+        }
+    }
+
+    /** Bricht einen laufenden Download ab und löscht die Teildatei. */
+    @Synchronized
+    fun cancel(id: String) {
+        val downloadId = active.entries.firstOrNull { it.value == id }?.key ?: return
+        active.remove(downloadId)
+        manager.remove(downloadId)
+        File(modelsDir, "$id$MODEL_EXTENSION$PART_SUFFIX").delete()
+        mutableProgress.update { it - id }
     }
 
     @Synchronized
@@ -59,7 +108,7 @@ class ModelDownloader(context: Context, private val modelsDir: File) {
         modelsDir.mkdirs()
         if (!hasSpaceFor(0, modelsDir.usableSpace)) return DownloadResult.Rejected("Weniger als 1 GB Speicher frei")
         val part = File(modelsDir, "$name$PART_SUFFIX").apply { delete() }
-        val request = DownloadManager.Request(url.trim().toUri())
+        val request = DownloadManager.Request(normalizeModelUrl(url).toUri())
             .setTitle(name)
             .setDestinationUri(Uri.fromFile(part))
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
@@ -101,12 +150,17 @@ class ModelDownloader(context: Context, private val modelsDir: File) {
         val name = "$id$MODEL_EXTENSION"
         val part = File(modelsDir, "$name$PART_SUFFIX")
         val target = File(modelsDir, name)
-        val status = when {
-            target.exists() -> DownloadStatus.NAME_TAKEN.also { part.delete() }
-            part.renameTo(target) -> DownloadStatus.DONE
-            else -> DownloadStatus.FAILED.also { part.delete() }
+        // Erledigte Einträge entfernen; remove() löscht bei Erfolg auch die Datei, deshalb erst nach dem Umbenennen.
+        val isHtml = part.isFile && looksLikeHtml(part.inputStream().use { input -> ByteArray(HEAD_BYTES).let { it.copyOf(input.read(it).coerceAtLeast(0)) } })
+        val (status, reason) = when {
+            !part.isFile -> DownloadStatus.FAILED to "Datei fehlt"
+            isHtml -> DownloadStatus.FAILED.also { part.delete() } to "Der Link liefert eine Webseite statt einer Modelldatei"
+            target.exists() -> DownloadStatus.NAME_TAKEN.also { part.delete() } to null
+            part.renameTo(target) -> DownloadStatus.DONE to null
+            else -> DownloadStatus.FAILED.also { part.delete() } to "Umbenennen fehlgeschlagen"
         }
-        mutableProgress.update { it + (id to DownloadProgress(row.bytes, row.total, status)) }
+        manager.remove(downloadId)
+        mutableProgress.update { it + (id to DownloadProgress(row.bytes, row.total, status, reason)) }
     }
 
     private fun fail(downloadId: Long, id: String, reason: String) {
@@ -115,6 +169,16 @@ class ModelDownloader(context: Context, private val modelsDir: File) {
         File(modelsDir, "$id$MODEL_EXTENSION$PART_SUFFIX").delete()
         mutableProgress.update { it + (id to DownloadProgress(0, -1, DownloadStatus.FAILED, reason)) }
     }
+
+    /** Alle Downloads dieser App: ID und Titel (der Dateiname `<id>.litertlm`). */
+    private fun queryAll(): List<Pair<Long, String>> =
+        manager.query(DownloadManager.Query())?.use { c ->
+            buildList {
+                while (c.moveToNext()) {
+                    add(c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_ID)) to c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TITLE)).orEmpty())
+                }
+            }
+        }.orEmpty()
 
     private data class Row(val status: Int, val bytes: Long, val total: Long, val reason: Int)
 
@@ -131,5 +195,6 @@ class ModelDownloader(context: Context, private val modelsDir: File) {
 
     private companion object {
         const val MIB = 1024L * 1024
+        const val HEAD_BYTES = 64
     }
 }

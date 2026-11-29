@@ -94,6 +94,8 @@ class EngineManager(
             } finally {
                 mutableState.update { it.copy(waiting = it.waiting - 1) }
             }
+            // Während des Wartens kann sich die Lage geändert haben, z. B. Überhitzung.
+            gate.rejection()?.let { engineLock.unlock(); throw it }
             try {
                 abortWith = null
                 mutableState.update { it.copy(running = true) }

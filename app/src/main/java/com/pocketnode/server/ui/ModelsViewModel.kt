@@ -64,6 +64,7 @@ class ModelsViewModel(
     private val downloads: StateFlow<Map<String, DownloadProgress>> = MutableStateFlow(emptyMap()),
     private val pollDownloads: () -> Unit = {},
     private val dismissDownload: (String) -> Unit = {},
+    private val cancelDownload: (String) -> Unit = {},
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(ModelsUiState())
     val state: StateFlow<ModelsUiState> = mutableState.asStateFlow()
@@ -86,6 +87,8 @@ class ModelsViewModel(
         }
         mutableState.update { it.copy(message = message) }
     }
+
+    fun cancelDownload(id: String) = cancelDownload.invoke(id)
 
     /** Solange der Modell-Bildschirm sichtbar ist, regelmäßig aufrufen. */
     fun pollDownloads(): Job = viewModelScope.launch { withContext(io) { pollDownloads.invoke() } }

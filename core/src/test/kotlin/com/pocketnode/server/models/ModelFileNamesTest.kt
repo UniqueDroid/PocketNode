@@ -38,4 +38,23 @@ class ModelFileNamesTest {
         assertFalse(hasSpaceFor(2 * gib, 3 * gib - 1))
         assertTrue(hasSpaceFor(-1, 0))
     }
+
+    @Test
+    fun `hugging face blob links become resolve links`() {
+        assertEquals(
+            "https://huggingface.co/org/repo/resolve/main/m.litertlm",
+            normalizeModelUrl("https://huggingface.co/org/repo/blob/main/m.litertlm"),
+        )
+        val other = "https://example.com/blob/main/m.litertlm"
+        assertEquals(other, normalizeModelUrl(other))
+    }
+
+    @Test
+    fun `html pages are not model files`() {
+        assertTrue(looksLikeHtml("  <!DOCTYPE html><html>".toByteArray()))
+        assertTrue(looksLikeHtml("<html lang=en>".toByteArray()))
+        assertTrue(looksLikeHtml("\uFEFF<!doctype html>".toByteArray()))
+        assertFalse(looksLikeHtml(byteArrayOf(0x4C, 0x49, 0x54, 0x45, 0x52, 0x54, 0x4C, 0x4D, 0, 1, 2)))
+        assertFalse(looksLikeHtml(ByteArray(0)))
+    }
 }

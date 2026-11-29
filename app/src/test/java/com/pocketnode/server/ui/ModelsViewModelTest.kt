@@ -49,7 +49,10 @@ class ModelsViewModelTest {
         loadModel = { loaded += it },
         io = io,
         startDownload = { url, _ -> startedDownloads += url; DownloadResult.Started("x") },
+        cancelDownload = { cancelled += it },
     )
+
+    private val cancelled = mutableListOf<String>()
 
     private val startedDownloads = mutableListOf<String>()
 
@@ -143,5 +146,11 @@ class ModelsViewModelTest {
         vm.download("http://example.com/model.task", null)
         assertIs<ModelsMessage.DownloadRejected>(vm.state.value.message)
         assertEquals(emptyList<String>(), startedDownloads)
+    }
+
+    @Test
+    fun `a download can be cancelled`() {
+        viewModel().cancelDownload("gemma")
+        assertEquals(listOf("gemma"), cancelled)
     }
 }

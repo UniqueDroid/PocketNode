@@ -19,6 +19,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -190,6 +191,22 @@ class EngineManagerTest {
         assertEquals(30, error.retryAfterSeconds)
         assertEquals(0, manager.state.value.waiting)
         assertEquals(emptyList(), backend.loadCalls)
+    }
+
+    @Test
+    fun `waiting requests are rejected when the gate closes while they wait`() = runTest {
+        var hot: EngineException? = null
+        val backend = FakeBackend(tokens = List(5) { "x" }, tokenDelayMs = 100)
+        val manager = EngineManager(backend, catalog, gate = { hot })
+        val first = async { runCatching { manager.generate("m1", request).toList() } }
+        runCurrent()
+        val second = async { runCatching { manager.generate("m1", request).toList() } }
+        runCurrent()
+        assertEquals(1, manager.state.value.waiting)
+        hot = EngineException.TooHot(30)
+        assertTrue(first.await().isSuccess)
+        assertIs<EngineException.TooHot>(second.await().exceptionOrNull())
+        assertEquals(1, manager.state.value.finished)
     }
 
     @Test

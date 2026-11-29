@@ -14,6 +14,10 @@ Ergänzt [die Liste aus Stufe 2](geraetetest-stufe-2.md). Wichtig: Der erste Bui
 | 2 | Unter „Modelle“ → „Herunterladen“ den Link auf [`Qwen3-0.6B.litertlm`](https://huggingface.co/litert-community/Qwen3-0.6B/resolve/main/Qwen3-0.6B.litertlm) einfügen | Systembenachrichtigung zum Download, im Tab Fortschritt in MB, danach „… heruntergeladen“ und das Modell in der Liste | ☐ |
 | 3 | Einen `http://`-Link oder einen Link auf eine `.task`-Datei eingeben | Meldung „Download nicht gestartet“, kein Download | ☐ |
 | 4 | Download starten und im Flugmodus abbrechen lassen bzw. in der Systembenachrichtigung abbrechen | Meldung „fehlgeschlagen“, keine `.part`-Datei bleibt im Modellordner | ☐ |
+| 4a | Download starten, im Tab „Abbrechen“ tippen | Fortschritt verschwindet, keine `.part`-Datei bleibt, derselbe Link lässt sich sofort neu starten | ☐ |
+| 4b | Den Browser-Link mit `/blob/` statt `/resolve/` einfügen | Die App lädt trotzdem die Modelldatei (wandelt den Link um) | ☐ |
+| 4c | Download starten, App aus den letzten Apps wischen, warten bis die Systembenachrichtigung „fertig“ meldet, App öffnen | Modell steht in der Liste | ☐ |
+| 4d | Zugangsbeschränktes Modell (z. B. Gemma von `google/…`) mit Hugging-Face-Token laden | Download klappt. Falls „Fehler 400/403“: melden – dann leitet der DownloadManager den Token an das CDN weiter und die App muss die Weiterleitung selbst auflösen | ☐ |
 | 5 | Ein Modell laden, das größer ist als der freie RAM (oder viele Apps öffnen) | Kein Absturz, Meldung mit benötigtem und freiem Speicher (`insufficient_memory`) | ☐ |
 | 6 | 10 Minuten Dauerlast (Schleife mit `curl`), Übersicht beobachten | Thermik-Stufe steigt evtl.; ab „hoch“ antwortet der Server mit 503 `too_hot`, nach Abkühlen wieder normal. Token/s und höchste Stufe notieren | ☐ |
 | 7 | Einstellungen: „Nach Neustart starten“ an, Server läuft, Telefon neu starten und entsperren | Nach dem Entsperren läuft der Server wieder, Modell wird geladen | ☐ |
