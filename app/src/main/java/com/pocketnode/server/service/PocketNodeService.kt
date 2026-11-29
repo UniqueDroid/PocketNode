@@ -14,6 +14,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
+import com.pocketnode.server.LocalNetworkAccess
 import com.pocketnode.server.R
 import com.pocketnode.server.container
 import com.pocketnode.server.ui.MainActivity
@@ -58,6 +59,13 @@ class PocketNodeService : LifecycleService() {
                         .notify(NOTIFICATION_ID, buildNotification(notificationText(status, address, texts())))
                 }
             }
+        }
+        if (!LocalNetworkAccess.isGranted(this)) {
+            container.eventLog.log(
+                com.pocketnode.server.api.ServerLog.Level.WARN,
+                "Berechtigung 'Lokales Netzwerk' fehlt: Geräte im selben Netz erreichen den Server nicht",
+                null,
+            )
         }
         lifecycleScope.launch { controller.start() }
         return START_STICKY

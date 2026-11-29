@@ -32,6 +32,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pocketnode.server.AppContainer
+import com.pocketnode.server.LocalNetworkAccess
 import com.pocketnode.server.R
 import com.pocketnode.server.container
 import com.pocketnode.server.service.PocketNodeService
@@ -56,6 +57,7 @@ class MainActivity : ComponentActivity() {
                 status = app.controller.status,
                 settings = app.settingsStore.settings,
                 snapshot = { app.deviceInfo.snapshot() },
+                localNetworkGranted = { LocalNetworkAccess.isGranted(appContext) },
                 startServer = {
                     app.settingsStore.update { it.copy(serverWanted = true) }
                     PocketNodeService.start(appContext)
@@ -88,14 +90,15 @@ private enum class Tab(val label: Int, val icon: Int) {
 private fun PocketNodeUi(factory: ViewModelProvider.Factory) {
     var tab by remember { mutableStateOf(Tab.Overview) }
     val context = LocalContext.current
-    val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    val askPermissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {}
     LaunchedEffect(Unit) {
-        // Ab Android 13 braucht die Benachrichtigung des Dienstes eine Erlaubnis.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
+        val wanted = buildList {
+            // Ab Android 13 braucht die Benachrichtigung des Dienstes eine Erlaubnis.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) add(Manifest.permission.POST_NOTIFICATIONS)
+            // Ab Android 17 ohne diese Erlaubnis kein Zugriff aus dem lokalen Netz.
+            if (LocalNetworkAccess.isEnforced) add(LocalNetworkAccess.PERMISSION)
+        }.filter { context.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (wanted.isNotEmpty()) askPermissions.launch(wanted.toTypedArray())
     }
     Scaffold(
         bottomBar = {

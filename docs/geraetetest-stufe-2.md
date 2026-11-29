@@ -12,7 +12,7 @@ Stufe 2 ist in der Entwicklungsumgebung nur auf dem Desktop (CPU) mit einem echt
 
 | # | Schritt | Erwartet | ✓ |
 |---|---|---|---|
-| 1 | `adb install -r app-debug.apk`, App starten, Benachrichtigungen erlauben | Übersicht erscheint, „Server gestoppt“ | ☐ |
+| 1 | `adb install -r app-debug.apk`, App starten, Benachrichtigungen und **„Geräte in der Nähe“** erlauben | Übersicht erscheint, „Server gestoppt“, kein roter Hinweis zum lokalen Netz | ☐ |
 | 2 | `adb push modell.litertlm /sdcard/Android/data/com.pocketnode.server/files/models/` | Modell erscheint unter „Modelle“ (eventuell Tab wechseln) | ☐ |
 | 3 | Zweites Modell über „Modell importieren“ hinzufügen | Fortschritt in MB sichtbar, danach „… importiert“ | ☐ |
 | 4 | „Server starten“ | Benachrichtigung „Läuft auf 192.168.x.x:8080 · kein Modell geladen“, Übersicht zeigt die Adresse | ☐ |
