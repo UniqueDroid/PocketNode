@@ -21,6 +21,23 @@ android {
         }
     }
 
+    // Fester, öffentlicher Debug-Schlüssel: Jeder Build (lokal und CI) hat dieselbe Signatur,
+    // Updates gehen ohne Deinstallation und die Modelle bleiben erhalten. Nur für die eigene Nutzung.
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
+    buildTypes {
+        getByName("debug") {
+            signingConfig = signingConfigs.getByName("debug")
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

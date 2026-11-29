@@ -33,4 +33,4 @@ Stufe 2 ist in der Entwicklungsumgebung nur auf dem Desktop (CPU) mit einem echt
 | | | | | |
 | | | | | |
 
-Rückmeldungen aus diesem Test fließen in den Plan für Stufe 3 ein.
+Rückmeldungen aus diesem Test fließen in den Plan für Stufe 3 ein. Die neuen Prüfungen aus Stufe 3 (Thermik, Download, Autostart, Update ohne Deinstallation) stehen in [geraetetest-stufe-3.md](geraetetest-stufe-3.md).

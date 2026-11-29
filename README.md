@@ -13,15 +13,15 @@ Reference device: Pixel 7 Pro (Tensor G2, Mali-G710, 12 GB RAM).
 
 ## Status
 
-**Stage 2 of 5: real inference with LiteRT-LM (GPU with CPU fallback), Android app with foreground service.**
+**Stage 3 of 5: robustness for continuous operation (thermal and memory guards, autostart, idle unload, model download, diagnostics).**
 
-Stage 2 has been verified with a real model on a desktop CPU only. GPU acceleration, the foreground service and the file picker still need the device test in [docs/geraetetest-stufe-2.md](docs/geraetetest-stufe-2.md).
+GPU inference on the Pixel 7 Pro works (about 10–12 tokens/s with `gemma-4-E2B-it`). The remaining device checks are in [docs/geraetetest-stufe-2.md](docs/geraetetest-stufe-2.md) and [docs/geraetetest-stufe-3.md](docs/geraetetest-stufe-3.md).
 
 | Stage | Content | State |
 |---|---|---|
 | 1 Foundation | OpenAI-compatible API, auth, queue, streaming, tests, CI | done |
-| 2 Engine | LiteRT-LM backend (GPU / CPU), model folder, foreground service, dashboard | done, device test open |
-| 3 Robustness | RAM guard, thermal handling, autostart, model download | planned |
+| 2 Engine | LiteRT-LM backend (GPU / CPU), model folder, foreground service, dashboard | done, GPU verified on device |
+| 3 Robustness | RAM guard, thermal handling, autostart, idle unload, model download, diagnostics | done, device test open |
 | 4 NPU probe | Diagnostics screen that measures whether the Tensor G2 NPU is reachable | planned |
 | 5 Embeddings | `/v1/embeddings` on the NPU, only if the probe succeeds | open |
 
@@ -30,6 +30,7 @@ Design and plan (German):
 - [Design](docs/superpowers/specs/2026-11-27-pocketnode-design.md)
 - [Plan for stage 1](docs/superpowers/plans/2026-11-27-pocketnode-stufe-1-fundament.md)
 - [Plan for stage 2](docs/superpowers/plans/2026-11-27-pocketnode-stufe-2-engine.md)
+- [Plan for stage 3](docs/superpowers/plans/2026-11-29-pocketnode-stufe-3-robustheit.md)
 
 ## Modules
 
@@ -41,13 +42,24 @@ Design and plan (German):
 ## On the phone
 
 1. Install the debug APK from the latest CI run (artifact `pocketnode-debug-apk`) on an `arm64-v8a` device with Android 12 or newer.
-2. Copy a `.litertlm` model into the app's model folder, or import it in the app under **Models**:
+2. Under **Models**, tap **Download** and paste an `https` link to a `.litertlm` file (a Hugging Face token is only needed for gated models and is not stored). Alternatively copy a model into the app's model folder or import it from a file:
    ```bash
    adb push model.litertlm /sdcard/Android/data/com.pocketnode.server/files/models/
    ```
 3. Allow **Nearby devices** when the app asks. On Android 17 this grants local network access; without it, devices on the same network cannot reach the server (connections time out), while clients from routed networks still work.
 4. Tap **Start server**, then load a model under **Models**. The overview shows the address, the active accelerator (GPU or CPU) and the API key (with QR code).
-5. Disable battery optimisation for PocketNode and keep the phone on a charger with a charge limit (e.g. 80 %).
+5. Allow unrestricted battery use when the app asks on the first server start (the overview keeps a reminder while it is missing), and keep the phone on a charger with a charge limit (e.g. 80 %).
+
+The debug APK is signed with a fixed key that is checked into this repository (`app/debug.keystore`). Updates therefore install over the previous version without losing the downloaded models. Because the key is public, anyone could sign an APK that replaces yours: install only builds from this repository, for your own use.
+
+### Continuous operation
+
+- **Thermal:** From the Android thermal status `SEVERE` on, new requests get `503 too_hot` with `Retry-After: 30`; a running generation finishes. From `CRITICAL` on, the running generation is aborted as well. The overview shows the thermal status and the battery temperature.
+- **Memory:** Before loading, the app checks that free RAM covers 1.2 × the model file plus 512 MB. Otherwise the request fails with `503 insufficient_memory`, naming both numbers.
+- **Autostart:** In **Settings**, "Start after reboot" restarts the server after the phone booted, but only if it was running before. It starts once the phone has been unlocked for the first time.
+- **Idle unload:** Optionally frees the model's memory after 15 to 120 minutes without requests. The next request loads it again, which takes a few seconds.
+- **Diagnosis:** The fourth tab shows the device profile and the last 200 log entries, with a button to copy both into a bug report.
+- **Wi-Fi with the screen off:** The app holds a low-latency Wi-Fi lock, but Android only honours it while the screen is on and the app is in the foreground. With the screen off, Wi-Fi power saving adds a few hundred milliseconds to the first response. For the lowest latency, run the phone with the screen on.
 
 ### Troubleshooting: clients on the same network time out
 
@@ -57,7 +69,7 @@ Android 17 blocks local network traffic, including incoming connections, for app
 adb shell am compat disable RESTRICT_LOCAL_NETWORK com.pocketnode.server
 ```
 
-Then restart the app. On a phone with the screen off, Wi-Fi power saving adds a few hundred milliseconds of latency; this is expected.
+Then restart the app.
 
 The overview shows a clear notice when the GPU was requested but the model runs on the CPU. The reason is in logcat under the tag `PocketNode`.
 
@@ -131,6 +143,8 @@ All errors use the OpenAI format `{"error": {"message", "type", "code"}}`.
 | 429 | `queue_full` | Queue is full, see `Retry-After` |
 | 500 | `internal_error` | Unexpected error, details only in the log |
 | 503 | `no_model`, `model_load_failed`, `unavailable` | No model, loading failed, or the device refuses requests (see `Retry-After`) |
+| 503 | `too_hot` | The device is too hot, retry after `Retry-After` seconds |
+| 503 | `insufficient_memory` | Not enough free RAM to load the model |
 
 When a stop sequence cuts the output, `usage` is omitted. A failure after a stream has started is sent as an event `data: {"error": …}`; the stream then ends without `[DONE]`.
 

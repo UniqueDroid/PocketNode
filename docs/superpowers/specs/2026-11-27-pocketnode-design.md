@@ -204,7 +204,8 @@ Es läuft genau eine Generierung. Bis zu vier weitere Anfragen warten **[Vorschl
 ## 7. Dauerbetrieb
 
 - **Foreground Service** vom Typ `specialUse` mit Subtyp-Property, `START_STICKY`. Nach einem Neustart durch das System liest der Service seine Konfiguration aus dem DataStore.
-- **Locks:** `PARTIAL_WAKE_LOCK` und WLAN-Lock, solange der Server läuft.
+- **Locks:** `PARTIAL_WAKE_LOCK` und WLAN-Lock, solange der Server läuft. Nachtrag Stufe 3: `WIFI_MODE_FULL_HIGH_PERF` ist seit Android 14 wirkungslos; die App nutzt `WIFI_MODE_FULL_LOW_LATENCY`, das Android nur bei eingeschaltetem Bildschirm und App im Vordergrund einhält. Bei ausgeschaltetem Bildschirm bleibt das WLAN-Energiesparen aktiv. Ein „Dock-Modus“ mit dauerhaft eingeschaltetem, abgedunkeltem Bildschirm hängt vom Gerätetest ab.
+- **Signatur:** Debug-Builds (lokal und CI) tragen einen festen, im Repo liegenden Schlüssel, damit Updates ohne Deinstallation und ohne Verlust der Modelle gehen. Der Schlüssel ist öffentlich; die App ist nur für die eigene Nutzung gedacht.
 - **Akku-Optimierung:** Die App fragt die Ausnahme beim ersten Start an und zeigt in der Übersicht, ob sie gesetzt ist.
 - **Autostart nach dem Booten** als Option, standardmäßig aus. **[Vorschlag]**
 - **Benachrichtigung:** Adresse, Modell, echter Beschleuniger, Thermik-Stufe, Aktion „Stoppen“.
@@ -218,7 +219,7 @@ Nachtrag nach dem Gerätetest: Ab Android 17 blockiert das System für Apps mit 
 
 ### RAM-Prüfung
 
-Vor dem Laden vergleicht `MemoryGuard` die Dateigröße des Modells (mit Aufschlag für Kontext und Laufzeit) mit dem freien Speicher. Reicht er nicht, lädt die App nicht und nennt die Zahlen. Meldet Android Speicherdruck, wird das in Log und `/health` sichtbar.
+Vor dem Laden vergleicht `MemoryGuard` die Dateigröße des Modells (mit Aufschlag für Kontext und Laufzeit) mit dem freien Speicher. Reicht er nicht, lädt die App nicht und nennt die Zahlen. Umgesetzt in Stufe 3: benötigt werden 1,2 × Dateigröße + 512 MiB; der Speicher eines gerade geladenen Modells zählt als frei, weil es vor dem Wechsel entladen wird. Fehler: 503 `insufficient_memory`. Meldet Android Speicherdruck, wird das in Log und `/health` sichtbar.
 
 ### Thermik
 
@@ -230,11 +231,11 @@ Die Vorlage wollte `max_tokens` bei Hitze kürzen. Das kühlt kaum und verfälsc
 | `SEVERE` | Die laufende Generierung endet regulär, neue Anfragen erhalten 503 mit `Retry-After`, bis die Stufe wieder sinkt |
 | ab `CRITICAL` | Zusätzlich wird die laufende Generierung abgebrochen |
 
-Die Akkutemperatur wird mit angezeigt.
+Die Akkutemperatur wird mit angezeigt. Umgesetzt in Stufe 3 mit 503 `too_hot` und `Retry-After: 30`.
 
 ### Leerlauf
 
-Optional entlädt die App das Modell nach einer einstellbaren Zeit ohne Anfragen und lädt es bei der nächsten Anfrage neu. Standardmäßig aus. **[Vorschlag]**
+Optional entlädt die App das Modell nach einer einstellbaren Zeit ohne Anfragen und lädt es bei der nächsten Anfrage neu. Standardmäßig aus. Umgesetzt in Stufe 3 mit den Stufen 15, 30, 60 und 120 Minuten; solange eine Anfrage läuft oder wartet, wird nie entladen.
 
 ### GPU-Start
 
@@ -259,7 +260,7 @@ Das Ergebnis steht in der UI und lässt sich als Text exportieren. Der Test gilt
 
 - **Ablage:** `Android/data/com.pocketnode.server/files/models/`. Dateien dort erscheinen automatisch in der App, auch nach `adb push`.
 - **Import:** Auswahl einer `.litertlm`-Datei über den Dateidialog, die App kopiert sie in den Modellordner.
-- **Download:** Eingabe einer URL (Hugging Face), mit Fortsetzen nach Abbruch, Prüfung des freien Speicherplatzes und optionalem Hugging-Face-Token für zugangsbeschränkte Modelle wie Gemma. **[Vorschlag]**
+- **Download:** Eingabe einer URL (Hugging Face), mit Fortsetzen nach Abbruch, Prüfung des freien Speicherplatzes und optionalem Hugging-Face-Token für zugangsbeschränkte Modelle wie Gemma. **[Vorschlag]** Umgesetzt in Stufe 3 über den `DownloadManager` des Systems (setzt bei Netzabbrüchen selbst fort) nach `<id>.litertlm.part`, Umbenennen erst nach Abschluss; nur `https`-Links auf `.litertlm`. Nach dem Download muss mindestens 1 GiB frei bleiben. Der Token wird nicht gespeichert. Ein Download überlebt keinen Neustart des App-Prozesses.
 - **Empfehlung für den Start:** ein Gemma-Modell der 1B- oder E2B-Klasse aus der LiteRT-Community. Welche Dateien auf der Mali-GPU laufen, wird beim ersten Gerätetest geprüft und in der README festgehalten.
 
 ## 11. Oberfläche
