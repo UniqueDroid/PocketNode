@@ -38,8 +38,19 @@ Design and plan (German):
    ```bash
    adb push model.litertlm /sdcard/Android/data/com.pocketnode.server/files/models/
    ```
-3. Tap **Start server**, then load a model under **Models**. The overview shows the address, the active accelerator (GPU or CPU) and the API key (with QR code).
-4. Disable battery optimisation for PocketNode and keep the phone on a charger with a charge limit (e.g. 80 %).
+3. Allow **Nearby devices** when the app asks. On Android 17 this grants local network access; without it, devices on the same network cannot reach the server (connections time out), while clients from routed networks still work.
+4. Tap **Start server**, then load a model under **Models**. The overview shows the address, the active accelerator (GPU or CPU) and the API key (with QR code).
+5. Disable battery optimisation for PocketNode and keep the phone on a charger with a charge limit (e.g. 80 %).
+
+### Troubleshooting: clients on the same network time out
+
+Android 17 blocks local network traffic, including incoming connections, for apps targeting API 37 unless the app holds `ACCESS_LOCAL_NETWORK` (permission group "Nearby devices"). The symptom is very specific: `ping` works and clients in other subnets get answers, but clients in the phone's own subnet time out without even a TCP ACK. The overview shows a warning while the permission is missing. For a quick check without the permission:
+
+```bash
+adb shell am compat disable RESTRICT_LOCAL_NETWORK com.pocketnode.server
+```
+
+Then restart the app. On a phone with the screen off, Wi-Fi power saving adds a few hundred milliseconds of latency; this is expected.
 
 The overview shows a clear notice when the GPU was requested but the model runs on the CPU. The reason is in logcat under the tag `PocketNode`.
 

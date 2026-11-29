@@ -37,9 +37,16 @@ data class OverviewUiState(
     val socModel: String,
     val apiKey: String,
     val authDisabled: Boolean,
+    /** Die Berechtigung „Lokales Netzwerk“ fehlt: Geräte im selben Netz erreichen den Server nicht. */
+    val localNetworkWarning: Boolean = false,
 )
 
-fun overviewState(status: ServerStatus, settings: Settings, device: DeviceSnapshot): OverviewUiState {
+fun overviewState(
+    status: ServerStatus,
+    settings: Settings,
+    device: DeviceSnapshot,
+    localNetworkGranted: Boolean = true,
+): OverviewUiState {
     val running = status as? ServerStatus.Running
     val engine = running?.engine
     val loaded = engine?.loaded
@@ -59,6 +66,7 @@ fun overviewState(status: ServerStatus, settings: Settings, device: DeviceSnapsh
         socModel = device.socModel,
         apiKey = settings.apiKey,
         authDisabled = settings.authDisabled,
+        localNetworkWarning = !localNetworkGranted,
     )
 }
 
@@ -68,18 +76,21 @@ class OverviewViewModel(
     status: StateFlow<ServerStatus>,
     settings: Flow<Settings>,
     snapshot: () -> DeviceSnapshot,
+    localNetworkGranted: () -> Boolean = { true },
     private val startServer: suspend () -> Unit,
     private val stopServer: suspend () -> Unit,
 ) : ViewModel() {
-    /** Geräte- und Netzwerkdaten alle 5 s, solange jemand zuschaut. */
+    /** Geräte- und Netzwerkdaten samt Berechtigung alle 5 s, solange jemand zuschaut. */
     private val device = flow {
         while (true) {
-            emit(snapshot())
+            emit(snapshot() to localNetworkGranted())
             delay(DEVICE_REFRESH_MS)
         }
     }.flowOn(Dispatchers.IO)
 
-    val state: StateFlow<OverviewUiState?> = combine(status, settings, device, ::overviewState)
+    val state: StateFlow<OverviewUiState?> = combine(status, settings, device) { status, settings, (device, granted) ->
+        overviewState(status, settings, device, granted)
+    }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     fun start() = viewModelScope.launch { startServer() }

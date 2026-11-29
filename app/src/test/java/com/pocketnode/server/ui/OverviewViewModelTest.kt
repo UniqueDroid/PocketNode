@@ -57,4 +57,11 @@ class OverviewViewModelTest {
         assertEquals(null, state.modelId)
         assertEquals(0, state.queue)
     }
+
+    @Test
+    fun `missing local network access shows a warning`() {
+        assertTrue(overviewState(running(Accelerator.GPU), settings, device, localNetworkGranted = false).localNetworkWarning)
+        assertFalse(overviewState(running(Accelerator.GPU), settings, device, localNetworkGranted = true).localNetworkWarning)
+        assertFalse(overviewState(running(Accelerator.GPU), settings, device).localNetworkWarning)
+    }
 }

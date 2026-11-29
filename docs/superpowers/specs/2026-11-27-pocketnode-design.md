@@ -210,6 +210,10 @@ Es läuft genau eine Generierung. Bis zu vier weitere Anfragen warten **[Vorschl
 - **Benachrichtigung:** Adresse, Modell, echter Beschleuniger, Thermik-Stufe, Aktion „Stoppen“.
 - **Hinweis in der UI:** Ladebegrenzung auf 80 % für den Dauerbetrieb am Kabel.
 
+### Lokales Netz ab Android 17
+
+Nachtrag nach dem Gerätetest: Ab Android 17 blockiert das System für Apps mit targetSdk 37 jeden Verkehr mit dem lokalen Netz, auch eingehende TCP-Verbindungen, solange die Laufzeitberechtigung `ACCESS_LOCAL_NETWORK` (Gruppe „Geräte in der Nähe“) fehlt. Clients aus gerouteten Netzen sind nicht betroffen. PocketNode deklariert die Berechtigung, fragt sie beim ersten Start ab und zeigt in der Übersicht einen Hinweis, solange sie fehlt.
+
 ## 8. Stabilität
 
 ### RAM-Prüfung

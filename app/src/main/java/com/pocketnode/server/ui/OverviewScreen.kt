@@ -3,6 +3,9 @@ package com.pocketnode.server.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -61,6 +64,20 @@ fun OverviewScreen(viewModel: OverviewViewModel, modifier: Modifier = Modifier) 
                     modifier = Modifier.padding(12.dp),
                     color = MaterialTheme.colorScheme.onErrorContainer,
                 )
+            }
+        }
+        if (current.localNetworkWarning) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.overview_local_network), color = MaterialTheme.colorScheme.onErrorContainer)
+                    val context = LocalContext.current
+                    OutlinedButton(onClick = {
+                        context.startActivity(
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    }) { Text(stringResource(R.string.overview_local_network_action)) }
+                }
             }
         }
         if (current.authDisabled) {
