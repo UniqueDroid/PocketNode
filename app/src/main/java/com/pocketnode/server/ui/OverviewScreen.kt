@@ -8,6 +8,9 @@ import android.net.Uri
 import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -54,7 +57,12 @@ fun OverviewScreen(viewModel: OverviewViewModel, modifier: Modifier = Modifier) 
         modifier = modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineMedium)
+        Image(
+            painter = painterResource(R.drawable.pocketnode_logo),
+            contentDescription = stringResource(R.string.app_name),
+            modifier = Modifier.height(44.dp),
+        )
+        Text(stringResource(R.string.tagline), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         StatusLine(current.status)
 
         if (current.fallbackNotice) {
