@@ -5,7 +5,12 @@ import com.pocketnode.server.api.PocketNodeServer
 import com.pocketnode.server.api.ServerLog
 import com.pocketnode.server.engine.Accelerator
 import com.pocketnode.server.engine.EngineConfig
+import com.pocketnode.server.engine.EngineException
 import com.pocketnode.server.engine.EngineManager
+import com.pocketnode.server.hardware.THERMAL_RETRY_AFTER_SECONDS
+import com.pocketnode.server.hardware.ThermalAction
+import com.pocketnode.server.hardware.ThermalLevel
+import com.pocketnode.server.hardware.thermalAction
 import com.pocketnode.server.engine.EngineState
 import com.pocketnode.server.engine.InferenceBackend
 import com.pocketnode.server.engine.ModelCatalog
@@ -40,6 +45,8 @@ class ServerController(
     private val log: ServerLog,
     private val scope: CoroutineScope,
     private val host: String = "0.0.0.0",
+    private val thermal: StateFlow<ThermalLevel> = MutableStateFlow(ThermalLevel.NONE),
+    private val availableMemoryBytes: () -> Long? = { null },
 ) {
     private val mutableStatus = MutableStateFlow<ServerStatus>(ServerStatus.Stopped)
     val status: StateFlow<ServerStatus> = mutableStatus.asStateFlow()
@@ -80,6 +87,12 @@ class ServerController(
                 preferred = settings.accelerator.toAccelerator(),
                 cpuThreads = cpuThreads(),
             ),
+            // Spec 8: ab SEVERE keine neuen Anfragen.
+            gate = {
+                if (thermalAction(thermal.value) == ThermalAction.ADMIT) null
+                else EngineException.TooHot(THERMAL_RETRY_AFTER_SECONDS)
+            },
+            availableMemoryBytes = availableMemoryBytes,
         )
         // Key und Auth-Schalter werden bei jeder Anfrage frisch gelesen: ein neuer Key gilt sofort.
         val current = java.util.concurrent.atomic.AtomicReference(settings)
@@ -90,6 +103,7 @@ class ServerController(
                 catalog = catalog,
                 apiKey = { current.get().let { if (it.authDisabled) null else it.apiKey } },
                 corsEnabled = { settings.corsEnabled },
+                thermal = { thermal.value.name.lowercase() },
                 log = log,
             ),
             host = host,
@@ -113,7 +127,16 @@ class ServerController(
                 if (mutableStatus.value is ServerStatus.Running) mutableStatus.value = ServerStatus.Running(port, state)
             }
         }
-        jobs = listOf(settingsJob, mirrorJob)
+        // Spec 8: ab CRITICAL auch die laufende Generierung abbrechen.
+        val thermalJob = scope.launch {
+            thermal.collect { level ->
+                if (thermalAction(level) == ThermalAction.ABORT_RUNNING) {
+                    log.log(ServerLog.Level.WARN, "Gerät zu heiß ($level), laufende Generierung wird abgebrochen", null)
+                    newEngine.abortRunning(EngineException.TooHot(THERMAL_RETRY_AFTER_SECONDS))
+                }
+            }
+        }
+        jobs = listOf(settingsJob, mirrorJob, thermalJob)
         log.log(ServerLog.Level.INFO, "Server läuft auf Port $port", null)
 
         val selected = settings.selectedModel

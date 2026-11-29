@@ -36,6 +36,13 @@ class DeviceInfo(private val context: Context) {
         )
     }
 
+    /** Freier Arbeitsspeicher laut Android, für die Speicherprüfung vor dem Laden. */
+    fun availableMemoryBytes(): Long {
+        val memory = ActivityManager.MemoryInfo()
+        (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(memory)
+        return memory.availMem
+    }
+
     fun recommendedThreads(): Int = recommendedThreads(maxFrequencies(Runtime.getRuntime().availableProcessors()))
 
     private fun maxFrequencies(cores: Int): List<Long> = (0 until cores).mapNotNull { index ->

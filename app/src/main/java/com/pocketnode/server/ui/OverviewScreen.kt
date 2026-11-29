@@ -26,6 +26,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -45,6 +46,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.pocketnode.server.R
+import com.pocketnode.server.hardware.BatteryExemption
+import com.pocketnode.server.hardware.ThermalLevel
 import com.pocketnode.server.service.ServerStatus
 
 @Composable
@@ -88,6 +91,17 @@ fun OverviewScreen(viewModel: OverviewViewModel, modifier: Modifier = Modifier) 
                 }
             }
         }
+        if (current.batteryOptimized) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.overview_battery), color = MaterialTheme.colorScheme.onSecondaryContainer)
+                    val context = LocalContext.current
+                    OutlinedButton(onClick = { context.startActivity(BatteryExemption.requestIntent(context)) }) {
+                        Text(stringResource(R.string.overview_battery_action))
+                    }
+                }
+            }
+        }
         if (current.authDisabled) {
             Text(stringResource(R.string.overview_auth_off), color = MaterialTheme.colorScheme.error)
         }
@@ -116,6 +130,7 @@ fun OverviewScreen(viewModel: OverviewViewModel, modifier: Modifier = Modifier) 
                 current.tokensPerSecond?.let { Text(stringResource(R.string.overview_speed, it, current.queue)) }
                     ?: Text(stringResource(R.string.overview_queue, current.queue))
                 Text(stringResource(R.string.overview_ram, current.ramAvailableMb / 1024.0, current.ramTotalMb / 1024.0))
+                ThermalLine(current)
                 Text(stringResource(R.string.overview_soc, current.socModel), style = MaterialTheme.typography.bodySmall)
                 current.lastError?.let {
                     Text(stringResource(R.string.overview_last_error, it), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -134,6 +149,27 @@ fun OverviewScreen(viewModel: OverviewViewModel, modifier: Modifier = Modifier) 
     }
 
     if (showKey) ApiKeyDialog(current.apiKey) { showKey = false }
+}
+
+@Composable
+private fun ThermalLine(state: OverviewUiState) {
+    val level = stringResource(
+        when (state.thermalLevel) {
+            ThermalLevel.NONE -> R.string.thermal_none
+            ThermalLevel.LIGHT -> R.string.thermal_light
+            ThermalLevel.MODERATE -> R.string.thermal_moderate
+            ThermalLevel.SEVERE -> R.string.thermal_severe
+            ThermalLevel.CRITICAL -> R.string.thermal_critical
+            ThermalLevel.EMERGENCY -> R.string.thermal_emergency
+            ThermalLevel.SHUTDOWN -> R.string.thermal_shutdown
+        },
+    )
+    val text = state.batteryTempC?.let { stringResource(R.string.overview_thermal_battery, level, it) }
+        ?: stringResource(R.string.overview_thermal, level)
+    Text(text, color = if (state.thermalWarning) MaterialTheme.colorScheme.error else LocalContentColor.current)
+    if (state.thermalWarning) {
+        Text(stringResource(R.string.overview_thermal_paused), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+    }
 }
 
 @Composable

@@ -31,6 +31,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pocketnode.server.AppContainer
 import com.pocketnode.server.LocalNetworkAccess
+import com.pocketnode.server.hardware.BatteryExemption
 import com.pocketnode.server.R
 import com.pocketnode.server.container
 import com.pocketnode.server.service.PocketNodeService
@@ -56,9 +57,13 @@ class MainActivity : ComponentActivity() {
                 settings = app.settingsStore.settings,
                 snapshot = { app.deviceInfo.snapshot() },
                 localNetworkGranted = { LocalNetworkAccess.isGranted(appContext) },
+                thermal = app.thermalMonitor.level,
+                batteryTempC = { app.thermalMonitor.batteryTemperatureC() },
+                batteryOptimized = { !BatteryExemption.isExempt(appContext) },
                 startServer = {
                     app.settingsStore.update { it.copy(serverWanted = true) }
                     PocketNodeService.start(appContext)
+                    BatteryExemption.askOnce(appContext)
                 },
                 stopServer = { PocketNodeService.stop(appContext) },
             )

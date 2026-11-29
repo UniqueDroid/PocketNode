@@ -4,6 +4,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.pocketnode.server.engine.Accelerator
 import com.pocketnode.server.hardware.DeviceSnapshot
+import com.pocketnode.server.hardware.ThermalAction
+import com.pocketnode.server.hardware.ThermalLevel
+import com.pocketnode.server.hardware.thermalAction
+import kotlinx.coroutines.flow.MutableStateFlow
 import com.pocketnode.server.service.ServerStatus
 import com.pocketnode.server.settings.AcceleratorPreference
 import com.pocketnode.server.settings.Settings
@@ -39,6 +43,12 @@ data class OverviewUiState(
     val authDisabled: Boolean,
     /** Die Berechtigung „Lokales Netzwerk“ fehlt: Geräte im selben Netz erreichen den Server nicht. */
     val localNetworkWarning: Boolean = false,
+    val thermalLevel: ThermalLevel = ThermalLevel.NONE,
+    /** Ab SEVERE: Der Server nimmt keine neuen Anfragen an. */
+    val thermalWarning: Boolean = false,
+    val batteryTempC: Double? = null,
+    /** Android darf die App im Hintergrund drosseln. */
+    val batteryOptimized: Boolean = false,
 )
 
 fun overviewState(
@@ -46,6 +56,9 @@ fun overviewState(
     settings: Settings,
     device: DeviceSnapshot,
     localNetworkGranted: Boolean = true,
+    thermalLevel: ThermalLevel = ThermalLevel.NONE,
+    batteryTempC: Double? = null,
+    batteryOptimized: Boolean = false,
 ): OverviewUiState {
     val running = status as? ServerStatus.Running
     val engine = running?.engine
@@ -67,31 +80,44 @@ fun overviewState(
         apiKey = settings.apiKey,
         authDisabled = settings.authDisabled,
         localNetworkWarning = !localNetworkGranted,
+        thermalLevel = thermalLevel,
+        thermalWarning = thermalAction(thermalLevel) != ThermalAction.ADMIT,
+        batteryTempC = batteryTempC,
+        batteryOptimized = batteryOptimized,
     )
 }
 
 private const val DEVICE_REFRESH_MS = 5_000L
+
+private data class DevicePoll(
+    val device: DeviceSnapshot,
+    val localNetwork: Boolean,
+    val batteryTempC: Double?,
+    val batteryOptimized: Boolean,
+)
 
 class OverviewViewModel(
     status: StateFlow<ServerStatus>,
     settings: Flow<Settings>,
     snapshot: () -> DeviceSnapshot,
     localNetworkGranted: () -> Boolean = { true },
+    thermal: StateFlow<ThermalLevel> = MutableStateFlow(ThermalLevel.NONE),
+    batteryTempC: () -> Double? = { null },
+    batteryOptimized: () -> Boolean = { false },
     private val startServer: suspend () -> Unit,
     private val stopServer: suspend () -> Unit,
 ) : ViewModel() {
-    /** Geräte- und Netzwerkdaten samt Berechtigung alle 5 s, solange jemand zuschaut. */
+    /** Geräte-, Netzwerk-, Berechtigungs- und Akkudaten alle 5 s, solange jemand zuschaut. */
     private val device = flow {
         while (true) {
-            emit(snapshot() to localNetworkGranted())
+            emit(DevicePoll(snapshot(), localNetworkGranted(), batteryTempC(), batteryOptimized()))
             delay(DEVICE_REFRESH_MS)
         }
     }.flowOn(Dispatchers.IO)
 
-    val state: StateFlow<OverviewUiState?> = combine(status, settings, device) { status, settings, (device, granted) ->
-        overviewState(status, settings, device, granted)
-    }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    val state: StateFlow<OverviewUiState?> = combine(status, settings, device, thermal) { status, settings, poll, level ->
+        overviewState(status, settings, poll.device, poll.localNetwork, level, poll.batteryTempC, poll.batteryOptimized)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     fun start() = viewModelScope.launch { startServer() }
 

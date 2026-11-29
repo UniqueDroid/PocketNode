@@ -19,7 +19,7 @@ private const val MIB = 1024L * 1024
 /** Entscheidet vor dem Einreihen, ob eine Anfrage angenommen wird (z. B. Thermik in Stufe 3). */
 fun interface AdmissionGate {
     /** `null` lässt die Anfrage zu. */
-    fun rejection(): EngineException.Unavailable?
+    fun rejection(): EngineException?
 
     companion object {
         val Open = AdmissionGate { null }

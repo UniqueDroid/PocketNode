@@ -4,6 +4,7 @@ import com.pocketnode.server.engine.Accelerator
 import com.pocketnode.server.engine.EngineState
 import com.pocketnode.server.engine.LoadedModel
 import com.pocketnode.server.hardware.DeviceSnapshot
+import com.pocketnode.server.hardware.ThermalLevel
 import com.pocketnode.server.hardware.NetworkAddress
 import com.pocketnode.server.service.ServerStatus
 import com.pocketnode.server.settings.AcceleratorPreference
@@ -63,5 +64,19 @@ class OverviewViewModelTest {
         assertTrue(overviewState(running(Accelerator.GPU), settings, device, localNetworkGranted = false).localNetworkWarning)
         assertFalse(overviewState(running(Accelerator.GPU), settings, device, localNetworkGranted = true).localNetworkWarning)
         assertFalse(overviewState(running(Accelerator.GPU), settings, device).localNetworkWarning)
+    }
+
+    @Test
+    fun `battery optimisation shows a notice`() {
+        assertTrue(overviewState(running(Accelerator.GPU), settings, device, batteryOptimized = true).batteryOptimized)
+        assertFalse(overviewState(running(Accelerator.GPU), settings, device).batteryOptimized)
+    }
+
+    @Test
+    fun `severe thermal level is flagged`() {
+        val hot = overviewState(running(Accelerator.GPU), settings, device, thermalLevel = ThermalLevel.SEVERE, batteryTempC = 41.5)
+        assertTrue(hot.thermalWarning)
+        assertEquals(41.5, hot.batteryTempC)
+        assertFalse(overviewState(running(Accelerator.GPU), settings, device, thermalLevel = ThermalLevel.MODERATE).thermalWarning)
     }
 }

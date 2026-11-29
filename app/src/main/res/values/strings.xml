@@ -69,4 +69,16 @@
     <string name="overview_local_network">Local network access is not allowed. Devices on your network cannot reach the server; only routed networks work. Allow \"Nearby devices\" in the app settings.</string>
     <string name="overview_local_network_action">Open app settings</string>
     <string name="tagline" translatable="false">Your AI server, running locally on Android.</string>
+    <string name="overview_thermal">Thermal: %1$s</string>
+    <string name="overview_thermal_battery" formatted="true">Thermal: %1$s · Battery %2$.0f °C</string>
+    <string name="overview_thermal_paused">Device too hot. New requests are rejected until it cools down.</string>
+    <string name="thermal_none">normal</string>
+    <string name="thermal_light">light</string>
+    <string name="thermal_moderate">moderate</string>
+    <string name="thermal_severe">severe</string>
+    <string name="thermal_critical">critical</string>
+    <string name="thermal_emergency">emergency</string>
+    <string name="thermal_shutdown">shutdown</string>
+    <string name="overview_battery">Battery optimisation is on. Android may slow down or stop the server in the background.</string>
+    <string name="overview_battery_action">Allow unrestricted</string>
 </resources>

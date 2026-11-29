@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import com.pocketnode.server.hardware.DeviceInfo
+import com.pocketnode.server.hardware.ThermalMonitor
 import com.pocketnode.server.models.ModelImporter
 import com.pocketnode.server.settings.SettingsStore
 import java.io.File
@@ -33,6 +34,7 @@ class AppContainer(context: Context) {
     val importer = ModelImporter(modelsDir)
     val deviceInfo = DeviceInfo(appContext)
     val eventLog = EventLog()
+    val thermalMonitor = ThermalMonitor(appContext)
 
     /** Lebt so lange wie der Prozess. Service und Oberfläche steuern den Server darüber. */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -44,6 +46,8 @@ class AppContainer(context: Context) {
         cpuThreads = { deviceInfo.recommendedThreads() },
         log = eventLog,
         scope = scope,
+        thermal = thermalMonitor.level,
+        availableMemoryBytes = { deviceInfo.availableMemoryBytes() },
     )
 }
 

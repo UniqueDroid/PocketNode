@@ -15,6 +15,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.async
+import com.pocketnode.server.hardware.ThermalLevel
 import kotlinx.coroutines.launch
 import com.pocketnode.server.engine.InferenceBackend
 import java.util.concurrent.CountDownLatch
@@ -55,8 +58,16 @@ class ServerControllerTest {
 
     private fun freePort(): Int = ServerSocket(0).use { it.localPort }
 
+    private val thermal = MutableStateFlow(ThermalLevel.NONE)
+    private var freeMemory: Long? = null
+
     private fun controller(backendFactory: () -> InferenceBackend = { backend }): ServerController =
-        ServerController(settings, catalog, backendFactory, { 2 }, ServerLog { _, _, _ -> }, scope, host = "127.0.0.1")
+        ServerController(
+            settings, catalog, backendFactory, { 2 }, ServerLog { _, _, _ -> }, scope,
+            host = "127.0.0.1",
+            thermal = thermal,
+            availableMemoryBytes = { freeMemory },
+        )
             .also { controllers += it }
 
     private fun get(port: Int, path: String, key: String? = "pn-test"): HttpResponse<String> = http.send(
@@ -271,5 +282,64 @@ class ServerControllerTest {
         settings.update { it.copy(port = second) }
         controller.restartInBackground().join()
         assertEquals(second, (controller.status.value as ServerStatus.Running).port)
+    }
+
+    private fun chatStatus(port: Int): Pair<Int, String> = chat(port).let { it.statusCode() to it.body() }
+
+    @Test
+    fun `severe thermal level rejects requests with 503 too_hot`() = runBlocking {
+        val port = freePort()
+        settings.update { it.copy(port = port) }
+        controller().start()
+        thermal.value = ThermalLevel.SEVERE
+        val (code, body) = chatStatus(port)
+        assertEquals(503, code)
+        assertTrue("too_hot" in body, body)
+    }
+
+    @Test
+    fun `requests are admitted again when the level drops`() = runBlocking {
+        val port = freePort()
+        settings.update { it.copy(port = port) }
+        controller().start()
+        thermal.value = ThermalLevel.SEVERE
+        assertEquals(503, chat(port).statusCode())
+        thermal.value = ThermalLevel.MODERATE
+        assertEquals(200, chat(port).statusCode())
+    }
+
+    @Test
+    fun `critical level aborts a running generation`() = runBlocking {
+        backend = FakeBackend(tokens = List(50) { "x" }, tokenDelayMs = 100)
+        val port = freePort()
+        settings.update { it.copy(port = port) }
+        val controller = controller()
+        controller.start()
+        val response = async(Dispatchers.IO) { chatStatus(port) }
+        controller.awaitStatus { (it as? ServerStatus.Running)?.engine?.running == true }
+        thermal.value = ThermalLevel.CRITICAL
+        val (code, body) = withTimeout(3_000) { response.await() }
+        assertEquals(503, code)
+        assertTrue("too_hot" in body, body)
+    }
+
+    @Test
+    fun `health reports the thermal level`() = runBlocking {
+        val port = freePort()
+        settings.update { it.copy(port = port) }
+        controller().start()
+        thermal.value = ThermalLevel.MODERATE
+        assertTrue("\"thermal\":\"moderate\"" in get(port, "/health", key = null).body())
+    }
+
+    @Test
+    fun `memory source is passed to the engine`() = runBlocking {
+        freeMemory = 1L
+        val port = freePort()
+        settings.update { it.copy(port = port) }
+        controller().start()
+        val (code, body) = chatStatus(port)
+        assertEquals(503, code)
+        assertTrue("insufficient_memory" in body, body)
     }
 }
