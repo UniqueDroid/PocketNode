@@ -109,4 +109,8 @@ class DtoTest {
         assertEquals("Interner Fehler", api.message)
         assertNull(api.retryAfterSeconds)
     }
+
+    @Test
+    fun `TooHot maps to 503 with retry`() =
+        assertMapping(EngineException.TooHot(30), 503, "server_error", "too_hot", 30)
 }

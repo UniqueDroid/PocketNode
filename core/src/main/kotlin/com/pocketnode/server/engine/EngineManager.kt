@@ -63,6 +63,10 @@ class EngineManager(
     @Volatile
     private var lastGoodModel: String? = null
 
+    /** Fehler, mit dem die gerade laufende Generierung enden soll. Gilt nur für diese eine. */
+    @Volatile
+    private var abortWith: EngineException? = null
+
     /** Laufende plus wartende Generierungen. */
     private val admitted = AtomicInteger(0)
 
@@ -84,6 +88,7 @@ class EngineManager(
                 mutableState.update { it.copy(waiting = it.waiting - 1) }
             }
             try {
+                abortWith = null
                 mutableState.update { it.copy(running = true) }
                 val model = ensureLoaded(modelId)
                 emit(GenerationEvent.Started(model))
@@ -92,6 +97,7 @@ class EngineManager(
                 backend.generate(request)
                     .withLimits(if (backend.enforcesMaxTokens) null else request.maxTokens, request.stop)
                     .collect { event ->
+                        abortWith?.let { throw it }
                     when (event) {
                         is GenerationEvent.Token -> if (++tokens == 1) firstTokenAt = nanoTime()
                         is GenerationEvent.Done -> recordSpeed(tokens, nanoTime() - firstTokenAt)
@@ -100,12 +106,21 @@ class EngineManager(
                     emit(event)
                 }
             } finally {
+                abortWith = null
                 mutableState.update { it.copy(running = false) }
                 engineLock.unlock()
             }
         } finally {
             admitted.decrementAndGet()
         }
+    }
+
+    /**
+     * Beendet die gerade laufende Generierung mit [error], z. B. bei Überhitzung.
+     * Wartende Anfragen sind nicht betroffen. Ohne laufende Generierung ohne Wirkung.
+     */
+    fun abortRunning(error: EngineException) {
+        if (mutableState.value.running) abortWith = error
     }
 
     suspend fun load(modelId: String): LoadedModel = engineLock.withLock {

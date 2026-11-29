@@ -286,4 +286,35 @@ class EngineManagerTest {
         val events = manager.generate(null, request.copy(maxTokens = 2)).toList()
         assertEquals(listOf(Started(m1Loaded), Token("Hallo"), Token(" von"), Done(FinishReason.LENGTH, Usage(1, 2))), events)
     }
+
+    @Test
+    fun `abortRunning ends the running generation with the error`() = runTest {
+        val manager = EngineManager(FakeBackend(tokenDelayMs = 50), catalog)
+        val seen = mutableListOf<GenerationEvent>()
+        val error = assertFailsWith<EngineException.TooHot> {
+            manager.generate(null, request).collect { event ->
+                seen += event
+                if (event is Token) manager.abortRunning(EngineException.TooHot(30))
+            }
+        }
+        assertEquals(30, error.retryAfterSeconds)
+        assertEquals(listOf(Started(m1Loaded), Token("Hallo")), seen)
+        assertFalse(manager.state.value.running)
+    }
+
+    @Test
+    fun `abortRunning does not affect the next request`() = runTest {
+        val manager = EngineManager(FakeBackend(tokenDelayMs = 50), catalog)
+        assertFailsWith<EngineException.TooHot> {
+            manager.generate(null, request).collect { if (it is Token) manager.abortRunning(EngineException.TooHot(30)) }
+        }
+        assertEquals(fullText, manager.generate(null, request).text())
+    }
+
+    @Test
+    fun `abortRunning without running generation is a no-op`() = runTest {
+        val manager = EngineManager(FakeBackend(), catalog)
+        manager.abortRunning(EngineException.TooHot(30))
+        assertEquals(fullText, manager.generate(null, request).text())
+    }
 }

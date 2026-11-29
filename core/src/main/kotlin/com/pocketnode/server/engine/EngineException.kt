@@ -20,6 +20,9 @@ sealed class EngineException(message: String, cause: Throwable? = null) : Except
     class Unavailable(val reason: String, val retryAfterSeconds: Int) :
         EngineException(reason)
 
+    class TooHot(val retryAfterSeconds: Int) :
+        EngineException("Das Gerät ist zu heiß")
+
     class ContextLengthExceeded(val limitTokens: Int) :
         EngineException("Die Eingabe ist länger als das Kontextfenster von $limitTokens Tokens")
 }
