@@ -8,12 +8,18 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 
-private const val EXTENSION = ".litertlm"
-private const val PART_SUFFIX = ".part"
+private const val EXTENSION = MODEL_EXTENSION
+const val PART_SUFFIX = ".part"
 private const val BUFFER_BYTES = 64 * 1024
 
 /** Kopiert Modelldateien in den Modellordner. Halbe Dateien landen nie unter ihrem endgültigen Namen. */
 class ModelImporter(private val modelsDir: File) {
+    init {
+        // Reste abgebrochener Importe und Downloads, z. B. nach einem Absturz.
+        modelsDir.listFiles { f -> f.isFile && f.name.endsWith("$EXTENSION$PART_SUFFIX", ignoreCase = true) }
+            ?.forEach { it.delete() }
+    }
+
     sealed interface Result {
         data class Imported(val id: String) : Result
         data class NameTaken(val id: String) : Result
@@ -27,7 +33,7 @@ class ModelImporter(private val modelsDir: File) {
      */
     suspend fun import(displayName: String, source: InputStream, onProgress: (copiedBytes: Long) -> Unit = {}): Result =
         withContext(Dispatchers.IO) {
-            val name = sanitize(displayName)
+            val name = sanitizeModelFileName(displayName)
             if (!name.endsWith(EXTENSION, ignoreCase = true) || name.length == EXTENSION.length) {
                 return@withContext Result.Failed("Die Datei muss auf $EXTENSION enden")
             }
@@ -71,9 +77,4 @@ class ModelImporter(private val modelsDir: File) {
         if (id.isEmpty() || id.contains('/') || id.contains('\\') || id.contains("..")) return false
         return File(modelsDir, "$id$EXTENSION").delete()
     }
-
-    private fun sanitize(displayName: String): String =
-        displayName.substringAfterLast('/').substringAfterLast('\\').replace(Regex("[^A-Za-z0-9._-]"), "_")
-            .replace(Regex("_+"), "_")
-            .trim('_')
 }

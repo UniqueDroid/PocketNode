@@ -95,4 +95,20 @@ class ModelImporterTest {
         assertFalse(importer.delete("gemma"))
         assertFalse(importer.delete("../x"))
     }
+
+    @Test
+    fun `leftover part files are removed on creation`() {
+        models.mkdirs()
+        File(models, "halb.litertlm.part").writeBytes(bytes(10))
+        File(models, "ganz.litertlm").writeBytes(bytes(10))
+        ModelImporter(models)
+        assertEquals(listOf("ganz.litertlm"), models.list()!!.toList())
+    }
+
+    @Test
+    fun `names with double dots become loadable`() = runTest {
+        val result = ModelImporter(models).import("a..b.litertlm", ByteArrayInputStream(bytes(10)))
+        assertEquals(ModelImporter.Result.Imported("a_b"), result)
+        assertEquals(listOf("a_b"), com.pocketnode.server.engine.DirectoryModelCatalog(models).list().map { it.id })
+    }
 }

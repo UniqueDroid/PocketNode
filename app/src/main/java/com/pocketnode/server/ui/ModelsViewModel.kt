@@ -5,7 +5,11 @@ import androidx.lifecycle.viewModelScope
 import com.pocketnode.server.engine.EngineState
 import com.pocketnode.server.engine.ModelCatalog
 import com.pocketnode.server.engine.ModelFile
+import com.pocketnode.server.models.DownloadProgress
+import com.pocketnode.server.models.DownloadResult
+import com.pocketnode.server.models.DownloadStatus
 import com.pocketnode.server.models.ModelImporter
+import com.pocketnode.server.models.modelFileNameFromUrl
 import com.pocketnode.server.service.ServerStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -28,6 +32,10 @@ sealed interface ModelsMessage {
     data class DeleteLoaded(val id: String) : ModelsMessage
     data class LoadFailed(val id: String, val reason: String) : ModelsMessage
     data object ServerStopped : ModelsMessage
+    data class DownloadStarted(val id: String) : ModelsMessage
+    data class DownloadRejected(val reason: String) : ModelsMessage
+    data class Downloaded(val id: String) : ModelsMessage
+    data class DownloadFailed(val id: String, val reason: String) : ModelsMessage
 }
 
 data class ModelsUiState(
@@ -35,6 +43,8 @@ data class ModelsUiState(
     /** Bisher kopierte MB während eines Imports, sonst `null`. */
     val importProgressMb: Long? = null,
     val message: ModelsMessage? = null,
+    /** Laufende Downloads, Modell-ID → Fortschritt. */
+    val downloads: Map<String, DownloadProgress> = emptyMap(),
 )
 
 private const val MB = 1024L * 1024L
@@ -50,12 +60,50 @@ class ModelsViewModel(
     private val loadModel: suspend (String) -> Unit,
     /** Dateizugriffe laufen hier, nie auf dem Main-Thread. */
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val startDownload: (url: String, hfToken: String?) -> DownloadResult = { _, _ -> DownloadResult.Rejected("") },
+    private val downloads: StateFlow<Map<String, DownloadProgress>> = MutableStateFlow(emptyMap()),
+    private val pollDownloads: () -> Unit = {},
+    private val dismissDownload: (String) -> Unit = {},
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(ModelsUiState())
     val state: StateFlow<ModelsUiState> = mutableState.asStateFlow()
 
     init {
         viewModelScope.launch { status.collect { reload() } }
+        viewModelScope.launch { downloads.collect { onDownloads(it) } }
+    }
+
+    /** Prüft die URL selbst, damit eine falsche Eingabe sofort eine Meldung gibt. */
+    fun download(url: String, hfToken: String?) {
+        if (modelFileNameFromUrl(url) == null) {
+            mutableState.update { it.copy(message = ModelsMessage.DownloadRejected("Nur https-Links auf eine .litertlm-Datei")) }
+            return
+        }
+        val message = when (val result = startDownload(url, hfToken)) {
+            is DownloadResult.Started -> ModelsMessage.DownloadStarted(result.id)
+            is DownloadResult.NameTaken -> ModelsMessage.NameTaken(result.id)
+            is DownloadResult.Rejected -> ModelsMessage.DownloadRejected(result.reason)
+        }
+        mutableState.update { it.copy(message = message) }
+    }
+
+    /** Solange der Modell-Bildschirm sichtbar ist, regelmäßig aufrufen. */
+    fun pollDownloads(): Job = viewModelScope.launch { withContext(io) { pollDownloads.invoke() } }
+
+    private suspend fun onDownloads(all: Map<String, DownloadProgress>) {
+        mutableState.update { it.copy(downloads = all.filterValues { p -> p.status == DownloadStatus.RUNNING }) }
+        val finished = all.filterValues { it.status != DownloadStatus.RUNNING }
+        if (finished.isEmpty()) return
+        finished.forEach { (id, p) ->
+            val message = when (p.status) {
+                DownloadStatus.DONE -> ModelsMessage.Downloaded(id)
+                DownloadStatus.NAME_TAKEN -> ModelsMessage.NameTaken(id)
+                else -> ModelsMessage.DownloadFailed(id, p.reason.orEmpty())
+            }
+            mutableState.update { it.copy(message = message) }
+            dismissDownload(id)
+        }
+        reload()
     }
 
     fun refresh(): Job = viewModelScope.launch { reload() }

@@ -25,6 +25,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import kotlinx.coroutines.delay
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -44,7 +50,15 @@ fun ModelsScreen(viewModel: ModelsViewModel, modifier: Modifier = Modifier) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var confirmDelete by remember { mutableStateOf<String?>(null) }
+    var showDownload by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { viewModel.refresh() }
+    // Fortschritt nur abfragen, solange der Bildschirm sichtbar ist.
+    LaunchedEffect(Unit) {
+        while (true) {
+            viewModel.pollDownloads()
+            delay(1_000)
+        }
+    }
 
     val scope = rememberCoroutineScope()
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -61,8 +75,19 @@ fun ModelsScreen(viewModel: ModelsViewModel, modifier: Modifier = Modifier) {
 
     Column(modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(stringResource(R.string.tab_models), style = MaterialTheme.typography.headlineMedium)
-        Button(onClick = { picker.launch(arrayOf("*/*")) }, enabled = state.importProgressMb == null) {
-            Text(stringResource(R.string.models_import))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Button(onClick = { picker.launch(arrayOf("*/*")) }, enabled = state.importProgressMb == null) {
+                Text(stringResource(R.string.models_import))
+            }
+            OutlinedButton(onClick = { showDownload = true }) { Text(stringResource(R.string.models_download)) }
+        }
+        state.downloads.forEach { (id, p) ->
+            Text(
+                if (p.totalBytes > 0) stringResource(R.string.models_downloading_of, id, (p.bytes / MIB).toInt(), (p.totalBytes / MIB).toInt())
+                else stringResource(R.string.models_downloading, id, (p.bytes / MIB).toInt()),
+            )
+            if (p.totalBytes > 0) LinearProgressIndicator(progress = { p.bytes.toFloat() / p.totalBytes }, modifier = Modifier.fillMaxWidth())
+            else LinearProgressIndicator(Modifier.fillMaxWidth())
         }
         state.importProgressMb?.let {
             Text(stringResource(R.string.models_importing, it.toInt()))
@@ -103,6 +128,13 @@ fun ModelsScreen(viewModel: ModelsViewModel, modifier: Modifier = Modifier) {
         Spacer(Modifier)
     }
 
+    if (showDownload) {
+        DownloadDialog(onDismiss = { showDownload = false }) { url, token ->
+            viewModel.download(url, token)
+            showDownload = false
+        }
+    }
+
     confirmDelete?.let { id ->
         AlertDialog(
             onDismissRequest = { confirmDelete = null },
@@ -117,6 +149,39 @@ fun ModelsScreen(viewModel: ModelsViewModel, modifier: Modifier = Modifier) {
 }
 
 @Composable
+private fun DownloadDialog(onDismiss: () -> Unit, onStart: (url: String, token: String?) -> Unit) {
+    var url by remember { mutableStateOf("") }
+    var token by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.models_download)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = url, onValueChange = { url = it }, singleLine = true,
+                    label = { Text(stringResource(R.string.models_download_url)) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                )
+                OutlinedTextField(
+                    value = token, onValueChange = { token = it }, singleLine = true,
+                    label = { Text(stringResource(R.string.models_download_token)) },
+                    visualTransformation = PasswordVisualTransformation(),
+                )
+                Text(stringResource(R.string.models_download_hint), style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onStart(url, token.ifBlank { null }) }, enabled = url.isNotBlank()) {
+                Text(stringResource(R.string.models_download_start))
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+    )
+}
+
+private const val MIB = 1024L * 1024
+
+@Composable
 private fun messageText(message: ModelsMessage): String = when (message) {
     is ModelsMessage.Imported -> stringResource(R.string.msg_imported, message.id)
     is ModelsMessage.NameTaken -> stringResource(R.string.msg_name_taken, message.id)
@@ -124,4 +189,8 @@ private fun messageText(message: ModelsMessage): String = when (message) {
     is ModelsMessage.DeleteLoaded -> stringResource(R.string.msg_delete_loaded, message.id)
     is ModelsMessage.LoadFailed -> stringResource(R.string.msg_load_failed, message.id, message.reason)
     ModelsMessage.ServerStopped -> stringResource(R.string.msg_server_stopped)
+    is ModelsMessage.DownloadStarted -> stringResource(R.string.msg_download_started, message.id)
+    is ModelsMessage.DownloadRejected -> stringResource(R.string.msg_download_rejected, message.reason)
+    is ModelsMessage.Downloaded -> stringResource(R.string.msg_downloaded, message.id)
+    is ModelsMessage.DownloadFailed -> stringResource(R.string.msg_download_failed, message.id, message.reason)
 }

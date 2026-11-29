@@ -72,6 +72,10 @@ class MainActivity : ComponentActivity() {
                 importer = app.importer,
                 status = app.controller.status,
                 loadModel = { app.controller.loadModel(it) },
+                startDownload = { url, token -> app.downloader.start(url, token) },
+                downloads = app.downloader.progress,
+                pollDownloads = { app.downloader.poll() },
+                dismissDownload = { app.downloader.dismiss(it) },
             )
             SettingsViewModel::class.java -> SettingsViewModel(
                 store = app.settingsStore,

@@ -83,4 +83,15 @@
     <string name="settings_idle_unload">Modell im Leerlauf entladen</string>
     <string name="settings_idle_off">Nie</string>
     <string name="settings_idle_minutes">%1$d Min.</string>
+    <string name="models_download">Herunterladen</string>
+    <string name="models_download_url">Link auf eine .litertlm-Datei (https)</string>
+    <string name="models_download_token">Hugging-Face-Token (optional)</string>
+    <string name="models_download_hint">Nur für zugangsbeschränkte Modelle nötig. Der Token wird nicht gespeichert.</string>
+    <string name="models_download_start">Starten</string>
+    <string name="models_downloading">Lade %1$s: %2$d MB</string>
+    <string name="models_downloading_of">Lade %1$s: %2$d / %3$d MB</string>
+    <string name="msg_download_started">Download von %1$s gestartet.</string>
+    <string name="msg_download_rejected">Download nicht gestartet: %1$s</string>
+    <string name="msg_downloaded">%1$s heruntergeladen.</string>
+    <string name="msg_download_failed">Download von %1$s fehlgeschlagen: %2$s</string>
 </resources>

@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import com.pocketnode.server.hardware.DeviceInfo
 import com.pocketnode.server.hardware.ThermalMonitor
+import com.pocketnode.server.models.ModelDownloader
 import com.pocketnode.server.models.ModelImporter
 import com.pocketnode.server.settings.SettingsStore
 import java.io.File
@@ -32,6 +33,7 @@ class AppContainer(context: Context) {
 
     val catalog = DirectoryModelCatalog(modelsDir)
     val importer = ModelImporter(modelsDir)
+    val downloader = ModelDownloader(appContext, modelsDir)
     val deviceInfo = DeviceInfo(appContext)
     val eventLog = EventLog()
     val thermalMonitor = ThermalMonitor(appContext)

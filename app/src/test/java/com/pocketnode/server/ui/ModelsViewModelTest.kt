@@ -5,6 +5,7 @@ import com.pocketnode.server.engine.DirectoryModelCatalog
 import com.pocketnode.server.engine.EngineState
 import com.pocketnode.server.engine.LoadedModel
 import com.pocketnode.server.engine.ModelFile
+import com.pocketnode.server.models.DownloadResult
 import com.pocketnode.server.models.ModelImporter
 import com.pocketnode.server.service.ServerStatus
 import kotlinx.coroutines.CoroutineDispatcher
@@ -23,6 +24,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -46,7 +48,10 @@ class ModelsViewModelTest {
         status = status,
         loadModel = { loaded += it },
         io = io,
+        startDownload = { url, _ -> startedDownloads += url; DownloadResult.Started("x") },
     )
+
+    private val startedDownloads = mutableListOf<String>()
 
     @Test
     fun `the folder is listed on the io dispatcher`() {
@@ -130,5 +135,13 @@ class ModelsViewModelTest {
         vm.import("x.litertlm") { throw SecurityException("Zugriff entzogen") }.join()
         assertEquals(ModelsMessage.ImportFailed("Zugriff entzogen"), vm.state.value.message)
         assertEquals(null, vm.state.value.importProgressMb)
+    }
+
+    @Test
+    fun `rejected download url becomes a message`() {
+        val vm = viewModel()
+        vm.download("http://example.com/model.task", null)
+        assertIs<ModelsMessage.DownloadRejected>(vm.state.value.message)
+        assertEquals(emptyList<String>(), startedDownloads)
     }
 }
