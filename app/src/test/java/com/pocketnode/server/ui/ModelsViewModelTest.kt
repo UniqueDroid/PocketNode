@@ -7,7 +7,9 @@ import com.pocketnode.server.engine.LoadedModel
 import com.pocketnode.server.engine.ModelFile
 import com.pocketnode.server.models.ModelImporter
 import com.pocketnode.server.service.ServerStatus
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -38,12 +40,23 @@ class ModelsViewModelTest {
 
     private fun file(name: String, bytes: Int = 3 * 1024 * 1024) = File(dir, name).writeBytes(ByteArray(bytes))
 
-    private fun viewModel() = ModelsViewModel(
+    private fun viewModel(io: CoroutineDispatcher = Dispatchers.Unconfined) = ModelsViewModel(
         catalog = DirectoryModelCatalog(dir),
         importer = ModelImporter(dir),
         status = status,
         loadModel = { loaded += it },
+        io = io,
     )
+
+    @Test
+    fun `the folder is listed on the io dispatcher`() {
+        file("eins.litertlm")
+        val io = StandardTestDispatcher()
+        val vm = viewModel(io)
+        assertEquals(emptyList<ModelRow>(), vm.state.value.models)
+        io.scheduler.advanceUntilIdle()
+        assertEquals(listOf("eins"), vm.state.value.models.map { it.id })
+    }
 
     @Test
     fun `rows mark the loaded and the loading model`() {

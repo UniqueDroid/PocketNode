@@ -36,6 +36,9 @@ class DeviceInfo(private val context: Context) {
         )
     }
 
+    /** Erste LAN-Adresse für die Benachrichtigung, ohne die übrigen Gerätedaten zu lesen. */
+    fun primaryAddress(): String? = addresses().firstOrNull()?.ip
+
     /** Freier Arbeitsspeicher laut Android, für die Speicherprüfung vor dem Laden. */
     fun availableMemoryBytes(): Long {
         val memory = ActivityManager.MemoryInfo()

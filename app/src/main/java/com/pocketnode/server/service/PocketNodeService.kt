@@ -19,7 +19,11 @@ import com.pocketnode.server.R
 import com.pocketnode.server.container
 import com.pocketnode.server.ui.MainActivity
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Hält den Server im Vordergrund am Leben. Startet das System den Dienst neu (`intent == null`),
@@ -53,11 +57,17 @@ class PocketNodeService : LifecycleService() {
         acquireLocks()
         if (statusJob == null) {
             statusJob = lifecycleScope.launch {
-                controller.status.collect { status ->
-                    val address = container.deviceInfo.snapshot().addresses.firstOrNull()?.ip
-                    getSystemService(NotificationManager::class.java)
-                        .notify(NOTIFICATION_ID, buildNotification(notificationText(status, address, texts())))
-                }
+                val texts = texts()
+                controller.status
+                    .map { status ->
+                        // Adressen kommen aus NetworkInterface: kein Main-Thread.
+                        val address = withContext(Dispatchers.IO) { container.deviceInfo.primaryAddress() }
+                        notificationText(status, address, texts)
+                    }
+                    .distinctUntilChanged()
+                    .collect { text ->
+                        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification(text))
+                    }
             }
         }
         if (!LocalNetworkAccess.isGranted(this)) {
@@ -93,9 +103,11 @@ class PocketNodeService : LifecycleService() {
                 .apply { setReferenceCounted(false); @Suppress("WakelockTimeout") acquire() }
         }
         if (wifiLock == null) {
-            @Suppress("DEPRECATION")
+            // HIGH_PERF ist seit Android 14 veraltet und wirkungslos. LOW_LATENCY wirkt nur, solange der
+            // Bildschirm an ist und die App im Vordergrund läuft; bei Bildschirm aus greift wieder das
+            // normale WLAN-Energiesparen. Für Dauerbetrieb mit kurzen Antwortzeiten: Gerät mit Bildschirm an betreiben.
             wifiLock = applicationContext.getSystemService(WifiManager::class.java)
-                .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "PocketNode:Wifi")
+                .createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "PocketNode:Wifi")
                 .apply { setReferenceCounted(false); acquire() }
         }
     }

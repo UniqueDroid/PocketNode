@@ -14,6 +14,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineDispatcher
 import java.io.InputStream
 
 data class ModelRow(val id: String, val sizeMb: Long, val loaded: Boolean, val loading: Boolean)
@@ -45,17 +48,22 @@ class ModelsViewModel(
     private val importer: ModelImporter,
     private val status: StateFlow<ServerStatus>,
     private val loadModel: suspend (String) -> Unit,
+    /** Dateizugriffe laufen hier, nie auf dem Main-Thread. */
+    private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(ModelsUiState())
     val state: StateFlow<ModelsUiState> = mutableState.asStateFlow()
 
     init {
-        viewModelScope.launch { status.collect { refresh() } }
+        viewModelScope.launch { status.collect { reload() } }
     }
 
-    fun refresh() {
+    fun refresh(): Job = viewModelScope.launch { reload() }
+
+    private suspend fun reload() {
+        val files = withContext(io) { catalog.list() }
         val engine = (status.value as? ServerStatus.Running)?.engine
-        mutableState.update { it.copy(models = modelRows(catalog.list(), engine)) }
+        mutableState.update { it.copy(models = modelRows(files, engine)) }
     }
 
     fun import(displayName: String, open: () -> InputStream): Job = viewModelScope.launch {
@@ -74,7 +82,7 @@ class ModelsViewModel(
             is ModelImporter.Result.Failed -> ModelsMessage.ImportFailed(result.reason)
         }
         mutableState.update { it.copy(importProgressMb = null, message = message) }
-        refresh()
+        reload()
     }
 
     fun delete(id: String) {
