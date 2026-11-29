@@ -9,6 +9,7 @@ import com.pocketnode.server.engine.GenerationEvent
 import com.pocketnode.server.engine.GenerationRequest
 import com.pocketnode.server.engine.ModelFile
 import com.pocketnode.server.engine.Role
+import com.pocketnode.server.engine.Sampling
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
@@ -47,8 +48,8 @@ class LiteRtRealModelTest {
         if (::backend.isInitialized) runBlocking { backend.unload() }
     }
 
-    private fun ask(vararg messages: ChatMessage, maxTokens: Int? = 48) =
-        GenerationRequest(messages.toList(), maxTokens = maxTokens)
+    private fun ask(vararg messages: ChatMessage, maxTokens: Int? = 48, sampling: Sampling = Sampling()) =
+        GenerationRequest(messages.toList(), maxTokens = maxTokens, sampling = sampling)
 
     private fun List<GenerationEvent>.text() =
         filterIsInstance<GenerationEvent.Token>().joinToString("") { it.text }
@@ -104,6 +105,8 @@ class LiteRtRealModelTest {
                 ChatMessage(Role.ASSISTANT, "Nice to meet you, Jan. I will remember your name."),
                 ChatMessage(Role.USER, "What is my name? Answer with the name only."),
                 maxTokens = 8,
+                // Gierig, damit der Test nicht vom Zufall abhängt.
+                sampling = Sampling(topK = 1),
             ),
         ).toList()
         println("Verlauf: ${events.text()}")
@@ -137,5 +140,13 @@ class LiteRtRealModelTest {
         }
         broken.delete()
         empty.delete()
+    }
+
+    @Test
+    fun `answers vary without sampling values`() = runBlocking {
+        val prompt = ChatMessage(Role.USER, "Invent a name for a cat. Answer with the name only.")
+        val answers = List(4) { backend.generate(ask(prompt, maxTokens = 12)).toList().text() }
+        println("Antworten ohne Sampling-Werte: $answers")
+        assertTrue(answers.toSet().size > 1, "immer dieselbe Antwort: $answers")
     }
 }

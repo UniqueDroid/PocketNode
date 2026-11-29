@@ -69,7 +69,7 @@ private class RealSession(private val engine: Engine, override val contextTokens
             ConversationConfig(
                 systemInstruction = plan.systemInstruction?.let { Contents.of(it) },
                 initialMessages = plan.history.map { it.toLiteRt() },
-                samplerConfig = plan.sampler?.let { SamplerConfig(it.topK, it.topP, it.temperature, it.seed) },
+                samplerConfig = plan.sampler.let { SamplerConfig(it.topK, it.topP, it.temperature, it.seed) },
                 maxOutputToken = plan.maxOutputTokens,
             ),
         )

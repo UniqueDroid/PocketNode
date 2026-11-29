@@ -17,8 +17,8 @@ class LiteRtMappingTest {
 
     @Test
     fun `single user message`() {
-        val plan = GenerationRequest(listOf(user("Hi"))).toConversationPlan()
-        assertEquals(ConversationPlan(null, emptyList(), "Hi", null, null), plan)
+        val plan = GenerationRequest(listOf(user("Hi"))).toConversationPlan { 7 }
+        assertEquals(ConversationPlan(null, emptyList(), "Hi", SamplerValues(40, 0.95, 1.0, 7), null), plan)
     }
 
     @Test
@@ -37,8 +37,16 @@ class LiteRtMappingTest {
     }
 
     @Test
-    fun `no sampling values means model defaults`() {
-        assertNull(GenerationRequest(listOf(user("Hi"))).toConversationPlan().sampler)
+    fun `no sampling values still samples with a fresh seed`() {
+        val plan = GenerationRequest(listOf(user("Hi"))).toConversationPlan { 7 }
+        assertEquals(SamplerValues(topK = 40, topP = 0.95, temperature = 1.0, seed = 7), plan.sampler)
+    }
+
+    @Test
+    fun `requests without sampling values get different seeds`() {
+        val request = GenerationRequest(listOf(user("Hi")))
+        val seeds = List(10) { request.toConversationPlan().sampler.seed }.toSet()
+        assertTrue(seeds.size > 1, "immer derselbe Seed: $seeds")
     }
 
     @Test
@@ -68,7 +76,7 @@ class LiteRtMappingTest {
     @Test
     fun `every request gets a fresh seed`() {
         val request = GenerationRequest(listOf(user("Hi")), sampling = Sampling(temperature = 1.0))
-        val seeds = List(10) { request.toConversationPlan().sampler!!.seed }.toSet()
+        val seeds = List(10) { request.toConversationPlan().sampler.seed }.toSet()
         assertTrue(seeds.size > 1, "immer derselbe Seed: $seeds")
     }
 }
