@@ -6,6 +6,7 @@ import com.pocketnode.server.engine.Accelerator
 import com.pocketnode.server.engine.FakeBackend
 import com.pocketnode.server.engine.InMemoryModelCatalog
 import com.pocketnode.server.engine.LoadedModel
+import com.pocketnode.server.engine.ModelCatalog
 import com.pocketnode.server.engine.ModelFile
 import com.pocketnode.server.settings.AcceleratorPreference
 import com.pocketnode.server.settings.SettingsStore
@@ -76,6 +77,7 @@ class ServerControllerTest {
     private fun controller(
         profiles: ProfileCoordinator? = null,
         usedLibraries: (InferenceBackend) -> String = { "" },
+        catalog: ModelCatalog = this.catalog,
         backendFactory: () -> InferenceBackend = { backend },
     ): ServerController =
         ServerController(
@@ -451,14 +453,107 @@ class ServerControllerTest {
         assertTrue(logs.any { "Optimierung" in it }, logs.toString())
 
         job.join()
-        assertEquals(1, factoryCalls.get())
         assertEquals(ProfileSource.MEASURED, profiles.status.value.source)
+        // Der abgelehnte Start wird nach der Messung nachgeholt, mit einem neuen Backend.
+        controller.awaitStatus { it is ServerStatus.Running }
+        assertEquals(2, factoryCalls.get())
         assertEquals(listOf("m1"), backend.loadCalls)
         assertTrue(backend.unloadCalls >= 1)
-
-        controller.start()
-        assertIs<ServerStatus.Running>(controller.status.value)
         assertTrue("\"profile\":\"measured\"" in health(port))
+    }
+
+    @Test
+    fun `a start refused during a standalone run is carried out when the run ends`() = runBlocking {
+        backend = FakeBackend(loadDelayMs = 300)
+        val port = freePort()
+        settings.update { it.copy(port = port) }
+        val profiles = coordinator()
+        val controller = controller(profiles = profiles)
+        val job = assertNotNull(controller.startOptimization("m1"))
+        withTimeout(5_000) { profiles.status.first { it.optimizing != null } }
+        controller.start()
+        assertEquals(ServerStatus.BlockedByOptimization, controller.status.value)
+
+        job.join()
+
+        controller.awaitStatus { it is ServerStatus.Running }
+        assertEquals(200, chat(port).statusCode())
+    }
+
+    @Test
+    fun `a start refused during a standalone run is carried out after a cancel too`() = runBlocking<Unit> {
+        backend = FakeBackend(loadDelayMs = 60_000)
+        settings.update { it.copy(port = freePort()) }
+        val profiles = coordinator()
+        val controller = controller(profiles = profiles)
+        val job = assertNotNull(controller.startOptimization("m1"))
+        withTimeout(5_000) { profiles.status.first { it.optimizing != null } }
+        controller.start()
+        assertEquals(ServerStatus.BlockedByOptimization, controller.status.value)
+
+        controller.cancelOptimization()
+        job.join()
+
+        controller.awaitStatus { it is ServerStatus.Running }
+    }
+
+    @Test
+    fun `a standalone run without a refused start leaves the server stopped`() = runBlocking {
+        val profiles = coordinator()
+        val controller = controller(profiles = profiles)
+        assertNotNull(controller.startOptimization("m1")).join()
+        kotlinx.coroutines.delay(200)
+        assertEquals(ServerStatus.Stopped, controller.status.value)
+    }
+
+    @Test
+    fun `going to the background cancels a standalone run without saving or counting`() = runBlocking {
+        backend = FakeBackend(loadDelayMs = 60_000)
+        val store = profileStore()
+        val profiles = coordinator(store)
+        val controller = controller(profiles = profiles)
+        val job = assertNotNull(controller.startOptimization("m1"))
+        withTimeout(5_000) { profiles.status.first { it.optimizing != null } }
+
+        controller.appMovedToBackground()
+        withTimeout(5_000) { job.join() }
+
+        assertTrue(job.isCancelled)
+        assertNull(store.local())
+        assertNull(store.attempt(pixel, "m1", 1))
+        assertTrue(coordinator(store).shouldAutoOptimize(catalog.find("m1")!!))
+        assertEquals(OptimizationProblem.BACKGROUNDED, profiles.status.value.lastProblem)
+        assertNull(profiles.status.value.optimizing)
+        assertEquals(ServerStatus.Stopped, controller.status.value)
+    }
+
+    @Test
+    fun `going to the background leaves a run on the running server alone`() = runBlocking {
+        backend = FakeBackend(loadDelayMs = 300)
+        val store = profileStore()
+        // Keine automatische Messung beim Start: Nur der Lauf von Hand soll laufen.
+        store.recordAttempt(pixel, "m1", 1, AttemptOutcome.CANCELLED)
+        settings.update { it.copy(port = freePort()) }
+        val profiles = coordinator(store)
+        val controller = controller(profiles = profiles)
+        controller.start()
+        val job = assertNotNull(controller.startOptimization("m1"))
+        controller.awaitStatus { (it as? ServerStatus.Running)?.engine?.optimizing == true }
+
+        controller.appMovedToBackground()
+        job.join()
+
+        assertTrue(!job.isCancelled)
+        assertEquals(ProfileSource.MEASURED, profiles.status.value.source)
+        assertNull(profiles.status.value.lastProblem)
+    }
+
+    @Test
+    fun `going to the background without a run changes nothing`() = runBlocking {
+        val profiles = coordinator()
+        val controller = controller(profiles = profiles)
+        controller.appMovedToBackground()
+        assertNull(profiles.status.value.lastProblem)
     }
 
     @Test
@@ -596,5 +691,72 @@ class ServerControllerTest {
         }
         assertIs<ServerStatus.Failed>(controller.status.value)
         assertNull(store.attempt(pixel, "m1", 1))
+    }
+
+    /** Modellordner, in den während des Tests Modelle kommen. */
+    private class GrowingCatalog : ModelCatalog {
+        val models = java.util.concurrent.CopyOnWriteArrayList<ModelFile>()
+        override fun list(): List<ModelFile> = models.toList()
+        override fun find(id: String): ModelFile? = models.firstOrNull { it.id == id }
+    }
+
+    @Test
+    fun `loading a model in the app on an unknown device optimizes first and loads the winner`() = runBlocking {
+        val models = GrowingCatalog()
+        val store = profileStore()
+        val profiles = coordinator(store)
+        settings.update { it.copy(port = freePort()) }
+        val controller = controller(profiles = profiles, catalog = models)
+        controller.start()
+        // Beim Start gab es noch kein Modell: keine Messung.
+        assertNull(profiles.status.value.lastResult)
+        models.models += ModelFile("m1", "/m1", 1)
+
+        controller.loadModel("m1")
+
+        assertEquals(ProfileSource.MEASURED, profiles.status.value.source)
+        assertNotNull(store.local())
+        assertEquals(AttemptRecord(AttemptOutcome.SUCCESS, 1), store.attempt(pixel, "m1", 1))
+        val engine = (controller.status.value as ServerStatus.Running).engine
+        assertEquals("m1", engine.loaded?.id)
+        assertEquals(Accelerator.CPU, engine.loaded?.accelerator)
+        assertEquals("m1", settings.current().selectedModel)
+    }
+
+    @Test
+    fun `loading a model in the app after a failed measurement still loads it`() = runBlocking {
+        backend = FakeBackend(failAccelerators = setOf(Accelerator.CPU))
+        val models = GrowingCatalog()
+        val profiles = coordinator()
+        settings.update { it.copy(port = freePort()) }
+        val controller = controller(profiles = profiles, catalog = models)
+        controller.start()
+        models.models += ModelFile("m1", "/m1", 1)
+
+        // Die Messung (nur CPU-Kandidaten, CPU kaputt) scheitert; danach wird das Modell normal geladen (GPU).
+        controller.loadModel("m1")
+
+        assertEquals(OptimizationProblem.ALL_FAILED, profiles.status.value.lastProblem)
+        assertEquals(listOf("m1", "m1"), backend.loadCalls)
+        val engine = (controller.status.value as ServerStatus.Running).engine
+        assertEquals("m1", engine.loaded?.id)
+        assertEquals(Accelerator.GPU, engine.loaded?.accelerator)
+        assertEquals("m1", settings.current().selectedModel)
+    }
+
+    @Test
+    fun `a request that loads the model lazily does not start the optimization`() = runBlocking {
+        val models = GrowingCatalog()
+        val profiles = coordinator()
+        val port = freePort()
+        settings.update { it.copy(port = port) }
+        val controller = controller(profiles = profiles, catalog = models)
+        controller.start()
+        models.models += ModelFile("m1", "/m1", 1)
+
+        assertEquals(200, chat(port).statusCode())
+
+        assertNull(profiles.status.value.lastResult)
+        assertEquals(ProfileSource.NONE, profiles.status.value.source)
     }
 }

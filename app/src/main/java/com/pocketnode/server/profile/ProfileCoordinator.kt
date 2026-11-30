@@ -15,7 +15,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.io.File
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -46,6 +45,12 @@ enum class OptimizationProblem {
 
     /** Vom Nutzer abgebrochen. */
     CANCELLED,
+
+    /**
+     * Abgebrochen, weil die App bei gestopptem Server in den Hintergrund ging: Ohne Vordergrunddienst könnte
+     * Android den Prozess mitten in der Messung einfrieren. Nichts gespeichert, kein Versuch gezählt.
+     */
+    BACKGROUNDED,
 
     /** Unerwarteter Fehler, z. B. beim Speichern; Einzelheiten im Protokoll. */
     FAILED,
@@ -92,9 +97,12 @@ class ProfileCoordinator(
     @Volatile
     private var profiles = Profiles(store.local(), store.bundled())
 
-    /** Die laufende Optimierung; [userCancelled] unterscheidet den Nutzerabbruch vom Stoppen des Servers. */
+    /**
+     * Die laufende Optimierung. [cancelledAs] unterscheidet den Nutzerabbruch ([OptimizationProblem.CANCELLED])
+     * und den Abbruch beim Wechsel in den Hintergrund ([OptimizationProblem.BACKGROUNDED]) vom Stoppen des Servers (`null`).
+     */
     private class Run(val job: Job?) {
-        val userCancelled = AtomicBoolean(false)
+        val cancelledAs = AtomicReference<OptimizationProblem?>(null)
     }
 
     private val running = AtomicReference<Run?>(null)
@@ -213,13 +221,22 @@ class ProfileCoordinator(
             }
             return result
         } catch (e: CancellationException) {
-            if (run.userCancelled.get()) {
-                finish(AttemptOutcome.CANCELLED)
-                mutableStatus.update { it.copy(lastProblem = OptimizationProblem.CANCELLED) }
-                log.log(ServerLog.Level.INFO, "Optimierung für ${file.id} vom Nutzer abgebrochen", null)
-            } else {
-                if (started) runCatching { store.setAttempt(identity, name, file.sizeBytes, before) }
-                log.log(ServerLog.Level.INFO, "Optimierung für ${file.id} unterbrochen, läuft beim nächsten Start erneut", null)
+            when (run.cancelledAs.get()) {
+                OptimizationProblem.CANCELLED -> {
+                    finish(AttemptOutcome.CANCELLED)
+                    mutableStatus.update { it.copy(lastProblem = OptimizationProblem.CANCELLED) }
+                    log.log(ServerLog.Level.INFO, "Optimierung für ${file.id} vom Nutzer abgebrochen", null)
+                }
+                OptimizationProblem.BACKGROUNDED -> {
+                    // Kein Nutzerabbruch: Der Versuch zählt nicht, automatische Läufe bleiben möglich.
+                    if (started) runCatching { store.setAttempt(identity, name, file.sizeBytes, before) }
+                    mutableStatus.update { it.copy(lastProblem = OptimizationProblem.BACKGROUNDED) }
+                    log.log(ServerLog.Level.INFO, "Optimierung für ${file.id} abgebrochen: App im Hintergrund, nichts gespeichert", null)
+                }
+                else -> {
+                    if (started) runCatching { store.setAttempt(identity, name, file.sizeBytes, before) }
+                    log.log(ServerLog.Level.INFO, "Optimierung für ${file.id} unterbrochen, läuft beim nächsten Start erneut", null)
+                }
             }
             throw e
         } catch (e: Exception) {
@@ -234,7 +251,23 @@ class ProfileCoordinator(
     /** Bricht die laufende Optimierung als Nutzerabbruch ab. Ohne laufende Optimierung ohne Wirkung. */
     fun cancel() {
         val run = running.get() ?: return
-        run.userCancelled.set(true)
+        run.cancelledAs.set(OptimizationProblem.CANCELLED)
+        run.job?.cancel()
+    }
+
+    /**
+     * Bricht die Messung bei gestopptem Server ab, weil die App in den Hintergrund geht: nichts speichern, keinen
+     * Versuch zählen, Hinweis [OptimizationProblem.BACKGROUNDED]. Nur aufrufen, wenn eine solche Messung läuft
+     * oder gerade beginnt: Hat sie sich hier noch nicht angemeldet (die Engine wird noch erzeugt), bricht der
+     * Aufrufer ihren Job selbst ab, und der Hinweis wird gleich gesetzt.
+     */
+    fun cancelForBackground() {
+        val run = running.get()
+        if (run == null) {
+            mutableStatus.update { it.copy(lastProblem = OptimizationProblem.BACKGROUNDED) }
+            return
+        }
+        run.cancelledAs.compareAndSet(null, OptimizationProblem.BACKGROUNDED)
         run.job?.cancel()
     }
 

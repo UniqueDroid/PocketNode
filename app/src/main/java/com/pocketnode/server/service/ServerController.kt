@@ -43,7 +43,7 @@ sealed interface ServerStatus {
     data class Running(val port: Int, val engine: EngineState) : ServerStatus
     data class Failed(val reason: String) : ServerStatus
 
-    /** Start abgelehnt: Eine Optimierung bei gestopptem Server läuft noch. Danach erneut starten. */
+    /** Start zurückgestellt: Eine Optimierung bei gestopptem Server läuft noch. Der Start wird danach nachgeholt. */
     data object BlockedByOptimization : ServerStatus
 }
 
@@ -108,7 +108,7 @@ class ServerController(
     private suspend fun startLocked() = lifecycle.withLock {
         if (server != null) return@withLock
         if (standaloneOptimization) {
-            log.log(ServerLog.Level.WARN, "Server startet nicht: Die Optimierung läuft noch. Danach erneut starten.", null)
+            log.log(ServerLog.Level.WARN, "Server startet erst nach der laufenden Optimierung", null)
             mutableStatus.value = ServerStatus.BlockedByOptimization
             return@withLock
         }
@@ -217,11 +217,49 @@ class ServerController(
         mutableStatus.value = ServerStatus.Stopped
     }
 
-    /** Lädt ein Modell und merkt es sich für den nächsten Start. Nur bei laufendem Server. */
+    /**
+     * Lädt ein Modell und merkt es sich für den nächsten Start. Nur bei laufendem Server.
+     *
+     * Das ausdrückliche „Laden“ in der App ist das erste Laden eines Modells im Sinne der Spec: Auf einem Gerät
+     * ohne Profil (und solange das Versuchsprotokoll es erlaubt) misst zuerst die automatische Optimierung und
+     * lädt den Gewinner. Ein stilles Laden durch eine API-Anfrage löst sie bewusst nicht aus (die Anfrage
+     * bekäme sonst minutenlang 503). Ergibt die Messung keinen Gewinner, wird das Modell normal geladen.
+     */
     suspend fun loadModel(id: String) {
-        val active = lifecycle.withLock { engine } ?: throw IllegalStateException("Der Server läuft nicht")
+        val (active, libraries) = lifecycle.withLock { engine?.let { it to engineLibraries } }
+            ?: throw IllegalStateException("Der Server läuft nicht")
+        val coordinator = profiles
+        val file = catalog.find(id)
+        if (coordinator != null && file != null) {
+            // Im Scope des Controllers: Das Versuchsprotokoll wird gelesen, und der Anfang des Laufs (UNDISPATCHED)
+            // liest Dateien. Beides nicht auf dem aufrufenden (Haupt-)Thread.
+            val run = scope.async {
+                if (!coordinator.shouldAutoOptimize(file)) return@async null
+                launchOptimization { runOptimization(coordinator, active, file, automatic = true, loadWinner = true, libraries = libraries) }
+            }.await()
+            if (run != null) {
+                run.join()
+                if (lifecycle.withLock { engine } !== active) throw IllegalStateException("Der Server läuft nicht")
+                if (active.state.value.loaded?.id == id) {
+                    settingsStore.update { it.copy(selectedModel = id) }
+                    return
+                }
+            }
+        }
         active.load(id)
         settingsStore.update { it.copy(selectedModel = id) }
+    }
+
+    /**
+     * Die App geht in den Hintergrund. Eine Messung bei gestopptem Server läuft ohne Vordergrunddienst und
+     * Wake-Lock; Android könnte sie mitten in der Messung einfrieren und ein falsches Profil entstehen lassen.
+     * Sie wird deshalb abgebrochen, ohne zu speichern und ohne einen Versuch zu zählen (Hinweis BACKGROUNDED).
+     * Eine Messung auf dem laufenden Server läuft unter dessen Vordergrunddienst weiter.
+     */
+    fun appMovedToBackground() {
+        if (!standaloneOptimization) return
+        profiles?.cancelForBackground()
+        optimization?.cancel()
     }
 
     /**
@@ -271,6 +309,12 @@ class ServerController(
             }
         }
         if (job == null) log.log(ServerLog.Level.INFO, "Optimierung läuft bereits", null)
+        // Ein während der Messung bei gestopptem Server abgelehnter Start wird danach nachgeholt, wie auch immer sie
+        // endet: Der Vordergrunddienst läuft dann schon und hält Wake- und WLAN-Lock. Erst nach dem Ende des Jobs,
+        // damit die automatische Optimierung des neuen Servers nicht an der noch aktiven Messung scheitert.
+        job?.invokeOnCompletion {
+            if (mutableStatus.value == ServerStatus.BlockedByOptimization) scope.launch { startLocked() }
+        }
         return job
     }
 

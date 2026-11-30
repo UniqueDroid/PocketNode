@@ -26,6 +26,7 @@ fun optimizationProblemText(problem: OptimizationProblem): Int = when (problem) 
     OptimizationProblem.TOO_WARM -> R.string.opt_problem_too_warm
     OptimizationProblem.ALL_FAILED -> R.string.opt_problem_all_failed
     OptimizationProblem.CANCELLED -> R.string.opt_problem_cancelled
+    OptimizationProblem.BACKGROUNDED -> R.string.opt_problem_backgrounded
     OptimizationProblem.FAILED -> R.string.opt_problem_failed
 }
 

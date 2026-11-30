@@ -9,7 +9,7 @@
     <string name="notification_no_model">no model loaded</string>
     <string name="notification_loading">loading %1$s</string>
     <string name="notification_failed">Error: %1$s</string>
-    <string name="notification_blocked_by_optimization">Not started: an optimization is running. Start again afterwards.</string>
+    <string name="notification_blocked_by_optimization">Waiting: an optimization is running. The server starts afterwards.</string>
     <string name="action_stop">Stop</string>
     <string name="tab_overview">Overview</string>
     <string name="tab_models">Models</string>
@@ -18,7 +18,7 @@
     <string name="status_stopped">Server stopped</string>
     <string name="status_starting">Server starting …</string>
     <string name="status_failed">Error: %1$s</string>
-    <string name="status_blocked_by_optimization">Server not started: an optimization is running. Start again afterwards.</string>
+    <string name="status_blocked_by_optimization">Server waiting: an optimization is running. It starts by itself afterwards.</string>
     <string name="action_start">Start server</string>
     <string name="action_show_key">Show API key</string>
     <string name="action_copy">Copy</string>
@@ -150,6 +150,7 @@
     <string name="opt_problem_too_warm">Stopped: the device did not cool down in time. Let it cool down and try again.</string>
     <string name="opt_problem_all_failed">No candidate gave a usable result. No profile was saved.</string>
     <string name="opt_problem_cancelled">Optimization cancelled.</string>
+    <string name="opt_problem_backgrounded">Optimization stopped because the app went to the background. Nothing was saved. With the server stopped, stay in the app while measuring, or start the server first.</string>
     <string name="opt_problem_failed">Optimization failed. Details are in the log.</string>
     <string name="npu_title">NPU libraries</string>
     <string name="npu_hint">Vendor libraries for the NPU (ZIP or .so files for arm64). A model built for your chip is also needed.</string>

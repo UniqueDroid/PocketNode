@@ -225,6 +225,36 @@ class ProfileCoordinatorTest {
     }
 
     @Test
+    fun `background cancel saves nothing, keeps the attempts and reports backgrounded`() = runBlocking {
+        val store = store()
+        store.recordAttempt(pixel, "gemma.litertlm", 1000, AttemptOutcome.TOO_WARM)
+        val coordinator = coordinator(store)
+        val job = launch(start = CoroutineStart.UNDISPATCHED) {
+            coordinator.optimize(coordinator.optimizerFor(engine(FakeBackend(loadDelayMs = 60_000))), model, automatic = true)
+        }
+        withTimeout(5_000) { coordinator.status.first { it.optimizing != null } }
+        coordinator.cancelForBackground()
+        job.join()
+
+        assertTrue(job.isCancelled)
+        // Kein Nutzerabbruch: kein CANCELLED, der Versuch zählt nicht, automatische Läufe bleiben möglich.
+        assertEquals(AttemptRecord(AttemptOutcome.TOO_WARM, 1), store.attempt(pixel, "gemma.litertlm", 1000))
+        assertTrue(coordinator.shouldAutoOptimize(model))
+        assertEquals(OptimizationProblem.BACKGROUNDED, coordinator.status.value.lastProblem)
+        assertNull(coordinator.status.value.optimizing)
+        assertNull(store.local())
+    }
+
+    @Test
+    fun `background cancel before the measurement began still reports backgrounded`() {
+        val coordinator = coordinator()
+        // Die Messung bei gestopptem Server erzeugt gerade ihre Engine; der Koordinator kennt sie noch nicht.
+        coordinator.cancelForBackground()
+        assertEquals(OptimizationProblem.BACKGROUNDED, coordinator.status.value.lastProblem)
+        assertNull(store().local())
+    }
+
+    @Test
     fun `unexpected error is reported as failed`() = runBlocking {
         val coordinator = coordinator()
         // Ein Ordner an der Stelle von local.json: Das Speichern des Gewinners scheitert.

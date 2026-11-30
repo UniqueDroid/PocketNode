@@ -50,6 +50,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * Eine Messung bei gestopptem Server läuft ohne Vordergrunddienst; im Hintergrund könnte Android sie einfrieren.
+     * Der Controller bricht sie dann ohne Speichern ab. Beim Drehen des Bildschirms nicht.
+     */
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) container.controller.appMovedToBackground()
+    }
+
     /** Die ViewModels überleben die Activity. Sie bekommen deshalb nur den Application-Context und den Controller-Scope. */
     private fun viewModelFactory(app: AppContainer, appContext: android.content.Context) = object : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
