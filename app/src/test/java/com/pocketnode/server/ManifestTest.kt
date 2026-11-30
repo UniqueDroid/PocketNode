@@ -2,6 +2,7 @@ package com.pocketnode.server
 
 import java.io.File
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
@@ -36,5 +37,19 @@ class ManifestTest {
         assertTrue(Regex("<base-config[^>]*cleartextTrafficPermitted=\"false\"").containsMatchIn(config), config)
         assertTrue(Regex("<domain-config[^>]*cleartextTrafficPermitted=\"true\"").containsMatchIn(config), config)
         assertTrue("<domain includeSubdomains=\"false\">127.0.0.1</domain>" in config, config)
+    }
+
+    @Test
+    fun `file provider exports only the profile folder`() {
+        assertTrue("androidx.core.content.FileProvider" in manifest)
+        assertTrue("android:authorities=\"\${applicationId}.profiles\"" in manifest, manifest)
+        assertTrue("android:exported=\"false\"" in manifest.substringAfter("androidx.core.content.FileProvider").substringBefore("</provider>"))
+        assertTrue("android:grantUriPermissions=\"true\"" in manifest)
+        assertTrue("@xml/file_paths" in manifest)
+        val paths = File("src/main/res/xml/file_paths.xml").readText()
+        val entries = Regex("<([a-z-]+-path)\\b[^>]*>").findAll(paths).map { it.value }.toList()
+        assertEquals(1, entries.size, paths)
+        assertTrue(entries.single().startsWith("<cache-path"), paths)
+        assertTrue("path=\"export/\"" in entries.single(), paths)
     }
 }

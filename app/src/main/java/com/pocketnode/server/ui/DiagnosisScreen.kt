@@ -65,6 +65,9 @@ fun DiagnosisScreen(viewModel: DiagnosisViewModel, modifier: Modifier = Modifier
             stringResource(R.string.diag_thermal, stringResource(thermalLabel(thermal))),
         )
     }.orEmpty()
+    val optimization by viewModel.optimization.collectAsStateWithLifecycle()
+    val profileText = profileLineText(profileLine(optimization))
+    val winner = optimization.lastResult?.choice?.let { winnerText(it) }
     val log = formatLog(entries.takeLast(200), ZoneId.systemDefault())
 
     Column(
@@ -78,9 +81,10 @@ fun DiagnosisScreen(viewModel: DiagnosisViewModel, modifier: Modifier = Modifier
             }
         }
         TestChatCard(viewModel)
-        // Stufe 4: Hier kommt der NPU-Test hin.
+        OptimizationCard(viewModel)
+        NpuLibrariesCard(viewModel)
         OutlinedButton(onClick = {
-            val text = (profile + "" + log).joinToString("\n")
+            val text = (profile + listOfNotNull(profileText, winner) + "" + log).joinToString("\n")
             context.getSystemService(ClipboardManager::class.java)
                 .setPrimaryClip(ClipData.newPlainText("PocketNode", text))
         }) { Text(stringResource(R.string.diag_copy)) }

@@ -15,6 +15,22 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
+import com.pocketnode.server.engine.Accelerator
+import com.pocketnode.server.profile.Candidate
+import com.pocketnode.server.profile.CandidateOutcome
+import com.pocketnode.server.profile.CandidateResult
+import com.pocketnode.server.profile.EngineChoice
+import com.pocketnode.server.profile.ModelMeasurement
+import com.pocketnode.server.profile.NpuImport
+import com.pocketnode.server.profile.NpuImportProblem
+import com.pocketnode.server.profile.NpuLibrary
+import com.pocketnode.server.profile.OptimizationProblem
+import com.pocketnode.server.profile.OptimizationProgress
+import com.pocketnode.server.profile.ProfileSource
+import com.pocketnode.server.service.ServerStatus
+import kotlinx.coroutines.flow.MutableStateFlow
+import java.io.ByteArrayInputStream
+import java.io.File
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -129,5 +145,198 @@ class DiagnosisViewModelTest {
         gate.complete(Unit)
         assertTrue(vm.testChat.value.running)
         assertEquals("neu", vm.testChat.value.answer)
+    }
+
+    // --- Stufe 4: Optimierung und NPU-Bibliotheken ---
+
+    private val io = UnconfinedTestDispatcher()
+    private var started = 0
+    private var cancelled = 0
+    private val profile = MutableStateFlow(noProfileStatus())
+    private val serverStatus = MutableStateFlow<ServerStatus>(ServerStatus.Stopped)
+    private val npuFiles = mutableListOf<NpuLibrary>()
+    private var fingerprint: String? = null
+    private var importResult: (String) -> NpuImport = { name ->
+        npuFiles += NpuLibrary(name, 10, "ab".repeat(32))
+        fingerprint = npuFiles.joinToString { it.sha256 + it.name }
+        NpuImport.Added(npuFiles.toList())
+    }
+    private val prefs = MemoryDiagnosisPrefs()
+    private var exported: File? = null
+
+    private fun profileVm() = DiagnosisViewModel(
+        ask = { answer() },
+        log = ServerLog { _, _, _ -> },
+        profile = profile,
+        serverStatus = serverStatus,
+        startOptimization = { started++ },
+        cancelOptimization = { cancelled++ },
+        exportFile = { exported },
+        listNpu = { npuFiles.toList() },
+        importNpuFile = { name, _ -> importResult(name) },
+        removeAllNpu = { npuFiles.clear(); fingerprint = null },
+        npuFingerprint = { fingerprint },
+        prefs = prefs,
+        io = io,
+    )
+
+    private val winner = EngineChoice(Accelerator.GPU, 4, 0.8)
+    private fun measurement(choice: EngineChoice? = winner, on: String = "2026-11-30") =
+        ModelMeasurement("m.litertlm", 1, on, "0.20.0", choice, listOf(CandidateResult(Accelerator.GPU, null, CandidateOutcome.OK, 100, 50.0, 12.0, 900)))
+    private fun success(on: String = "2026-11-30") = noProfileStatus().copy(source = ProfileSource.MEASURED, deviceName = "Pixel", measuredOn = on, lastResult = measurement(on = on))
+
+    @Test
+    fun `start and cancel reach the controller`() {
+        val vm = profileVm()
+        vm.startOptimization()
+        vm.cancelOptimization()
+        assertEquals(1, started)
+        assertEquals(1, cancelled)
+    }
+
+    @Test
+    fun `start is refused while a run is active or the server start is blocked`() {
+        val vm = profileVm()
+        assertTrue(vm.canStartOptimization.value)
+        profile.value = noProfileStatus().copy(optimizing = OptimizationProgress(1, 3, Candidate(Accelerator.CPU, 4)))
+        assertFalse(vm.canStartOptimization.value)
+        vm.startOptimization()
+        assertEquals(0, started)
+        profile.value = noProfileStatus()
+        serverStatus.value = ServerStatus.BlockedByOptimization
+        assertFalse(vm.canStartOptimization.value)
+    }
+
+    @Test
+    fun `npu import result becomes a message and updates the list`() {
+        val vm = profileVm()
+        vm.importNpu("libQnn.so") { ByteArrayInputStream(ByteArray(0)) }
+        assertEquals(NpuMessage.Added(1), vm.npuMessage.value)
+        assertEquals(listOf("libQnn.so"), vm.npuLibraries.value.map { it.name })
+
+        importResult = { NpuImport.Rejected(NpuImportProblem.NOT_ARM64) }
+        vm.importNpu("bad.so") { ByteArrayInputStream(ByteArray(0)) }
+        assertEquals(NpuMessage.Rejected(NpuImportProblem.NOT_ARM64), vm.npuMessage.value)
+        assertEquals(1, vm.npuLibraries.value.size)
+    }
+
+    @Test
+    fun `an unreadable file is a read failure`() {
+        val vm = profileVm()
+        vm.importNpu("libQnn.so") { null }
+        assertEquals(NpuMessage.Rejected(NpuImportProblem.READ_FAILED), vm.npuMessage.value)
+        vm.importNpu("libQnn.so") { throw java.io.IOException("weg") }
+        assertEquals(NpuMessage.Rejected(NpuImportProblem.READ_FAILED), vm.npuMessage.value)
+    }
+
+    @Test
+    fun `several files report the first rejection`() {
+        val vm = profileVm()
+        importResult = { name -> if (name == "bad.so") NpuImport.Rejected(NpuImportProblem.NOT_ARM64) else NpuImport.Added(listOf(NpuLibrary(name, 1, "00"))) }
+        vm.importNpu(listOf("bad.so" to { ByteArrayInputStream(ByteArray(0)) }, "ok.so" to { ByteArrayInputStream(ByteArray(0)) }))
+        assertEquals(NpuMessage.Rejected(NpuImportProblem.NOT_ARM64), vm.npuMessage.value)
+    }
+
+    @Test
+    fun `remove clears the list`() {
+        val vm = profileVm()
+        vm.importNpu("libQnn.so") { ByteArrayInputStream(ByteArray(0)) }
+        vm.removeNpu()
+        assertEquals(emptyList(), vm.npuLibraries.value)
+        assertEquals(NpuMessage.Removed, vm.npuMessage.value)
+    }
+
+    @Test
+    fun `importing never starts a measurement`() {
+        val vm = profileVm()
+        vm.importNpu("libQnn.so") { ByteArrayInputStream(ByteArray(0)) }
+        assertEquals(0, started)
+    }
+
+    @Test
+    fun `the fingerprint is recorded when a new successful result arrives and changes raise the hint`() {
+        fingerprint = "lib-a"
+        val vm = profileVm()
+        assertFalse(vm.npuChanged.value)
+        profile.value = success("2026-11-30")
+        assertEquals("lib-a", prefs.recordedFingerprint)
+        assertFalse(vm.npuChanged.value)
+
+        vm.importNpu("libQnn.so") { ByteArrayInputStream(ByteArray(0)) }
+        assertTrue(vm.npuChanged.value)
+
+        // Eine neue erfolgreiche Messung merkt sich den neuen Stand.
+        profile.value = success("2026-12-01")
+        assertEquals(fingerprint, prefs.recordedFingerprint)
+        assertFalse(vm.npuChanged.value)
+    }
+
+    @Test
+    fun `removing all libraries after a measurement raises the hint`() {
+        fingerprint = "lib-a"
+        npuFiles += NpuLibrary("a.so", 1, "00")
+        val vm = profileVm()
+        profile.value = success()
+        vm.removeNpu()
+        assertTrue(vm.npuChanged.value)
+    }
+
+    @Test
+    fun `a failed or running measurement does not record the fingerprint`() {
+        fingerprint = "lib-a"
+        val vm = profileVm()
+        profile.value = noProfileStatus().copy(lastResult = measurement(choice = null), lastProblem = OptimizationProblem.ALL_FAILED)
+        assertNull(prefs.recordedFingerprint)
+        profile.value = success().copy(optimizing = OptimizationProgress(1, 2, Candidate(Accelerator.CPU, 4)))
+        assertNull(prefs.recordedFingerprint)
+        assertFalse(vm.npuChanged.value)
+    }
+
+    @Test
+    fun `a result that already exists when the screen opens is recorded once if nothing was recorded`() {
+        fingerprint = "lib-a"
+        profile.value = success()
+        profileVm()
+        assertEquals("lib-a", prefs.recordedFingerprint)
+        prefs.recordedFingerprint = "older"
+        fingerprint = "lib-b"
+        val vm = profileVm()
+        assertEquals("older", prefs.recordedFingerprint)
+        assertTrue(vm.npuChanged.value)
+    }
+
+    @Test
+    fun `the warning is remembered once accepted`() {
+        val vm = profileVm()
+        assertFalse(vm.npuWarningAccepted.value)
+        vm.acceptNpuWarning()
+        assertTrue(vm.npuWarningAccepted.value)
+        assertTrue(prefs.npuWarningAccepted)
+        assertTrue(profileVm().npuWarningAccepted.value)
+    }
+
+    @Test
+    fun `export hands the file over or reports a failure`() {
+        val vm = profileVm()
+        var got: File? = null
+        vm.exportProfile { got = it }
+        assertNull(got)
+        assertTrue(vm.exportFailed.value)
+        exported = File("profile.json")
+        vm.exportProfile { got = it }
+        assertEquals(File("profile.json"), got)
+        assertFalse(vm.exportFailed.value)
+    }
+
+    @Test
+    fun `only the chosen candidate is the winner`() {
+        val gpu = CandidateResult(Accelerator.GPU, null, CandidateOutcome.OK)
+        val cpu4 = CandidateResult(Accelerator.CPU, 4, CandidateOutcome.OK)
+        val cpu6 = CandidateResult(Accelerator.CPU, 6, CandidateOutcome.OK)
+        assertTrue(isWinner(gpu, EngineChoice(Accelerator.GPU, 4, 0.8)))
+        assertFalse(isWinner(cpu4, EngineChoice(Accelerator.GPU, 4, 0.8)))
+        assertTrue(isWinner(cpu4, EngineChoice(Accelerator.CPU, 4, 0.8)))
+        assertFalse(isWinner(cpu6, EngineChoice(Accelerator.CPU, 4, 0.8)))
+        assertFalse(isWinner(gpu, null))
     }
 }

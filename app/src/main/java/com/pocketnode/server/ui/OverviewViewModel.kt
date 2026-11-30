@@ -7,6 +7,9 @@ import com.pocketnode.server.hardware.DeviceSnapshot
 import com.pocketnode.server.hardware.ThermalAction
 import com.pocketnode.server.hardware.ThermalLevel
 import com.pocketnode.server.hardware.thermalAction
+import com.pocketnode.server.profile.OptimizationProgress
+import com.pocketnode.server.profile.ProfileSource
+import com.pocketnode.server.profile.ProfileStatus
 import kotlinx.coroutines.flow.MutableStateFlow
 import com.pocketnode.server.service.ServerStatus
 import com.pocketnode.server.settings.AcceleratorPreference
@@ -22,6 +25,28 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+/** Die Profil-Zeile der Übersicht. Die Oberfläche macht daraus den Text. */
+sealed interface ProfileLine {
+    /** Mitgeliefertes Profil für dieses Gerät oder diesen Chip. */
+    data class Bundled(val deviceName: String) : ProfileLine
+
+    /** Auf diesem Gerät gemessen am [date] (ISO). */
+    data class Measured(val date: String) : ProfileLine
+    data object None : ProfileLine
+    data class Optimizing(val index: Int, val total: Int, val accelerator: Accelerator) : ProfileLine
+}
+
+/** Läuft eine Optimierung, zeigt die Zeile ihren Fortschritt, sonst das geltende Profil. */
+fun profileLine(status: ProfileStatus): ProfileLine {
+    val run: OptimizationProgress? = status.optimizing
+    if (run != null) return ProfileLine.Optimizing(run.index, run.total, run.candidate.accelerator)
+    return when (status.source) {
+        ProfileSource.BUNDLED_DEVICE, ProfileSource.BUNDLED_SOC -> ProfileLine.Bundled(status.deviceName.orEmpty())
+        ProfileSource.MEASURED -> status.measuredOn?.let { ProfileLine.Measured(it) } ?: ProfileLine.None
+        ProfileSource.NONE -> ProfileLine.None
+    }
+}
 
 data class OverviewUiState(
     val status: ServerStatus,
@@ -49,6 +74,7 @@ data class OverviewUiState(
     val batteryTempC: Double? = null,
     /** Android darf die App im Hintergrund drosseln. */
     val batteryOptimized: Boolean = false,
+    val profileLine: ProfileLine = ProfileLine.None,
 )
 
 fun overviewState(
@@ -59,6 +85,7 @@ fun overviewState(
     thermalLevel: ThermalLevel = ThermalLevel.NONE,
     batteryTempC: Double? = null,
     batteryOptimized: Boolean = false,
+    profile: ProfileStatus? = null,
 ): OverviewUiState {
     val running = status as? ServerStatus.Running
     val engine = running?.engine
@@ -84,6 +111,7 @@ fun overviewState(
         thermalWarning = thermalAction(thermalLevel) != ThermalAction.ADMIT,
         batteryTempC = batteryTempC,
         batteryOptimized = batteryOptimized,
+        profileLine = profile?.let(::profileLine) ?: ProfileLine.None,
     )
 }
 
@@ -104,6 +132,7 @@ class OverviewViewModel(
     thermal: StateFlow<ThermalLevel> = MutableStateFlow(ThermalLevel.NONE),
     batteryTempC: () -> Double? = { null },
     batteryOptimized: () -> Boolean = { false },
+    profile: StateFlow<ProfileStatus> = MutableStateFlow(noProfileStatus()),
     private val startServer: suspend () -> Unit,
     private val stopServer: suspend () -> Unit,
 ) : ViewModel() {
@@ -115,8 +144,8 @@ class OverviewViewModel(
         }
     }.flowOn(Dispatchers.IO)
 
-    val state: StateFlow<OverviewUiState?> = combine(status, settings, device, thermal) { status, settings, poll, level ->
-        overviewState(status, settings, poll.device, poll.localNetwork, level, poll.batteryTempC, poll.batteryOptimized)
+    val state: StateFlow<OverviewUiState?> = combine(status, settings, device, thermal, profile) { status, settings, poll, level, profileStatus ->
+        overviewState(status, settings, poll.device, poll.localNetwork, level, poll.batteryTempC, poll.batteryOptimized, profileStatus)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     fun start() = viewModelScope.launch { startServer() }

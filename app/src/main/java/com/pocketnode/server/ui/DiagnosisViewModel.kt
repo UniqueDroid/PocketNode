@@ -5,9 +5,30 @@ import androidx.lifecycle.viewModelScope
 import com.pocketnode.server.api.ServerLog
 import com.pocketnode.server.diagnosis.TestChatEvent
 import com.pocketnode.server.diagnosis.TestChatMetrics
+import com.pocketnode.server.engine.Accelerator
+import com.pocketnode.server.profile.CandidateResult
+import com.pocketnode.server.profile.EngineChoice
+import com.pocketnode.server.profile.ModelMeasurement
+import com.pocketnode.server.profile.NpuImport
+import com.pocketnode.server.profile.NpuImportProblem
+import com.pocketnode.server.profile.NpuLibrary
+import com.pocketnode.server.profile.ProfileSource
+import com.pocketnode.server.profile.ProfileStatus
+import com.pocketnode.server.service.ServerStatus
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,14 +44,185 @@ data class TestChatUiState(
     val error: TestChatEvent.Failed? = null,
 )
 
-/** Zustand des Test-Chats. Lebt im ViewModel, damit eine Antwort einen Tab-Wechsel übersteht. */
+/** Zustand ohne Profil und ohne Optimierung. */
+fun noProfileStatus() = ProfileStatus(
+    source = ProfileSource.NONE,
+    deviceName = null,
+    measuredOn = null,
+    optimizing = null,
+    lastResult = null,
+    engineOutdated = false,
+    lastProblem = null,
+)
+
+/** Meldung nach einer Aktion auf der Karte „NPU-Bibliotheken“. Die Oberfläche macht daraus den Text. */
+sealed interface NpuMessage {
+    /** [count] = Bibliotheken im Ordner nach der Übernahme. */
+    data class Added(val count: Int) : NpuMessage
+    data class Rejected(val problem: NpuImportProblem) : NpuMessage
+    data object Removed : NpuMessage
+}
+
+/** Kleine Merkzettel der Diagnose. */
+interface DiagnosisPrefs {
+    /** Der Warnhinweis vor dem ersten Hinzufügen von NPU-Bibliotheken wurde bestätigt. */
+    var npuWarningAccepted: Boolean
+
+    /**
+     * Fingerabdruck der NPU-Bibliotheken zum Zeitpunkt der letzten erfolgreichen Optimierung;
+     * `""` = ohne Bibliotheken, `null` = noch nichts gemerkt.
+     */
+    var recordedFingerprint: String?
+}
+
+class MemoryDiagnosisPrefs : DiagnosisPrefs {
+    override var npuWarningAccepted = false
+    override var recordedFingerprint: String? = null
+}
+
+/** Ob [candidate] die gewählte Einstellung [choice] ist (bei der CPU zählt auch die Thread-Zahl). */
+fun isWinner(candidate: CandidateResult, choice: EngineChoice?): Boolean =
+    choice != null && candidate.accelerator == choice.accelerator &&
+        (candidate.accelerator != Accelerator.CPU || candidate.cpuThreads == choice.cpuThreads)
+
+/**
+ * Zustand der Diagnose: Test-Chat, Engine-Optimierung und NPU-Bibliotheken. Lebt im ViewModel,
+ * damit eine Antwort einen Tab-Wechsel übersteht. Alles, was Dateien liest oder hasht, läuft auf [io].
+ */
 class DiagnosisViewModel(
     private val ask: (String) -> Flow<TestChatEvent>,
     private val log: ServerLog,
+    profile: StateFlow<ProfileStatus> = MutableStateFlow(noProfileStatus()),
+    serverStatus: StateFlow<ServerStatus> = MutableStateFlow(ServerStatus.Stopped),
+    private val startOptimization: () -> Unit = {},
+    private val cancelOptimization: () -> Unit = {},
+    private val exportFile: () -> File? = { null },
+    private val listNpu: () -> List<NpuLibrary> = { emptyList() },
+    private val importNpuFile: (String, InputStream) -> NpuImport = { _, _ -> NpuImport.Rejected(NpuImportProblem.READ_FAILED) },
+    private val removeAllNpu: () -> Unit = {},
+    private val npuFingerprint: () -> String? = { null },
+    private val prefs: DiagnosisPrefs = MemoryDiagnosisPrefs(),
+    private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
     private val mutableTestChat = MutableStateFlow(TestChatUiState())
     val testChat: StateFlow<TestChatUiState> = mutableTestChat.asStateFlow()
     private var job: Job? = null
+
+    /** Zustand der Optimierung: geltendes Profil, Fortschritt, letzte Messung und letztes Problem. */
+    val optimization: StateFlow<ProfileStatus> = profile
+
+    /** Starten ist möglich, wenn keine Optimierung läuft und der Serverstart nicht von einer blockiert wurde. */
+    val canStartOptimization: StateFlow<Boolean> =
+        combine(profile, serverStatus) { p, s -> p.optimizing == null && s !is ServerStatus.BlockedByOptimization }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, profile.value.optimizing == null && serverStatus.value !is ServerStatus.BlockedByOptimization)
+
+    fun startOptimization() {
+        if (canStartOptimization.value) startOptimization.invoke()
+    }
+
+    fun cancelOptimization() = cancelOptimization.invoke()
+
+    private val mutableExportFailed = MutableStateFlow(false)
+
+    /** Der Export lieferte keine Datei. */
+    val exportFailed: StateFlow<Boolean> = mutableExportFailed.asStateFlow()
+
+    /** Schreibt das lokale Profil und übergibt die Datei an [onReady] (auf dem Hauptthread). */
+    fun exportProfile(onReady: (File) -> Unit) {
+        viewModelScope.launch {
+            val file = withContext(io) { runCatching { exportFile() }.getOrNull() }
+            mutableExportFailed.value = file == null
+            if (file != null) onReady(file)
+        }
+    }
+
+    private val npuLock = Mutex()
+    private val mutableNpuLibraries = MutableStateFlow<List<NpuLibrary>>(emptyList())
+    val npuLibraries: StateFlow<List<NpuLibrary>> = mutableNpuLibraries.asStateFlow()
+    private val mutableNpuChanged = MutableStateFlow(false)
+
+    /** Die Bibliotheken haben sich seit der letzten erfolgreichen Optimierung geändert: neu messen empfohlen. */
+    val npuChanged: StateFlow<Boolean> = mutableNpuChanged.asStateFlow()
+    private val mutableNpuMessage = MutableStateFlow<NpuMessage?>(null)
+    val npuMessage: StateFlow<NpuMessage?> = mutableNpuMessage.asStateFlow()
+    private val mutableWarningAccepted = MutableStateFlow(prefs.npuWarningAccepted)
+    val npuWarningAccepted: StateFlow<Boolean> = mutableWarningAccepted.asStateFlow()
+
+    fun acceptNpuWarning() {
+        prefs.npuWarningAccepted = true
+        mutableWarningAccepted.value = true
+    }
+
+    fun dismissNpuMessage() {
+        mutableNpuMessage.value = null
+    }
+
+    /** Übernimmt eine Datei (`.so` oder ZIP). Es startet nie eine Messung. */
+    fun importNpu(name: String, open: () -> InputStream?) = importNpu(listOf(name to open))
+
+    /** Übernimmt mehrere Dateien; gemeldet wird die erste Ablehnung, sonst die Zahl der Bibliotheken. */
+    fun importNpu(files: List<Pair<String, () -> InputStream?>>) {
+        viewModelScope.launch {
+            val results = withContext(io) {
+                npuLock.withLock {
+                    files.map { (name, open) ->
+                        try {
+                            open()?.use { importNpuFile(name, it) } ?: NpuImport.Rejected(NpuImportProblem.READ_FAILED)
+                        } catch (e: IOException) {
+                            NpuImport.Rejected(NpuImportProblem.READ_FAILED)
+                        } catch (e: SecurityException) {
+                            NpuImport.Rejected(NpuImportProblem.READ_FAILED)
+                        }
+                    }
+                }
+            }
+            val rejected = results.filterIsInstance<NpuImport.Rejected>().firstOrNull()
+            refreshNpu(record = false)
+            mutableNpuMessage.value = rejected?.let { NpuMessage.Rejected(it.problem) }
+                ?: NpuMessage.Added(mutableNpuLibraries.value.size)
+        }
+    }
+
+    fun removeNpu() {
+        viewModelScope.launch {
+            withContext(io) { npuLock.withLock { removeAllNpu() } }
+            refreshNpu(record = false)
+            mutableNpuMessage.value = NpuMessage.Removed
+        }
+    }
+
+    /** Liest Liste und Fingerabdruck (blockierend, deshalb auf [io]) und vergleicht mit dem gemerkten Stand. */
+    private suspend fun refreshNpu(record: Boolean) {
+        val (libraries, changed) = withContext(io) {
+            npuLock.withLock {
+                val libraries = listNpu()
+                val current = npuFingerprint().orEmpty()
+                if (record) prefs.recordedFingerprint = current
+                val recorded = prefs.recordedFingerprint
+                libraries to (recorded != null && recorded != current)
+            }
+        }
+        mutableNpuLibraries.value = libraries
+        mutableNpuChanged.value = changed
+    }
+
+    init {
+        viewModelScope.launch {
+            var seen = false
+            var previous: ModelMeasurement? = null
+            profile.collect { status ->
+                val result = status.lastResult
+                val success = status.optimizing == null && result?.choice != null
+                // Beim ersten Zustand nur nachtragen, wenn noch nie etwas gemerkt wurde; danach zählt jedes neue Ergebnis.
+                val record = success && if (seen) result != previous else prefs.recordedFingerprint == null
+                val first = !seen
+                seen = true
+                previous = result
+                // Nicht bei jedem Fortschrittsschritt: Der Fingerabdruck hasht die Bibliotheken.
+                if (first || record) refreshNpu(record)
+            }
+        }
+    }
 
     fun setPrompt(text: String) = mutableTestChat.update { it.copy(prompt = text) }
 

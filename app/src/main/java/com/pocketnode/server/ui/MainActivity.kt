@@ -61,6 +61,7 @@ class MainActivity : ComponentActivity() {
                 thermal = app.thermalMonitor.level,
                 batteryTempC = { app.thermalMonitor.batteryTemperatureC() },
                 batteryOptimized = { !BatteryExemption.isExempt(appContext) },
+                profile = app.profiles.status,
                 startServer = {
                     app.settingsStore.update { it.copy(serverWanted = true) }
                     PocketNodeService.start(appContext)
@@ -71,6 +72,16 @@ class MainActivity : ComponentActivity() {
             DiagnosisViewModel::class.java -> DiagnosisViewModel(
                 ask = TestChatClient({ app.settingsStore.current() })::ask,
                 log = app.eventLog,
+                profile = app.profiles.status,
+                serverStatus = app.controller.status,
+                startOptimization = { app.controller.startOptimization() },
+                cancelOptimization = { app.controller.cancelOptimization() },
+                exportFile = { app.profileStore.exportFile() },
+                listNpu = { app.npuLibraries.list() },
+                importNpuFile = { name, input -> app.npuLibraries.import(name, input) },
+                removeAllNpu = { app.npuLibraries.removeAll() },
+                npuFingerprint = { app.npuLibraries.fingerprint() },
+                prefs = SharedDiagnosisPrefs(appContext),
             )
             ModelsViewModel::class.java -> ModelsViewModel(
                 catalog = app.catalog,

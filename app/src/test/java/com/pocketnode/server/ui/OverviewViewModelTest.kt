@@ -9,6 +9,10 @@ import com.pocketnode.server.hardware.NetworkAddress
 import com.pocketnode.server.service.ServerStatus
 import com.pocketnode.server.settings.AcceleratorPreference
 import com.pocketnode.server.settings.Settings
+import com.pocketnode.server.profile.Candidate
+import com.pocketnode.server.profile.OptimizationProgress
+import com.pocketnode.server.profile.ProfileSource
+import com.pocketnode.server.profile.ProfileStatus
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -78,5 +82,39 @@ class OverviewViewModelTest {
         assertTrue(hot.thermalWarning)
         assertEquals(41.5, hot.batteryTempC)
         assertFalse(overviewState(running(Accelerator.GPU), settings, device, thermalLevel = ThermalLevel.MODERATE).thermalWarning)
+    }
+
+    private fun profileStatus(
+        source: ProfileSource,
+        deviceName: String? = null,
+        measuredOn: String? = null,
+        optimizing: OptimizationProgress? = null,
+    ) = ProfileStatus(source, deviceName, measuredOn, optimizing, lastResult = null, engineOutdated = false, lastProblem = null)
+
+    @Test
+    fun `profile line shows bundled device`() {
+        val state = overviewState(running(Accelerator.GPU), settings, device, profile = profileStatus(ProfileSource.BUNDLED_DEVICE, "Google Pixel 7 Pro", "2026-11-01"))
+        assertEquals(ProfileLine.Bundled("Google Pixel 7 Pro"), state.profileLine)
+        val soc = overviewState(running(Accelerator.GPU), settings, device, profile = profileStatus(ProfileSource.BUNDLED_SOC, "Google Pixel 8"))
+        assertEquals(ProfileLine.Bundled("Google Pixel 8"), soc.profileLine)
+    }
+
+    @Test
+    fun `profile line shows the measured date`() {
+        val state = overviewState(running(Accelerator.GPU), settings, device, profile = profileStatus(ProfileSource.MEASURED, "Google Pixel 7 Pro", "2026-11-30"))
+        assertEquals(ProfileLine.Measured("2026-11-30"), state.profileLine)
+    }
+
+    @Test
+    fun `profile line shows optimizing progress`() {
+        val progress = OptimizationProgress(2, 5, Candidate(Accelerator.GPU, 4))
+        val state = overviewState(running(Accelerator.GPU), settings, device, profile = profileStatus(ProfileSource.MEASURED, "x", "2026-11-30", progress))
+        assertEquals(ProfileLine.Optimizing(2, 5, Accelerator.GPU), state.profileLine)
+    }
+
+    @Test
+    fun `profile line is none without a profile`() {
+        assertEquals(ProfileLine.None, overviewState(running(Accelerator.GPU), settings, device, profile = profileStatus(ProfileSource.NONE)).profileLine)
+        assertEquals(ProfileLine.None, overviewState(running(Accelerator.GPU), settings, device).profileLine)
     }
 }
