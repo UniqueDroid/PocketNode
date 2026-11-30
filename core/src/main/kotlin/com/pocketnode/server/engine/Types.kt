@@ -1,5 +1,8 @@
 package com.pocketnode.server.engine
 
+import kotlinx.serialization.Serializable
+
+@Serializable
 enum class Accelerator { CPU, GPU, NPU }
 
 /** Eine installierte Modelldatei. [id] ist der Name, unter dem Clients das Modell ansprechen. */
