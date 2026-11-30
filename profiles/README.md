@@ -15,7 +15,9 @@ Jede Datei ist ein JSON-Objekt (`schemaVersion` 1) mit:
 - `error` eines Kandidaten: ein fester englischer Code (`gpu_unavailable`, `npu_libraries_missing`, `too_few_tokens`,
   `insufficient_memory: … MiB required, … MiB free`) oder der bereinigte Fehlertext der Engine (ohne Pfade und IP-Adressen)
 
-Dateien mit unbekannter Schemaversion oder kaputtem JSON werden von der App übersprungen.
+Dateien mit unbekannter Schemaversion, kaputtem JSON oder unplausiblen Werten werden von der App übersprungen.
+Erlaubt sind in jeder Engine-Wahl (`default` und `choice`) `cpuThreads` 1 bis 16 und `memoryFactor` 1.0 bis 4.0;
+`sizeBytes` darf nicht negativ sein, Token/s (`prefillTps`, `decodeTps`) nicht negativ.
 
 ## Dateiname
 

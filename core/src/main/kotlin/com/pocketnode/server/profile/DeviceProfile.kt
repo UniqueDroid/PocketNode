@@ -19,6 +19,13 @@ data class DeviceIdentity(
     val socModel: String,
 )
 
+/** Erlaubte CPU-Threads in einer Engine-Wahl eines Profils. */
+val PROFILE_CPU_THREADS = 1..16
+
+/** Erlaubter Speicheranteil in einer Engine-Wahl eines Profils. */
+const val MIN_MEMORY_FACTOR = 1.0
+const val MAX_MEMORY_FACTOR = 4.0
+
 /** Gewählte Engine-Einstellung: Beschleuniger, CPU-Threads und Speicheranteil. */
 @Serializable
 data class EngineChoice(val accelerator: Accelerator, val cpuThreads: Int, val memoryFactor: Double)

@@ -68,10 +68,13 @@ fun deriveDefault(models: List<ModelMeasurement>): EngineChoice? {
 private fun CandidateResult.isOkCpu() =
     accelerator == Accelerator.CPU && outcome == CandidateOutcome.OK && cpuThreads != null
 
-/** Speicheranteil aus dem gemessenen Zuwachs im Verhältnis zur Modellgröße, mindestens 1,0. */
+/**
+ * Speicheranteil aus dem gemessenen Zuwachs im Verhältnis zur Modellgröße, zwischen [MIN_MEMORY_FACTOR] und
+ * [MAX_MEMORY_FACTOR]: Ein Profil mit größerem Faktor würde beim Einlesen verworfen.
+ */
 fun memoryFactor(growthBytes: Long, sizeBytes: Long): Double {
-    if (sizeBytes <= 0) return 1.0
-    return maxOf(1.0, growthBytes.toDouble() / sizeBytes)
+    if (sizeBytes <= 0) return MIN_MEMORY_FACTOR
+    return (growthBytes.toDouble() / sizeBytes).coerceIn(MIN_MEMORY_FACTOR, MAX_MEMORY_FACTOR)
 }
 
 /**

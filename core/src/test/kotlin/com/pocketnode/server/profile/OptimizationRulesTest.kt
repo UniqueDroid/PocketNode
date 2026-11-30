@@ -111,6 +111,8 @@ class OptimizationRulesTest {
         assertEquals(1.0, memoryFactor(500, 1000))
         assertEquals(1.5, memoryFactor(1500, 1000))
         assertEquals(1.0, memoryFactor(500, 0))
+        // Nie über der Grenze, die ein Profil beim Einlesen haben darf: sonst ginge die eigene Messung verloren.
+        assertEquals(MAX_MEMORY_FACTOR, memoryFactor(9000, 1000))
     }
 
     @Test
