@@ -81,3 +81,13 @@ dependencies {
     testRuntimeOnly(libs.junit.launcher)
     testImplementation(libs.coroutines.test)
 }
+
+// Mitgelieferte Geräteprofile: profiles/*.json aus dem Repo werden als Assets in die App kopiert.
+val copyBundledProfiles by tasks.registering(Copy::class) {
+    from(rootProject.file("profiles")) { include("*.json") }
+    into(layout.buildDirectory.dir("generated/profileAssets/profiles"))
+}
+
+android.sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/profileAssets").get().asFile)
+
+tasks.named("preBuild") { dependsOn(copyBundledProfiles) }
