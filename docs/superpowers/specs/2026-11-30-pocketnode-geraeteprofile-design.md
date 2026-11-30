@@ -141,7 +141,21 @@ Danach wird der Gewinner geladen, und der Server nimmt wieder Anfragen an.
 
 Die NPU-Wege von LiteRT-LM brauchen herstellerspezifische Bibliotheken in der App (Qualcomm: Dispatch-Bibliothek und QNN-Laufzeit; MediaTek: NeuroPilot; Tensor G5: Google-Tensor-Dispatch), dazu ein für genau diesen SoC gebautes Modell. Das LiteRT-LM-Paket bringt diese Bibliotheken nicht mit.
 
-**Entscheidung:** Die Standard-App enthält keine NPU-Bibliotheken. Die Optimierung erkennt das und führt die NPU als „Bibliotheken fehlen“. Der Code für den NPU-Kandidaten ist vorhanden, damit ein Beitrag mit Testgerät nur noch die Bibliotheken ergänzen muss (z. B. als eigene Build-Variante). **[Vorschlag, siehe offene Frage]**
+**Entscheidung:** Die App liefert keine NPU-Bibliotheken mit (kleine App, keine Weitergabe fremder Herstellerdateien, kein ungetesteter Weg). Wer ein Gerät mit NPU hat, fügt die Bibliotheken **in der App** hinzu. **[Jan]**
+
+**Bibliotheken hinzufügen (Diagnose → „NPU-Bibliotheken“):** **[Vorschlag]**
+
+- Auswahl über den Dateidialog: eine ZIP-Datei oder mehrere `.so`-Dateien.
+- Die App nimmt nur ELF-Dateien für `arm64-v8a` an (Kopf prüfen), sonst Meldung „keine passende Bibliothek“.
+- Ablage im internen App-Speicher (`files/npu/`), nicht im Modellordner: externer Speicher erlaubt kein Ausführen von Code. Die Dateien werden nach dem Kopieren schreibgeschützt markiert (Vorgabe ab Android 14 für dynamisch geladenen Code).
+- Die Karte listet jede Datei mit Größe und SHA-256, dazu „Alle entfernen“.
+- Vor dem ersten Hinzufügen ein deutlicher Hinweis: Die Bibliotheken laufen mit allen Rechten der App, auch mit Zugriff auf den API-Key. Nur Dateien aus vertrauenswürdiger Quelle (SDK des Chipherstellers) verwenden.
+- Danach gilt die NPU als Kandidat: `Backend.NPU(nativeLibraryDir = files/npu)`. Die Optimierung startet nicht automatisch; der Nutzer startet sie von Hand.
+- Ändern sich die Bibliotheken, bekommt die Diagnose den Hinweis „NPU-Bibliotheken geändert – neu messen empfohlen“.
+
+**Grenze, offen bis zum ersten Gerät:** Qualcomms NPU lädt einen Teil ihres Codes auf dem Signalprozessor über einen eigenen Suchpfad (`ADSP_LIBRARY_PATH`). Ob das aus dem App-Speicher heraus klappt, ist ohne Gerät nicht prüfbar. Der Umsetzer setzt den Pfad vor dem Laden der Engine auf `files/npu`; scheitert es trotzdem, ist das ein ehrliches Ergebnis („NPU: Laden fehlgeschlagen“) und kein Absturz. Die README nennt das ausdrücklich.
+
+**README:** Abschnitt „NPU-Bibliotheken“: woher sie kommen (LiteRT-NPU-Laufzeit bzw. SDK des Herstellers), welche Dateien je Hersteller nötig sind, soweit bekannt, und dass ein für den SoC gebautes Modell nötig ist.
 
 ## 8. Bedienung
 
@@ -166,4 +180,4 @@ Die NPU-Wege von LiteRT-LM brauchen herstellerspezifische Bibliotheken in der Ap
 
 ## 11. Offen für Jan
 
-Siehe Abschnitt 7: NPU-Bibliotheken nicht mitliefern (kleine App, kein ungetesteter Weg) oder gleich als zweite Build-Variante vorbereiten.
+Nichts. (Abschnitt 7 entschieden: nicht mitliefern, in der App hinzufügbar.)
