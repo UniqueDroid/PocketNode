@@ -2,6 +2,7 @@ package com.pocketnode.server.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -86,7 +87,8 @@ fun SettingsScreen(viewModel: SettingsViewModel, modifier: Modifier = Modifier) 
         SwitchRow(stringResource(R.string.settings_cors), current.corsEnabled) { viewModel.setCors(it) }
         SwitchRow(stringResource(R.string.settings_autostart), current.autostart) { viewModel.setAutostart(it) }
         Text(stringResource(R.string.settings_idle_unload))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Umbrechen statt Quetschen: In einer Zeile passen die fünf Chips nicht auf jedes Display.
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             IDLE_UNLOAD_CHOICES.forEach { minutes ->
                 FilterChip(
                     selected = current.idleUnloadMinutes == minutes,

@@ -153,17 +153,7 @@ fun OverviewScreen(viewModel: OverviewViewModel, modifier: Modifier = Modifier) 
 
 @Composable
 private fun ThermalLine(state: OverviewUiState) {
-    val level = stringResource(
-        when (state.thermalLevel) {
-            ThermalLevel.NONE -> R.string.thermal_none
-            ThermalLevel.LIGHT -> R.string.thermal_light
-            ThermalLevel.MODERATE -> R.string.thermal_moderate
-            ThermalLevel.SEVERE -> R.string.thermal_severe
-            ThermalLevel.CRITICAL -> R.string.thermal_critical
-            ThermalLevel.EMERGENCY -> R.string.thermal_emergency
-            ThermalLevel.SHUTDOWN -> R.string.thermal_shutdown
-        },
-    )
+    val level = stringResource(thermalLabel(state.thermalLevel))
     val text = state.batteryTempC?.let { stringResource(R.string.overview_thermal_battery, level, it) }
         ?: stringResource(R.string.overview_thermal, level)
     Text(text, color = if (state.thermalWarning) MaterialTheme.colorScheme.error else LocalContentColor.current)

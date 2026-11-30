@@ -62,7 +62,7 @@ fun DiagnosisScreen(viewModel: DiagnosisViewModel, modifier: Modifier = Modifier
             stringResource(R.string.diag_addresses, s.addresses.joinToString { "${it.label} ${it.ip}" }.ifEmpty { "–" }),
             stringResource(R.string.diag_local_network, yesNo(LocalNetworkAccess.isGranted(context))),
             stringResource(R.string.diag_battery_exempt, yesNo(BatteryExemption.isExempt(context))),
-            stringResource(R.string.diag_thermal, thermal.name.lowercase()),
+            stringResource(R.string.diag_thermal, stringResource(thermalLabel(thermal))),
         )
     }.orEmpty()
     val log = formatLog(entries.takeLast(200), ZoneId.systemDefault())
