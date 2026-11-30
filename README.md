@@ -72,6 +72,8 @@ adb shell am compat disable RESTRICT_LOCAL_NETWORK com.pocketnode.server
 
 Then restart the app.
 
+The overview shows a clear notice when the GPU was requested but the model runs on the CPU. The reason is in logcat under the tag `PocketNode`.
+
 ## Device profiles
 
 A device profile tells PocketNode which compute unit (CPU, GPU or NPU), how many CPU threads and which memory factor work best on a device. The overview shows which profile applies ("bundled", "measured on …", "none", or the progress of a running optimization).
@@ -111,9 +113,7 @@ In **Diagnose**, card "NPU-Bibliotheken", add `.so` files or a ZIP. Only `arm64-
 
 **Security:** NPU libraries run with all permissions of the app, including access to the API key. Use only files from the chip vendor's SDK. The app shows this warning once before the first add.
 
-**Known limit:** Qualcomm's NPU loads part of its code on the signal processor via its own search path (`ADSP_LIBRARY_PATH`). Whether that works from app storage is untested. PocketNode points the path to `files/npu`; if it still fails, the result is an honest "Laden fehlgeschlagen" for the NPU candidate, not a crash.
-
-The overview shows a clear notice when the GPU was requested but the model runs on the CPU. The reason is in logcat under the tag `PocketNode`.
+**Known limit:** Qualcomm's NPU loads part of its code on the signal processor via its own search path (`ADSP_LIBRARY_PATH`). Whether that works from app storage is untested. PocketNode points the path to `files/npu`; if it still fails, the result is an honest "fehlgeschlagen" (or "nicht verfügbar") in the NPU candidate's row of the results table, not a crash.
 
 ## Try it on a desktop
 
