@@ -60,6 +60,7 @@ The debug APK is signed with a fixed key that is checked into this repository (`
 - **Autostart:** In **Settings**, "Start after reboot" restarts the server after the phone booted, but only if it was running before. It starts once the phone has been unlocked for the first time.
 - **Idle unload:** Optionally frees the model's memory after 15 to 120 minutes without requests. The next request loads it again, which takes a few seconds.
 - **Diagnosis:** The fourth tab shows the device profile and the last 200 log entries, with a button to copy both into a bug report. Its "Test model" card sends a question through the app's own API on `127.0.0.1` (API key, streaming) and shows the answer live with time to first token and tokens/s. If it works there but not from another device, the problem is the network, not the server.
+- **GPU fallback:** The overview shows a clear notice when the GPU was requested but the model runs on the CPU. The reason is in logcat under the tag `PocketNode`.
 - **Wi-Fi with the screen off:** The app holds a low-latency Wi-Fi lock, but Android only honours it while the screen is on and the app is in the foreground. With the screen off, Wi-Fi power saving adds a few hundred milliseconds to the first response. For the lowest latency, run the phone with the screen on.
 
 ### Troubleshooting: clients on the same network time out
@@ -71,8 +72,6 @@ adb shell am compat disable RESTRICT_LOCAL_NETWORK com.pocketnode.server
 ```
 
 Then restart the app.
-
-The overview shows a clear notice when the GPU was requested but the model runs on the CPU. The reason is in logcat under the tag `PocketNode`.
 
 ## Device profiles
 
