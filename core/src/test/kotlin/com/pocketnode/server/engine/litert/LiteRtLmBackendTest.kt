@@ -23,6 +23,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /** Test-Runtime: zeichnet Aufrufe auf und kann pro Beschleuniger beim Öffnen werfen. */
@@ -33,10 +34,19 @@ private class FakeRuntime(
     val endless: Boolean = false,
 ) : LiteRtRuntime {
     val opened = CopyOnWriteArrayList<Pair<String, Accelerator>>()
+    val npuDirs = CopyOnWriteArrayList<String?>()
     val sessions = CopyOnWriteArrayList<FakeSession>()
 
-    override fun open(modelPath: String, accelerator: Accelerator, cpuThreads: Int, cacheDir: String?, maxTokens: Int?): LiteRtSession {
+    override fun open(
+        modelPath: String,
+        accelerator: Accelerator,
+        cpuThreads: Int,
+        cacheDir: String?,
+        maxTokens: Int?,
+        npuLibraryDir: String?,
+    ): LiteRtSession {
         opened += modelPath to accelerator
+        npuDirs += npuLibraryDir
         if (accelerator in failOn) throw IllegalStateException("$accelerator absichtlich kaputt")
         return FakeSession(this).also { sessions += it }
     }
@@ -123,6 +133,31 @@ class LiteRtLmBackendTest {
         val loaded = backend(runtime, StandardTestDispatcher(testScheduler)).load(model, Accelerator.NPU, 4, strict = true)
         assertEquals(Accelerator.NPU, loaded.accelerator)
         assertEquals(listOf(Accelerator.NPU), runtime.opened.map { it.second })
+    }
+
+    @Test
+    fun `NPU is supported only with a library dir`() {
+        assertFalse(Accelerator.NPU in LiteRtLmBackend(runtime = FakeRuntime()).supported)
+        assertTrue(Accelerator.NPU in LiteRtLmBackend(runtime = FakeRuntime(), npuLibraryDir = "/npu").supported)
+    }
+
+    @Test
+    fun `NPU load passes the library dir`() = runTest {
+        val runtime = FakeRuntime()
+        val backend = LiteRtLmBackend(runtime = runtime, npuLibraryDir = "/npu", log = log, dispatcher = StandardTestDispatcher(testScheduler))
+        val loaded = backend.load(model, Accelerator.NPU, 4)
+        assertEquals(Accelerator.NPU, loaded.accelerator)
+        assertEquals(listOf<String?>("/npu"), runtime.npuDirs.toList())
+    }
+
+    @Test
+    fun `NPU falls back to GPU then CPU`() = runTest {
+        val runtime = FakeRuntime(failOn = setOf(Accelerator.NPU, Accelerator.GPU))
+        val backend = LiteRtLmBackend(runtime = runtime, npuLibraryDir = "/npu", log = log, dispatcher = StandardTestDispatcher(testScheduler))
+        val loaded = backend.load(model, Accelerator.NPU, 4)
+        assertEquals(Accelerator.CPU, loaded.accelerator)
+        assertEquals(listOf(Accelerator.NPU, Accelerator.GPU, Accelerator.CPU), runtime.opened.map { it.second })
+        assertEquals(2, logs.count { it.first == ServerLog.Level.WARN })
     }
 
     @Test

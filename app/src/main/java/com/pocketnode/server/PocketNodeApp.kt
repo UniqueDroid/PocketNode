@@ -3,8 +3,10 @@ package com.pocketnode.server
 import android.app.Application
 import android.content.Context
 import android.os.Build
+import android.system.Os
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.preferencesDataStoreFile
+import com.pocketnode.server.api.ServerLog
 import com.pocketnode.server.engine.DirectoryModelCatalog
 import com.pocketnode.server.engine.litert.LiteRtLmBackend
 import com.pocketnode.server.service.ServerController
@@ -18,6 +20,7 @@ import com.pocketnode.server.models.ModelImporter
 import com.pocketnode.server.profile.DeviceIdentityReader
 import com.pocketnode.server.profile.HardwareCapabilities
 import com.pocketnode.server.profile.ProfileCoordinator
+import com.pocketnode.server.profile.NpuLibraryStore
 import com.pocketnode.server.profile.ProfileStore
 import com.pocketnode.server.profile.cpuThreadOptions
 import com.pocketnode.server.profile.readBundledProfiles
@@ -50,6 +53,9 @@ class AppContainer(context: Context) {
     /** NPU-Bibliotheken des Herstellers, vom Nutzer hinzugefügt (intern, `files/npu`). */
     val npuDir: File = File(appContext.filesDir, "npu")
 
+    /** Import und Verwaltung der NPU-Bibliotheken (für die Oberfläche). Änderungen gelten ab dem nächsten Serverstart. */
+    val npuLibraries = NpuLibraryStore(npuDir)
+
     val profileStore = ProfileStore(appContext.filesDir, appContext.cacheDir, { readBundledProfiles(appContext) }, eventLog)
 
     val profiles = ProfileCoordinator(
@@ -66,13 +72,29 @@ class AppContainer(context: Context) {
         recommendedThreads = { deviceInfo.recommendedThreads() },
     )
 
+    /**
+     * Bei jedem Serverstart neu ausgewertet: Liegen NPU-Bibliotheken im Ordner, wird der Suchpfad der
+     * Hersteller-Laufzeit gesetzt und die NPU als Stufe freigeschaltet.
+     */
+    private fun createBackend(): LiteRtLmBackend {
+        val npuPath = if (HardwareCapabilities(npuDir).npuAvailable()) npuDir.path else null
+        if (npuPath != null) {
+            try {
+                Os.setenv("ADSP_LIBRARY_PATH", npuPath, true)
+            } catch (e: Exception) {
+                eventLog.log(ServerLog.Level.WARN, "NPU-Suchpfad ließ sich nicht setzen", e)
+            }
+        }
+        return LiteRtLmBackend(cacheDir = engineCacheDir.path, npuLibraryDir = npuPath, log = eventLog)
+    }
+
     /** Lebt so lange wie der Prozess. Service und Oberfläche steuern den Server darüber. */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     val controller = ServerController(
         settingsStore = settingsStore,
         catalog = catalog,
-        backendFactory = { LiteRtLmBackend(cacheDir = engineCacheDir.path, log = eventLog) },
+        backendFactory = { createBackend() },
         cpuThreads = { deviceInfo.recommendedThreads() },
         log = eventLog,
         scope = scope,

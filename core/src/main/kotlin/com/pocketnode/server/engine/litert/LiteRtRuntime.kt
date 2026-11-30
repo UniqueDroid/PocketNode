@@ -21,8 +21,15 @@ import kotlinx.coroutines.flow.flow
 
 /** Die einzige Stelle, die LiteRT-LM-Klassen anfasst. Für Tests ersetzbar. */
 interface LiteRtRuntime {
-    /** Lädt das Modell. Blockiert und wirft bei Fehlern. */
-    fun open(modelPath: String, accelerator: Accelerator, cpuThreads: Int, cacheDir: String?, maxTokens: Int?): LiteRtSession
+    /** Lädt das Modell. Blockiert und wirft bei Fehlern. [npuLibraryDir] ist der Ordner mit den NPU-Bibliotheken des Herstellers. */
+    fun open(
+        modelPath: String,
+        accelerator: Accelerator,
+        cpuThreads: Int,
+        cacheDir: String?,
+        maxTokens: Int?,
+        npuLibraryDir: String? = null,
+    ): LiteRtSession
 }
 
 interface LiteRtSession : AutoCloseable {
@@ -38,13 +45,22 @@ interface LiteRtSession : AutoCloseable {
 
 @OptIn(ExperimentalApi::class)
 object RealLiteRtRuntime : LiteRtRuntime {
-    override fun open(modelPath: String, accelerator: Accelerator, cpuThreads: Int, cacheDir: String?, maxTokens: Int?): LiteRtSession {
+    override fun open(
+        modelPath: String,
+        accelerator: Accelerator,
+        cpuThreads: Int,
+        cacheDir: String?,
+        maxTokens: Int?,
+        npuLibraryDir: String?,
+    ): LiteRtSession {
         // Ohne diesen Schalter liefert die Engine keine Token-Zahlen (geprüft mit 0.20.0).
         ExperimentalFlags.enableBenchmark = true
         val backend = when (accelerator) {
             Accelerator.CPU -> Backend.CPU(threadCount = cpuThreads)
             Accelerator.GPU -> Backend.GPU()
-            Accelerator.NPU -> throw IllegalArgumentException("NPU wird von diesem Backend nicht unterstützt")
+            Accelerator.NPU -> Backend.NPU(
+                nativeLibraryDir = npuLibraryDir ?: throw IllegalArgumentException("Kein NPU-Bibliotheksordner gesetzt"),
+            )
         }
         val modelContext = runCatching { ModelInfo.from(modelPath).use { it.maxContextTokens() } }.getOrDefault(0)
         val engine = Engine(

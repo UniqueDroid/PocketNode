@@ -1,0 +1,123 @@
+package com.pocketnode.server.profile
+
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.security.MessageDigest
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class NpuLibraryStoreTest {
+    @TempDir
+    lateinit var root: File
+
+    private val dir get() = File(root, "npu")
+    private fun store() = NpuLibraryStore(dir)
+
+    private fun elf(machine: Int, extra: Int = 0): ByteArray = ByteArray(64 + extra) { 0 }.also {
+        it[0] = 0x7F; it[1] = 'E'.code.toByte(); it[2] = 'L'.code.toByte(); it[3] = 'F'.code.toByte()
+        it[4] = 2; it[5] = 1
+        it[18] = (machine and 0xFF).toByte(); it[19] = (machine shr 8).toByte()
+        if (extra > 0) it[64] = extra.toByte()
+    }
+
+    private fun sha(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    private fun zip(vararg entries: Pair<String, ByteArray>): ByteArray {
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { z ->
+            entries.forEach { (n, b) -> z.putNextEntry(ZipEntry(n)); z.write(b); z.closeEntry() }
+        }
+        return out.toByteArray()
+    }
+
+    @Test
+    fun `single so file is added read only`() {
+        val bytes = elf(0xB7, 5)
+        val result = store().import("libQnnHtp.so", ByteArrayInputStream(bytes))
+        val added = assertIs<NpuImport.Added>(result)
+        assertEquals(listOf(NpuLibrary("libQnnHtp.so", bytes.size.toLong(), sha(bytes))), added.libraries)
+        val file = File(dir, "libQnnHtp.so")
+        assertTrue(file.exists())
+        // Als root liefert canWrite() immer true, daher die Rechte-Bits prüfen.
+        val perms = java.nio.file.Files.getPosixFilePermissions(file.toPath())
+        assertFalse(java.nio.file.attribute.PosixFilePermission.OWNER_WRITE in perms)
+        assertEquals(added.libraries, store().list())
+    }
+
+    @Test
+    fun `zip adds only arm64 so files`() {
+        val good = elf(0xB7, 1)
+        val evil = elf(0xB7, 2)
+        val result = store().import(
+            "npu.ZIP",
+            ByteArrayInputStream(
+                zip(
+                    "lib/arm64-v8a/libA.so" to good,
+                    "x86/libB.so" to elf(0x3E),
+                    "readme.txt" to "hallo".toByteArray(),
+                    "../evil.so" to evil,
+                ),
+            ),
+        )
+        val added = assertIs<NpuImport.Added>(result)
+        assertEquals(listOf("evil.so", "libA.so"), added.libraries.map { it.name }.sorted())
+        assertEquals(listOf("evil.so", "libA.so"), dir.list()!!.sorted())
+        assertFalse(File(root, "evil.so").exists())
+    }
+
+    @Test
+    fun `zip without arm64 library is rejected`() {
+        val result = store().import("x.zip", ByteArrayInputStream(zip("a.so" to elf(0x3E))))
+        assertEquals(NpuImport.Rejected("Keine arm64-Bibliothek gefunden"), result)
+    }
+
+    @Test
+    fun `non elf is rejected`() {
+        val result = store().import("libX.so", ByteArrayInputStream("kein elf".toByteArray()))
+        assertEquals(NpuImport.Rejected("Keine passende Bibliothek (arm64-v8a)"), result)
+        assertTrue(store().list().isEmpty())
+        assertTrue(dir.listFiles().orEmpty().isEmpty())
+    }
+
+    @Test
+    fun `importing again replaces a read only file`() {
+        val s = store()
+        s.import("libX.so", ByteArrayInputStream(elf(0xB7, 1)))
+        val second = elf(0xB7, 9)
+        s.import("libX.so", ByteArrayInputStream(second))
+        assertEquals(sha(second), s.list().single().sha256)
+    }
+
+    @Test
+    fun `remove all empties the folder`() {
+        val s = store()
+        s.import("libA.so", ByteArrayInputStream(elf(0xB7, 1)))
+        s.import("libB.so", ByteArrayInputStream(elf(0xB7, 2)))
+        s.removeAll()
+        assertTrue(s.list().isEmpty())
+        assertTrue(dir.isDirectory)
+        assertTrue(dir.listFiles().orEmpty().isEmpty())
+    }
+
+    @Test
+    fun `fingerprint changes when libraries change`() {
+        val s = store()
+        assertNull(s.fingerprint())
+        s.import("libA.so", ByteArrayInputStream(elf(0xB7, 1)))
+        val one = s.fingerprint()
+        s.import("libB.so", ByteArrayInputStream(elf(0xB7, 2)))
+        val two = s.fingerprint()
+        assertNotEquals(one, two)
+        s.removeAll()
+        assertNull(s.fingerprint())
+    }
+}
