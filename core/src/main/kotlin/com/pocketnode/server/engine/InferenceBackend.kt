@@ -12,8 +12,11 @@ interface InferenceBackend {
      */
     val enforcesMaxTokens: Boolean get() = false
 
-    /** Lädt das Modell. Ist [preferred] nicht nutzbar, fällt das Backend zurück und meldet den echten Wert. */
-    suspend fun load(model: ModelFile, preferred: Accelerator, cpuThreads: Int): LoadedModel
+    /**
+     * Lädt das Modell. Ist [preferred] nicht nutzbar, fällt das Backend zurück und meldet den echten Wert.
+     * Mit [strict] gibt es keinen Rückfall: Lässt sich [preferred] nicht nutzen, wird der Fehler geworfen.
+     */
+    suspend fun load(model: ModelFile, preferred: Accelerator, cpuThreads: Int, strict: Boolean = false): LoadedModel
 
     /** Kalter Flow. Endet bei Erfolg mit genau einem [GenerationEvent.Done]. Abbruch stoppt die Generierung. */
     fun generate(request: GenerationRequest): Flow<GenerationEvent>

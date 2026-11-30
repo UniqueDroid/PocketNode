@@ -11,7 +11,9 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import com.pocketnode.server.hardware.DEFAULT_MEMORY_FACTOR
 import com.pocketnode.server.hardware.requiredMemoryBytes
+import com.pocketnode.server.profile.EngineChoice
 import java.util.concurrent.atomic.AtomicInteger
 
 private const val MIB = 1024L * 1024
@@ -45,6 +47,8 @@ data class EngineState(
     val lastTokensPerSecond: Double? = null,
     /** Zählt beendete Generierungen. Lässt Beobachter Aktivität erkennen, auch wenn sie Zwischenzustände verpassen. */
     val finished: Long = 0,
+    /** true, solange [EngineManager.exclusive] läuft oder darauf wartet. Anfragen werden dann abgewiesen. */
+    val optimizing: Boolean = false,
 )
 
 /**
@@ -59,6 +63,11 @@ class EngineManager(
     private val nanoTime: () -> Long = System::nanoTime,
     /** Freier Arbeitsspeicher in Bytes; `null` schaltet die Prüfung vor dem Laden ab. */
     private val availableMemoryBytes: () -> Long? = { null },
+    /**
+     * Einstellung aus dem Geräteprofil für ein Modell. `null` nimmt [EngineConfig.preferred],
+     * [EngineConfig.cpuThreads] und den Speicherfaktor [DEFAULT_MEMORY_FACTOR].
+     */
+    private val choiceFor: (ModelFile) -> EngineChoice? = { null },
 ) {
     private val mutableState = MutableStateFlow(EngineState())
     val state: StateFlow<EngineState> = mutableState.asStateFlow()
@@ -77,12 +86,15 @@ class EngineManager(
     /** Laufende plus wartende Generierungen. */
     private val admitted = AtomicInteger(0)
 
+    /** Laufende plus wartende Aufrufe von [exclusive]. Bestimmt [EngineState.optimizing]. */
+    private val exclusiveCalls = AtomicInteger(0)
+
     /**
      * Kalter Flow. Alle Prüfungen laufen beim Einsammeln. Wirft [EngineException],
      * Fehler des Backends werden unverändert durchgereicht.
      */
     fun generate(modelId: String?, request: GenerationRequest): Flow<GenerationEvent> = flow {
-        gate.rejection()?.let { throw it }
+        rejection()?.let { throw it }
         if (admitted.incrementAndGet() > 1 + config.maxWaiting) {
             admitted.decrementAndGet()
             throw EngineException.QueueFull(config.queueRetryAfterSeconds)
@@ -94,8 +106,8 @@ class EngineManager(
             } finally {
                 mutableState.update { it.copy(waiting = it.waiting - 1) }
             }
-            // Während des Wartens kann sich die Lage geändert haben, z. B. Überhitzung.
-            gate.rejection()?.let { engineLock.unlock(); throw it }
+            // Während des Wartens kann sich die Lage geändert haben, z. B. Überhitzung oder eine Messung.
+            rejection()?.let { engineLock.unlock(); throw it }
             try {
                 abortWith = null
                 mutableState.update { it.copy(running = true) }
@@ -122,6 +134,49 @@ class EngineManager(
         } finally {
             admitted.decrementAndGet()
         }
+    }
+
+    /** Grund, eine Anfrage abzuweisen: erst eine laufende Messung, dann das [gate]. */
+    private fun rejection(): EngineException? =
+        if (mutableState.value.optimizing) EngineException.Optimizing() else gate.rejection()
+
+    /**
+     * Gibt [block] das Backend für sich allein, z. B. für Messungen des Geräteprofils.
+     *
+     * Ab dem Aufruf werden neue und bereits wartende Anfragen mit [EngineException.Optimizing] abgewiesen.
+     * Eine laufende Generierung endet regulär, erst danach startet [onStart] und dann [block].
+     * Davor und danach (auch bei Fehler oder Abbruch) wird entladen; danach ist kein Modell geladen.
+     */
+    suspend fun <T> exclusive(onStart: () -> Unit = {}, block: suspend (InferenceBackend) -> T): T {
+        exclusiveCalls.incrementAndGet()
+        refreshOptimizing()
+        try {
+            engineLock.lock()
+        } catch (e: Throwable) {
+            exclusiveCalls.decrementAndGet()
+            refreshOptimizing()
+            throw e
+        }
+        try {
+            onStart()
+            if (mutableState.value.loaded != null) backend.unload()
+            mutableState.update { it.copy(loaded = null) }
+            return block(backend)
+        } finally {
+            withContext(NonCancellable) {
+                // Der Block kann Modelle geladen haben, die der Zustand nicht kennt.
+                runCatching { backend.unload() }
+                mutableState.update { it.copy(loaded = null, loading = null) }
+                exclusiveCalls.decrementAndGet()
+                refreshOptimizing()
+                engineLock.unlock()
+            }
+        }
+    }
+
+    /** Liest den Zähler im Update selbst, damit gleichzeitige Aufrufe keinen veralteten Wert schreiben. */
+    private fun refreshOptimizing() {
+        mutableState.update { it.copy(optimizing = exclusiveCalls.get() > 0) }
     }
 
     /**
@@ -169,25 +224,34 @@ class EngineManager(
         return loadLocked(file)
     }
 
-    /** Nur mit gehaltenem [engineLock] aufrufen. */
+    /** Speicherbedarf mit dem Faktor aus dem Geräteprofil, ohne Profil mit [DEFAULT_MEMORY_FACTOR]. */
+    private fun requiredFor(file: ModelFile, choice: EngineChoice? = choiceFor(file)): Long =
+        requiredMemoryBytes(file, choice?.memoryFactor ?: DEFAULT_MEMORY_FACTOR)
+
     /** Wirft [EngineException.InsufficientMemory], ohne etwas zu entladen. Nur mit gehaltenem [engineLock]. */
-    private fun checkMemory(file: ModelFile) {
+    private fun checkMemory(file: ModelFile, choice: EngineChoice?) {
         val free = availableMemoryBytes() ?: return
         // Das geladene Modell wird vor dem Laden entladen, sein Speicher zählt deshalb als frei.
-        val reclaimable = mutableState.value.loaded?.let { loaded -> catalog.find(loaded.id)?.let(::requiredMemoryBytes) } ?: 0L
+        val reclaimable = mutableState.value.loaded?.let { loaded -> catalog.find(loaded.id)?.let { requiredFor(it) } } ?: 0L
         val available = free + reclaimable
-        val required = requiredMemoryBytes(file)
+        val required = requiredFor(file, choice)
         if (required > available) {
             throw EngineException.InsufficientMemory(file.id, required / MIB, available / MIB)
         }
     }
 
+    /** Nur mit gehaltenem [engineLock] aufrufen. */
     private suspend fun loadLocked(file: ModelFile): LoadedModel {
-        checkMemory(file)
+        val choice = choiceFor(file)
+        checkMemory(file, choice)
         try {
             if (mutableState.value.loaded != null) backend.unload()
             mutableState.update { it.copy(loaded = null, loading = file.id) }
-            val model = backend.load(file, config.preferred, config.cpuThreads)
+            val model = backend.load(
+                file,
+                choice?.accelerator ?: config.preferred,
+                choice?.cpuThreads ?: config.cpuThreads,
+            )
             mutableState.update { it.copy(loaded = model, loading = null, lastError = null) }
             lastGoodModel = model.id
             return model

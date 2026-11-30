@@ -32,6 +32,7 @@ fun Throwable.toApiError(): ApiError = when (this) {
     is EngineException.Unavailable -> ApiError(503, SERVER_ERROR, "unavailable", message!!, retryAfterSeconds)
     is EngineException.InsufficientMemory -> ApiError(503, SERVER_ERROR, "insufficient_memory", message!!)
     is EngineException.TooHot -> ApiError(503, SERVER_ERROR, "too_hot", message!!, retryAfterSeconds)
+    is EngineException.Optimizing -> ApiError(503, SERVER_ERROR, "optimizing", message!!, retryAfterSeconds)
     is EngineException.ContextLengthExceeded -> ApiError(400, INVALID_REQUEST, "context_length_exceeded", message!!)
     is SerializationException, is BadRequestException ->
         ApiError(400, INVALID_REQUEST, "invalid_json", "Der Request-Body ist kein gültiges JSON für diesen Endpunkt")

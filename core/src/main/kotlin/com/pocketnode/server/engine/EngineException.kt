@@ -26,6 +26,10 @@ sealed class EngineException(message: String, cause: Throwable? = null) : Except
     class TooHot(val retryAfterSeconds: Int) :
         EngineException("Das Gerät ist zu heiß")
 
+    /** Die Engine wird gerade gemessen (Geräteprofil). Anfragen werden bis zum Ende abgewiesen. */
+    class Optimizing(val retryAfterSeconds: Int = 30) :
+        EngineException("Die Engine wird gerade für dieses Gerät optimiert")
+
     class ContextLengthExceeded(val limitTokens: Int) :
         EngineException("Die Eingabe ist länger als das Kontextfenster von $limitTokens Tokens")
 }

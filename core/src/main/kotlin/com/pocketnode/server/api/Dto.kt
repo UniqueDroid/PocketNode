@@ -108,6 +108,8 @@ data class HealthResponse(
     val queue: Int = 0,
     val thermal: String? = null,
     val version: String,
+    /** Herkunft der Engine-Einstellungen: `bundled`, `measured`, `none` oder `optimizing`. */
+    val profile: String? = null,
 )
 
 @Serializable

@@ -17,9 +17,11 @@ import io.ktor.server.application.plugin
 import io.ktor.server.testing.testApplication
 import io.ktor.server.routing.RoutingRoot
 import io.ktor.server.routing.getAllRoutes
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
@@ -311,6 +313,33 @@ class ModuleTest {
         fixture.run {
             val message = client.post("/v1/chat/completions") { chat() }.assertError(503, "server_error", "insufficient_memory")
             assertTrue("MB" in message && "/models" !in message, message)
+        }
+    }
+
+    @Test
+    fun `health reports the profile`() = ApiFixture(profile = { "measured" }).run {
+        val body = client.get("/health").json()
+        assertEquals("measured", body.getValue("profile").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `chat during exclusive work returns 503 optimizing with Retry-After`() {
+        val fixture = ApiFixture(profile = { "measured" })
+        fixture.run {
+            coroutineScope {
+                val release = CompletableDeferred<Unit>()
+                val work = launch { fixture.engine.exclusive { release.await() } }
+                withTimeout(5_000) { while (!fixture.engine.state.value.optimizing) delay(10) }
+                val response = client.post("/v1/chat/completions") { chat() }
+                response.assertError(503, "server_error", "optimizing")
+                assertEquals("30", response.headers[HttpHeaders.RetryAfter])
+                val health = client.get("/health").json()
+                assertEquals("optimizing", health.getValue("profile").jsonPrimitive.content)
+                release.complete(Unit)
+                work.join()
+                assertEquals(200, client.post("/v1/chat/completions") { chat() }.status.value)
+                assertEquals("measured", client.get("/health").json().getValue("profile").jsonPrimitive.content)
+            }
         }
     }
 }

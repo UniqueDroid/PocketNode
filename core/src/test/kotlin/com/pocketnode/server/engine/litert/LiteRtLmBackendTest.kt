@@ -109,6 +109,23 @@ class LiteRtLmBackendTest {
     }
 
     @Test
+    fun `strict load tries only the preferred accelerator`() = runTest {
+        val runtime = FakeRuntime(failOn = setOf(Accelerator.GPU))
+        assertFailsWith<IllegalStateException> {
+            backend(runtime, StandardTestDispatcher(testScheduler)).load(model, Accelerator.GPU, 4, strict = true)
+        }
+        assertEquals(listOf(Accelerator.GPU), runtime.opened.map { it.second })
+    }
+
+    @Test
+    fun `strict NPU load does not start with GPU`() = runTest {
+        val runtime = FakeRuntime()
+        val loaded = backend(runtime, StandardTestDispatcher(testScheduler)).load(model, Accelerator.NPU, 4, strict = true)
+        assertEquals(Accelerator.NPU, loaded.accelerator)
+        assertEquals(listOf(Accelerator.NPU), runtime.opened.map { it.second })
+    }
+
+    @Test
     fun `CPU preference never tries GPU`() = runTest {
         val runtime = FakeRuntime()
         backend(runtime, StandardTestDispatcher(testScheduler)).load(model, Accelerator.CPU, 4)

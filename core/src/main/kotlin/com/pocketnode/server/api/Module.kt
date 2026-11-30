@@ -43,6 +43,8 @@ class ApiDeps(
     /** So lange darf ein einzelnes Stream-Event auf einen Client warten, der nicht liest. */
     val streamWriteTimeoutMs: Long = 30_000,
     val log: ServerLog = ServerLog.Stderr,
+    /** Herkunft der Engine-Einstellungen für `/health`. Während einer Messung meldet `/health` `optimizing`. */
+    val profile: () -> String? = { null },
 )
 
 /** Größte erlaubte Anfrage in Bytes. */
@@ -98,6 +100,7 @@ fun Application.pocketNodeModule(deps: ApiDeps) {
                         queue = state.waiting,
                         thermal = deps.thermal(),
                         version = deps.version,
+                        profile = if (state.optimizing) "optimizing" else deps.profile(),
                     ),
                 ),
             )

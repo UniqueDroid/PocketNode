@@ -17,7 +17,8 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 
 /**
- * Backend auf Basis von Google LiteRT-LM. Versucht die GPU und fällt bei einem Fehler auf die CPU zurück.
+ * Backend auf Basis von Google LiteRT-LM. Versucht die GPU und fällt bei einem Fehler auf die CPU zurück,
+ * außer beim strikten Laden für Messungen.
  * Alle Aufrufe in die Engine laufen auf [dispatcher], nie auf dem Aufrufer-Thread.
  */
 class LiteRtLmBackend(
@@ -36,10 +37,15 @@ class LiteRtLmBackend(
     @Volatile
     private var session: LiteRtSession? = null
 
-    override suspend fun load(model: ModelFile, preferred: Accelerator, cpuThreads: Int): LoadedModel =
+    override suspend fun load(model: ModelFile, preferred: Accelerator, cpuThreads: Int, strict: Boolean): LoadedModel =
         withContext(dispatcher) {
             closeSession()
-            val order = if (preferred == Accelerator.CPU) listOf(Accelerator.CPU) else listOf(Accelerator.GPU, Accelerator.CPU)
+            val order = when {
+                // Für Messungen: genau dieser Beschleuniger, sonst Fehler.
+                strict -> listOf(preferred)
+                preferred == Accelerator.CPU -> listOf(Accelerator.CPU)
+                else -> listOf(Accelerator.GPU, Accelerator.CPU)
+            }
             var lastError: Throwable? = null
             for (accelerator in order) {
                 try {
@@ -54,6 +60,7 @@ class LiteRtLmBackend(
                     }
                 }
             }
+            if (strict) throw IllegalStateException("Modell '${model.id}' ließ sich auf $preferred nicht laden", lastError)
             throw IllegalStateException("Modell '${model.id}' ließ sich auch auf der CPU nicht laden", lastError)
         }
 

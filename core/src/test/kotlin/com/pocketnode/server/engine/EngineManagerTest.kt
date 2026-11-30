@@ -3,10 +3,13 @@ package com.pocketnode.server.engine
 import com.pocketnode.server.engine.GenerationEvent.Done
 import com.pocketnode.server.engine.GenerationEvent.Started
 import com.pocketnode.server.engine.GenerationEvent.Token
+import com.pocketnode.server.profile.EngineChoice
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
@@ -372,4 +375,186 @@ class EngineManagerTest {
         manager.generate("gross", request).text()
         assertEquals("gross", manager.state.value.loaded?.id)
     }
+
+    @Test
+    fun `choice from the profile decides accelerator and threads`() = runTest {
+        val backend = FakeBackend()
+        val manager = EngineManager(
+            backend,
+            catalog,
+            EngineConfig(preferred = Accelerator.GPU, cpuThreads = 4),
+            choiceFor = { file -> if (file.id == "m1") EngineChoice(Accelerator.CPU, 6, 1.2) else null },
+        )
+        manager.generate("m1", request).text()
+        assertEquals(Accelerator.CPU, backend.lastPreferred)
+        assertEquals(6, backend.lastCpuThreads)
+        assertEquals(false, backend.lastStrict)
+        assertEquals(Accelerator.CPU, manager.state.value.loaded?.accelerator)
+        // Ohne Profilwahl gilt die Konfiguration.
+        manager.generate("m2", request).text()
+        assertEquals(Accelerator.GPU, backend.lastPreferred)
+        assertEquals(4, backend.lastCpuThreads)
+    }
+
+    @Test
+    fun `profile memory factor is used for the memory check`() = runTest {
+        // klein braucht mit Faktor 1,2 1712 MiB, mit Faktor 3,0 3512 MiB. Frei: 2000 MiB.
+        val withDefault = EngineManager(FakeBackend(), bigCatalog, availableMemoryBytes = { 2000 * mib })
+        withDefault.generate("klein", request).text()
+        assertEquals("klein", withDefault.state.value.loaded?.id)
+
+        val backend = FakeBackend()
+        val manager = EngineManager(
+            backend,
+            bigCatalog,
+            availableMemoryBytes = { 2000 * mib },
+            choiceFor = { EngineChoice(Accelerator.GPU, 4, 3.0) },
+        )
+        val error = assertFailsWith<EngineException.InsufficientMemory> { manager.generate("klein", request).toList() }
+        assertEquals(3512, error.requiredMb)
+        assertEquals(2000, error.availableMb)
+        assertEquals(emptyList(), backend.loadCalls)
+    }
+
+    @Test
+    fun `memory of the loaded model is reclaimed with its own factor`() = runTest {
+        // klein mit Faktor 3,0 braucht 3512 MiB. Danach sind noch 2000 MiB frei.
+        // gross braucht 5312 MiB: 2000 + 3512 = 5512 reicht, mit Faktor 1,2 (2000 + 1712 = 3712) nicht.
+        var free = 4000 * mib
+        val manager = EngineManager(
+            FakeBackend(),
+            bigCatalog,
+            availableMemoryBytes = { free },
+            choiceFor = { file -> if (file.id == "klein") EngineChoice(Accelerator.GPU, 4, 3.0) else null },
+        )
+        manager.load("klein")
+        free = 2000 * mib
+        manager.generate("gross", request).text()
+        assertEquals("gross", manager.state.value.loaded?.id)
+    }
+
+    @Test
+    fun `strict load does not fall back`() = runTest {
+        val backend = FakeBackend(failAccelerators = setOf(Accelerator.GPU))
+        val manager = EngineManager(backend, catalog)
+        val file = catalog.find("m1")!!
+        manager.exclusive { engine ->
+            assertFailsWith<IllegalStateException> { engine.load(file, Accelerator.GPU, 4, strict = true) }
+            assertEquals(true, backend.lastStrict)
+            assertEquals(Accelerator.CPU, engine.load(file, Accelerator.GPU, 4, strict = false).accelerator)
+            assertEquals(false, backend.lastStrict)
+        }
+        // Im normalen Betrieb fällt die Engine weiter auf die CPU zurück.
+        manager.generate("m1", request).text()
+        assertEquals(Accelerator.CPU, manager.state.value.loaded?.accelerator)
+    }
+
+    @Test
+    fun `requests during exclusive work get optimizing`() = runTest {
+        val backend = FakeBackend()
+        val manager = EngineManager(backend, catalog)
+        val work = async { manager.exclusive { delay(1_000); "fertig" } }
+        runCurrent()
+        assertTrue(manager.state.value.optimizing)
+        val error = assertFailsWith<EngineException.Optimizing> { manager.generate(null, request).toList() }
+        assertEquals(30, error.retryAfterSeconds)
+        assertEquals(0, manager.state.value.waiting)
+        assertEquals("fertig", work.await())
+        assertFalse(manager.state.value.optimizing)
+        assertEquals(fullText, manager.generate(null, request).text())
+    }
+
+    @Test
+    fun `exclusive waits for a running generation`() = runTest {
+        val backend = FakeBackend(tokenDelayMs = 100)
+        val manager = EngineManager(backend, catalog)
+        val log = mutableListOf<String>()
+        val running = async { manager.generate("m1", request).text().also { log += "generation" } }
+        runCurrent()
+        assertTrue(manager.state.value.running)
+        var started = 0
+        val work = async {
+            manager.exclusive(onStart = { started++; log += "start" }) { engine ->
+                assertEquals(0, backend.activeGenerations)
+                assertNull(manager.state.value.loaded)
+                log += "block"
+                engine.name
+            }
+        }
+        runCurrent()
+        assertTrue(manager.state.value.optimizing)
+        assertEquals(0, started)
+        assertEquals(fullText, running.await())
+        assertEquals("Fake", work.await())
+        assertEquals(listOf("generation", "start", "block"), log)
+        assertEquals(1, started)
+    }
+
+    @Test
+    fun `requests already waiting are rejected with optimizing`() = runTest {
+        val backend = FakeBackend(tokenDelayMs = 100)
+        val manager = EngineManager(backend, catalog)
+        val running = async { manager.generate("m1", request).text() }
+        runCurrent()
+        val waiting = async { runCatching { manager.generate("m1", request).toList() } }
+        runCurrent()
+        assertEquals(1, manager.state.value.waiting)
+        val blockRan = CompletableDeferred<Unit>()
+        val work = async { manager.exclusive { blockRan.complete(Unit) } }
+        assertEquals(fullText, running.await())
+        val error = waiting.await().exceptionOrNull()
+        assertIs<EngineException.Optimizing>(error)
+        work.await()
+        assertTrue(blockRan.isCompleted)
+        assertEquals(1, manager.state.value.finished)
+    }
+
+    @Test
+    fun `exclusive leaves nothing loaded and clears the flag after an exception`() = runTest {
+        val backend = FakeBackend()
+        val manager = EngineManager(backend, catalog)
+        manager.generate("m1", request).text()
+        val unloadsBefore = backend.unloadCalls
+        assertFailsWith<IllegalStateException> {
+            manager.exclusive { engine ->
+                engine.load(catalog.find("m2")!!, Accelerator.GPU, 4)
+                error("Messung kaputt")
+            }
+        }
+        assertNull(manager.state.value.loaded)
+        assertFalse(manager.state.value.optimizing)
+        assertTrue(backend.unloadCalls > unloadsBefore)
+        assertEquals(fullText, manager.generate("m1", request).text())
+    }
+
+    @Test
+    fun `cancelled exclusive work clears the flag and unloads`() = runTest {
+        val backend = FakeBackend()
+        val manager = EngineManager(backend, catalog)
+        val work = launch { manager.exclusive { awaitForever() } }
+        runCurrent()
+        assertTrue(manager.state.value.optimizing)
+        work.cancelAndJoin()
+        assertFalse(manager.state.value.optimizing)
+        assertNull(manager.state.value.loaded)
+        assertEquals(1, backend.unloadCalls)
+        assertEquals(fullText, manager.generate("m1", request).text())
+    }
+
+    @Test
+    fun `token delay per accelerator follows the loaded model`() = runTest {
+        val backend = FakeBackend(tokenDelayMs = 10, tokenDelayMsFor = mapOf(Accelerator.CPU to 50))
+        val manager = EngineManager(
+            backend,
+            catalog,
+            nanoTime = { testScheduler.currentTime * 1_000_000 },
+            choiceFor = { file -> if (file.id == "m2") EngineChoice(Accelerator.CPU, 4, 1.2) else null },
+        )
+        manager.generate("m1", request).text()
+        assertEquals(100.0, manager.state.value.lastTokensPerSecond!!, 0.001)
+        manager.generate("m2", request).text()
+        assertEquals(20.0, manager.state.value.lastTokensPerSecond!!, 0.001)
+    }
+
+    private suspend fun awaitForever(): Nothing = kotlinx.coroutines.awaitCancellation()
 }
