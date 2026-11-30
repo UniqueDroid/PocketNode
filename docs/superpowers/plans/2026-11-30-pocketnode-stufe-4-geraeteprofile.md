@@ -292,6 +292,7 @@
   - `ServerControllerTest`:
     - `unknown device optimizes before the first answer` (erste Anfrage nach Start: 503 `optimizing`; nach Ende 200, `/health` `profile == measured`).
     - `health reports none without profile and optimization disabled` (Versuch `CANCELLED` vorbelegt → `none`).
+    - `manual optimization works with the server stopped` (Server aus, `startOptimization("m1")` → Profil gespeichert; der Controller nutzt dafür einen eigenen `EngineManager` mit demselben Backend, der danach verworfen wird, und lehnt einen Server-Start währenddessen mit einer Meldung ab).
 - [ ] **Step 2: Run** — Expected: Compile-Fehler.
 - [ ] **Step 3: Implement.** `startLocked` gibt `EngineManager` `choiceFor = { coordinator.choiceFor(it, settings.accelerator) }`. Nach dem Start: ist das ausgewählte bzw. erste Modell fällig (`shouldAutoOptimize`), startet die automatische Messung im Controller-Scope; danach wird der Gewinner geladen. Versuch wird vor der Messung als `INTERRUPTED` vermerkt und danach mit dem echten Ausgang überschrieben.
 - [ ] **Step 4: Run** — Expected: grün.
