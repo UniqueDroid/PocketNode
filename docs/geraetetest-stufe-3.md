@@ -19,7 +19,7 @@ Ergänzt [die Liste aus Stufe 2](geraetetest-stufe-2.md). Wichtig: Der erste Bui
 | 4c | Download starten, App aus den letzten Apps wischen, warten bis die Systembenachrichtigung „fertig“ meldet, App öffnen | Modell steht in der Liste | ☐ |
 | 4d | Zugangsbeschränktes Modell (z. B. Gemma von `google/…`) mit Hugging-Face-Token laden | Download klappt. Falls „Fehler 400/403“: melden – dann leitet der DownloadManager den Token an das CDN weiter und die App muss die Weiterleitung selbst auflösen | ☐ |
 | 5 | Ein Modell laden, das größer ist als der freie RAM (oder viele Apps öffnen) | Kein Absturz, Meldung mit benötigtem und freiem Speicher (`insufficient_memory`) | ☐ |
-| 6 | 10 Minuten Dauerlast (Schleife mit `curl`), Übersicht beobachten | Thermik-Stufe steigt evtl.; ab „hoch“ antwortet der Server mit 503 `too_hot`, nach Abkühlen wieder normal. Token/s und höchste Stufe notieren | ☐ |
+| 6 | 10 Minuten Dauerlast mit `fish scripts/dauerlast.fish <IP> <API-Key>` (braucht `curl` und `jq`), Übersicht beobachten | Thermik-Stufe steigt evtl.; ab „hoch“ antwortet der Server mit 503 `too_hot`, nach Abkühlen wieder normal. Token/s und höchste Stufe notieren | ☐ |
 | 7 | Einstellungen: „Nach Neustart starten“ an, Server läuft, Telefon neu starten und entsperren | Nach dem Entsperren läuft der Server wieder, Modell wird geladen | ☐ |
 | 8 | Server stoppen, Telefon neu starten | Server bleibt aus | ☐ |
 | 9 | Einstellungen: „Modell im Leerlauf entladen“ auf 15 Min., 16 Minuten nichts senden | Übersicht: kein Modell geladen. Nächste Anfrage lädt es und antwortet | ☐ |
