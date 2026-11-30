@@ -81,7 +81,7 @@ class MainActivity : ComponentActivity() {
                 importNpuFile = { name, input -> app.npuLibraries.import(name, input) },
                 removeAllNpu = { app.npuLibraries.removeAll() },
                 npuFingerprint = { app.npuLibraries.fingerprint() },
-                prefs = SharedDiagnosisPrefs(appContext),
+                prefs = app.diagnosisPrefs,
             )
             ModelsViewModel::class.java -> ModelsViewModel(
                 catalog = app.catalog,

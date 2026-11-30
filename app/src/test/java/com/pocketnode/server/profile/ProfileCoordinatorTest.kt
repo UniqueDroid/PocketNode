@@ -39,6 +39,8 @@ class ProfileCoordinatorTest {
     )
 
     /** Ohne GPU-Bibliotheken und NPU: genau ein CPU-Kandidat. */
+    private var fingerprintRecorded = 0
+
     private fun coordinator(store: ProfileStore = store(), litertlm: String = "0.20.0") = ProfileCoordinator(
         store = store,
         identity = pixel,
@@ -51,6 +53,7 @@ class ProfileCoordinatorTest {
         today = { "2026-11-30" },
         log = log,
         recommendedThreads = { 3 },
+        recordFingerprint = { fingerprintRecorded++ },
     )
 
     private fun engine(backend: FakeBackend = FakeBackend()) = EngineManager(backend, InMemoryModelCatalog(listOf(model)))
@@ -229,5 +232,48 @@ class ProfileCoordinatorTest {
         assertTrue(result.isFailure)
         assertEquals(OptimizationProblem.FAILED, coordinator.status.value.lastProblem)
         assertNull(coordinator.status.value.optimizing)
+    }
+
+    @Test
+    fun `fingerprint hook runs once after a saved measurement, automatic or manual`() = runBlocking {
+        val coordinator = coordinator()
+        assertIs<OptimizationResult.Done>(coordinator.optimize(coordinator.optimizerFor(engine()), model, automatic = true))
+        assertEquals(1, fingerprintRecorded)
+        assertIs<OptimizationResult.Done>(coordinator.optimize(coordinator.optimizerFor(engine()), model, automatic = false))
+        assertEquals(2, fingerprintRecorded)
+    }
+
+    @Test
+    fun `fingerprint hook does not run after too warm, all failed, cancel or an error`() = runBlocking {
+        val warm = coordinator()
+        assertIs<OptimizationResult.TooWarm>(warm.optimize(warm.optimizerFor(engine(), ThermalLevel.SEVERE), model, automatic = true))
+        val failed = coordinator()
+        val backend = FakeBackend(failAccelerators = setOf(Accelerator.CPU))
+        assertIs<OptimizationResult.AllFailed>(failed.optimize(failed.optimizerFor(engine(backend)), model, automatic = false))
+
+        val cancelled = coordinator()
+        val job = launch(start = CoroutineStart.UNDISPATCHED) {
+            cancelled.optimize(cancelled.optimizerFor(engine(FakeBackend(loadDelayMs = 60_000))), model, automatic = false)
+        }
+        withTimeout(5_000) { cancelled.status.first { it.optimizing != null } }
+        cancelled.cancel()
+        job.join()
+
+        File(dir, "files/profiles/local.json").mkdirs()
+        val broken = coordinator()
+        assertTrue(runCatching { broken.optimize(broken.optimizerFor(engine()), model, automatic = false) }.isFailure)
+        assertEquals(0, fingerprintRecorded)
+    }
+
+    @Test
+    fun `a failing fingerprint hook does not fail the optimization`() = runBlocking {
+        val coordinator = ProfileCoordinator(
+            store = store(), identity = pixel, capabilities = HardwareCapabilities(File(dir, "npu"), vendorLibDirs = emptyList()),
+            threadOptions = listOf(4), litertlmVersion = "0.20.0", ramMb = 12000, androidApi = 36, appVersion = "0.1.0",
+            today = { "2026-11-30" }, log = log, recommendedThreads = { 3 },
+            recordFingerprint = { error("kaputt") },
+        )
+        assertIs<OptimizationResult.Done>(coordinator.optimize(coordinator.optimizerFor(engine()), model, automatic = false))
+        assertEquals(ProfileSource.MEASURED, coordinator.status.value.source)
     }
 }

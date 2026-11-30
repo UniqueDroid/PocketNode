@@ -8,7 +8,6 @@ import com.pocketnode.server.diagnosis.TestChatMetrics
 import com.pocketnode.server.engine.Accelerator
 import com.pocketnode.server.profile.CandidateResult
 import com.pocketnode.server.profile.EngineChoice
-import com.pocketnode.server.profile.ModelMeasurement
 import com.pocketnode.server.profile.NpuImport
 import com.pocketnode.server.profile.NpuImportProblem
 import com.pocketnode.server.profile.NpuLibrary
@@ -69,7 +68,7 @@ interface DiagnosisPrefs {
     var npuWarningAccepted: Boolean
 
     /**
-     * Fingerabdruck der NPU-Bibliotheken zum Zeitpunkt der letzten erfolgreichen Optimierung;
+     * Fingerabdruck der NPU-Bibliotheken zum Zeitpunkt der letzten erfolgreichen Optimierung (vom Koordinator gesetzt);
      * `""` = ohne Bibliotheken, `null` = noch nichts gemerkt.
      */
     var recordedFingerprint: String?
@@ -177,7 +176,7 @@ class DiagnosisViewModel(
                 }
             }
             val rejected = results.filterIsInstance<NpuImport.Rejected>().firstOrNull()
-            refreshNpu(record = false)
+            refreshNpu()
             mutableNpuMessage.value = rejected?.let { NpuMessage.Rejected(it.problem) }
                 ?: NpuMessage.Added(mutableNpuLibraries.value.size)
         }
@@ -186,18 +185,17 @@ class DiagnosisViewModel(
     fun removeNpu() {
         viewModelScope.launch {
             withContext(io) { npuLock.withLock { removeAllNpu() } }
-            refreshNpu(record = false)
+            refreshNpu()
             mutableNpuMessage.value = NpuMessage.Removed
         }
     }
 
-    /** Liest Liste und Fingerabdruck (blockierend, deshalb auf [io]) und vergleicht mit dem gemerkten Stand. */
-    private suspend fun refreshNpu(record: Boolean) {
+    /** Liest Liste und Fingerabdruck (blockierend, deshalb auf [io]) und vergleicht mit dem vom Koordinator gemerkten Stand. */
+    private suspend fun refreshNpu() {
         val (libraries, changed) = withContext(io) {
             npuLock.withLock {
                 val libraries = listNpu()
                 val current = npuFingerprint().orEmpty()
-                if (record) prefs.recordedFingerprint = current
                 val recorded = prefs.recordedFingerprint
                 libraries to (recorded != null && recorded != current)
             }
@@ -208,18 +206,12 @@ class DiagnosisViewModel(
 
     init {
         viewModelScope.launch {
-            var seen = false
-            var previous: ModelMeasurement? = null
+            var wasRunning = true // erster Zustand zählt wie „Lauf beendet“: einmal Liste und Vergleich lesen
             profile.collect { status ->
-                val result = status.lastResult
-                val success = status.optimizing == null && result?.choice != null
-                // Beim ersten Zustand nur nachtragen, wenn noch nie etwas gemerkt wurde; danach zählt jedes neue Ergebnis.
-                val record = success && if (seen) result != previous else prefs.recordedFingerprint == null
-                val first = !seen
-                seen = true
-                previous = result
-                // Nicht bei jedem Fortschrittsschritt: Der Fingerabdruck hasht die Bibliotheken.
-                if (first || record) refreshNpu(record)
+                val running = status.optimizing != null
+                // Der Koordinator merkt den Fingerabdruck vor dem Ende des Laufs; hier wird nur neu verglichen.
+                if (wasRunning && !running) refreshNpu()
+                wasRunning = running
             }
         }
     }

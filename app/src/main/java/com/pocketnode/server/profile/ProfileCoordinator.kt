@@ -79,6 +79,11 @@ class ProfileCoordinator(
     private val log: ServerLog,
     /** Empfohlene Thread-Zahl, wenn GPU oder CPU von Hand gewählt sind und kein Profil Threads vorgibt. */
     private val recommendedThreads: () -> Int,
+    /**
+     * Wird nach jeder gespeicherten erfolgreichen Messung genau einmal aufgerufen (automatisch und von Hand),
+     * z. B. um den Fingerabdruck der NPU-Bibliotheken zu merken. Ein Fehler darin bricht die Optimierung nicht ab.
+     */
+    private val recordFingerprint: suspend () -> Unit = {},
 ) {
     /** Zwischengespeicherte Profile; das lokale wird nach jeder gespeicherten Messung neu gelesen. */
     private class Profiles(val local: DeviceProfile?, val bundled: List<DeviceProfile>)
@@ -177,6 +182,13 @@ class ProfileCoordinator(
                     finish(AttemptOutcome.SUCCESS)
                     profiles = Profiles(store.local(), profiles.bundled)
                     publish(result.measurement, problem = null)
+                    try {
+                        recordFingerprint()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        log.log(ServerLog.Level.WARN, "NPU-Fingerabdruck nicht gemerkt", e)
+                    }
                     val choice = result.measurement.choice
                     log.log(ServerLog.Level.INFO, "Optimierung für ${file.id} fertig: ${choice?.accelerator}, ${choice?.cpuThreads} Threads", null)
                 }

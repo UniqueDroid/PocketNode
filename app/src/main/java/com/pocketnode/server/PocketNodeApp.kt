@@ -20,6 +20,8 @@ import com.pocketnode.server.models.ModelImporter
 import com.pocketnode.server.profile.DeviceIdentityReader
 import com.pocketnode.server.profile.HardwareCapabilities
 import com.pocketnode.server.profile.ProfileCoordinator
+import com.pocketnode.server.ui.SharedDiagnosisPrefs
+import kotlinx.coroutines.withContext
 import com.pocketnode.server.profile.NpuLibraryStore
 import com.pocketnode.server.profile.ProfileStore
 import com.pocketnode.server.profile.cpuThreadOptions
@@ -58,6 +60,9 @@ class AppContainer(context: Context) {
 
     val profileStore = ProfileStore(appContext.filesDir, appContext.cacheDir, { readBundledProfiles(appContext) }, eventLog)
 
+    /** Kleine Merkzettel der Diagnose (Warnhinweis, NPU-Fingerabdruck der letzten Optimierung). */
+    val diagnosisPrefs = SharedDiagnosisPrefs(appContext)
+
     val profiles = ProfileCoordinator(
         store = profileStore,
         identity = DeviceIdentityReader.current(),
@@ -70,6 +75,8 @@ class AppContainer(context: Context) {
         today = { LocalDate.now().toString() },
         log = eventLog,
         recommendedThreads = { deviceInfo.recommendedThreads() },
+        // Hashen großer Dateien: nicht auf dem Aufrufer-Thread.
+        recordFingerprint = { withContext(Dispatchers.IO) { diagnosisPrefs.recordedFingerprint = npuLibraries.fingerprint().orEmpty() } },
     )
 
     /**

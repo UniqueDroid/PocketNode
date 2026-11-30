@@ -254,54 +254,50 @@ class DiagnosisViewModelTest {
     }
 
     @Test
-    fun `the fingerprint is recorded when a new successful result arrives and changes raise the hint`() {
+    fun `changed libraries since the recorded fingerprint raise the hint`() {
         fingerprint = "lib-a"
+        prefs.recordedFingerprint = "lib-a"
         val vm = profileVm()
-        assertFalse(vm.npuChanged.value)
-        profile.value = success("2026-11-30")
-        assertEquals("lib-a", prefs.recordedFingerprint)
         assertFalse(vm.npuChanged.value)
 
         vm.importNpu("libQnn.so") { ByteArrayInputStream(ByteArray(0)) }
         assertTrue(vm.npuChanged.value)
+    }
 
-        // Eine neue erfolgreiche Messung merkt sich den neuen Stand.
-        profile.value = success("2026-12-01")
-        assertEquals(fingerprint, prefs.recordedFingerprint)
+    @Test
+    fun `nothing recorded means no hint`() {
+        fingerprint = "lib-a"
+        assertFalse(profileVm().npuChanged.value)
+    }
+
+    @Test
+    fun `the viewmodel never records the fingerprint itself`() {
+        fingerprint = "lib-a"
+        val vm = profileVm()
+        profile.value = success()
+        vm.importNpu("libQnn.so") { ByteArrayInputStream(ByteArray(0)) }
+        assertNull(prefs.recordedFingerprint)
+    }
+
+    @Test
+    fun `a finished run compares again with the value the coordinator stored`() {
+        fingerprint = "lib-a"
+        prefs.recordedFingerprint = "older"
+        val vm = profileVm()
+        assertTrue(vm.npuChanged.value)
+        profile.value = success().copy(optimizing = OptimizationProgress(1, 2, Candidate(Accelerator.CPU, 4)))
+        prefs.recordedFingerprint = "lib-a" // wie vom Koordinator nach einer erfolgreichen Messung gesetzt
+        profile.value = success()
         assertFalse(vm.npuChanged.value)
     }
 
     @Test
-    fun `removing all libraries after a measurement raises the hint`() {
+    fun `removing all libraries after a recorded measurement raises the hint`() {
         fingerprint = "lib-a"
+        prefs.recordedFingerprint = "lib-a"
         npuFiles += NpuLibrary("a.so", 1, "00")
         val vm = profileVm()
-        profile.value = success()
         vm.removeNpu()
-        assertTrue(vm.npuChanged.value)
-    }
-
-    @Test
-    fun `a failed or running measurement does not record the fingerprint`() {
-        fingerprint = "lib-a"
-        val vm = profileVm()
-        profile.value = noProfileStatus().copy(lastResult = measurement(choice = null), lastProblem = OptimizationProblem.ALL_FAILED)
-        assertNull(prefs.recordedFingerprint)
-        profile.value = success().copy(optimizing = OptimizationProgress(1, 2, Candidate(Accelerator.CPU, 4)))
-        assertNull(prefs.recordedFingerprint)
-        assertFalse(vm.npuChanged.value)
-    }
-
-    @Test
-    fun `a result that already exists when the screen opens is recorded once if nothing was recorded`() {
-        fingerprint = "lib-a"
-        profile.value = success()
-        profileVm()
-        assertEquals("lib-a", prefs.recordedFingerprint)
-        prefs.recordedFingerprint = "older"
-        fingerprint = "lib-b"
-        val vm = profileVm()
-        assertEquals("older", prefs.recordedFingerprint)
         assertTrue(vm.npuChanged.value)
     }
 
