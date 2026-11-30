@@ -14,6 +14,7 @@ import com.pocketnode.server.engine.InferenceBackend
 import com.pocketnode.server.engine.LoadedModel
 import com.pocketnode.server.engine.ModelFile
 import com.pocketnode.server.engine.Role
+import com.pocketnode.server.engine.Usage
 import com.pocketnode.server.hardware.ThermalLevel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelAndJoin
@@ -90,6 +91,16 @@ class EngineOptimizerTest {
     }
 
     @Test
+    fun `prefill uses the prompt tokens reported by the backend`() = runTest {
+        val backend = PromptTokensBackend(FakeBackend(tokenDelayMsFor = speeds), promptTokens = 300)
+        val result = optimizer(engine(backend)).optimize(model, listOf(gpu), emptyList()) {}
+        val measurement = assertIs<OptimizationResult.Done>(result).measurement
+        // 300 Eingabe-Token in 50 ms bis zum ersten Token; die Wortzahl des Prompts ist eine andere.
+        assertTrue(promptWords != 300)
+        assertEquals(300 / 0.05, measurement.result(GPU).prefillTps!!, 0.001)
+    }
+
+    @Test
     fun `first run is warm up`() = runTest {
         val fake = FakeBackend(tokenDelayMsFor = speeds)
         val backend = SlowFirstRunBackend(fake)
@@ -123,13 +134,18 @@ class EngineOptimizerTest {
     @Test
     fun `error text hides paths and addresses`() = runTest {
         val message = "Datei /data/user/0/com.pocketnode/files/models/gemma.litertlm nicht lesbar, " +
-            "Server 192.168.1.20 und fe80::1%wlan0 antworten nicht. " + "x".repeat(300)
+            "Server 192.168.1.20 und fe80::1%wlan0 antworten nicht, connect to ::ffff:192.168.1.20 failed. " + "x".repeat(300)
         val backend = FailingLoadBackend(FakeBackend(), IllegalArgumentException(message))
         val result = optimizer(engine(backend)).optimize(model, listOf(cpu), emptyList()) {}
         val error = assertNotNull(assertIs<OptimizationResult.AllFailed>(result).measurement.result(CPU).error)
-        assertTrue(error.startsWith("IllegalArgumentException: Datei … nicht lesbar, Server … und … antworten"), error)
+        assertTrue(
+            error.startsWith("IllegalArgumentException: Datei … nicht lesbar, Server … und … antworten nicht, connect to … failed."),
+            error,
+        )
         assertFalse("/" in error, error)
         assertFalse("192" in error, error)
+        assertFalse("168" in error, error)
+        assertFalse("ffff" in error, error)
         assertFalse("fe80" in error, error)
         assertEquals(200, error.length)
     }
@@ -263,6 +279,15 @@ class EngineOptimizerTest {
             fake.generate(request).collect { event ->
                 if (slow && event is GenerationEvent.Token) delay(1_000)
                 emit(event)
+            }
+        }
+    }
+
+    /** Meldet im Done-Event eine feste Zahl von Eingabe-Token. */
+    private class PromptTokensBackend(private val fake: FakeBackend, private val promptTokens: Int) : InferenceBackend by fake {
+        override fun generate(request: GenerationRequest): Flow<GenerationEvent> = flow {
+            fake.generate(request).collect { event ->
+                emit(if (event is GenerationEvent.Done) event.copy(usage = Usage(promptTokens, event.usage?.completionTokens ?: 0)) else event)
             }
         }
     }

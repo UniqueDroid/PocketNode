@@ -227,9 +227,10 @@ class EngineOptimizer(
 
 private fun Long?.toMb(): Long? = this?.let { it.coerceAtLeast(0) / MIB }
 
-private val IPV6 = Regex("""(?<![\w.])[0-9A-Fa-f]*(?::[0-9A-Fa-f]*){2,7}(?:%\w+)?""")
 private val IPV4 = Regex("""\b\d{1,3}(?:\.\d{1,3}){3}\b""")
+private val IPV6 = Regex("""(?<![\w.])[0-9A-Fa-f]*(?::[0-9A-Fa-f]*){2,7}(?:%\w+)?""")
 private val PATH = Regex("""/[^\s'"`,;:()\[\]{}<>]+""")
+private val REPEATED_ELLIPSIS = Regex("…{2,}")
 
 /**
  * Kurzer Fehlertext für das Profil: Klassenname und Meldung, ohne Pfade und IP-Adressen,
@@ -237,10 +238,12 @@ private val PATH = Regex("""/[^\s'"`,;:()\[\]{}<>]+""")
  */
 internal fun errorText(e: Throwable): String {
     val name = e::class.simpleName ?: "Fehler"
+    // IPv4 zuerst: Sonst bliebe von einer IPv4-gemappten IPv6-Adresse (::ffff:a.b.c.d) ein Teil stehen.
     val message = e.message
-        ?.replace(IPV6, "…")
         ?.replace(IPV4, "…")
+        ?.replace(IPV6, "…")
         ?.replace(PATH, "…")
+        ?.replace(REPEATED_ELLIPSIS, "…")
         ?.trim()
         ?.takeIf { it.isNotEmpty() }
     val text = if (message != null) "$name: $message" else name
