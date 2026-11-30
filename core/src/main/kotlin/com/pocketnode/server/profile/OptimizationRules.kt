@@ -97,8 +97,8 @@ fun candidates(gpuAvailable: Boolean, npuAvailable: Boolean, threadOptions: List
 
 /** UNAVAILABLE-Einträge für Beschleuniger, die nicht gemessen werden können. */
 fun unavailableResults(gpuAvailable: Boolean, npuAvailable: Boolean): List<CandidateResult> = buildList {
-    if (!gpuAvailable) add(CandidateResult(Accelerator.GPU, null, CandidateOutcome.UNAVAILABLE, error = "nicht vorhanden"))
-    if (!npuAvailable) add(CandidateResult(Accelerator.NPU, null, CandidateOutcome.UNAVAILABLE, error = "Bibliotheken fehlen"))
+    if (!gpuAvailable) add(CandidateResult(Accelerator.GPU, null, CandidateOutcome.UNAVAILABLE, error = CandidateErrors.GPU_UNAVAILABLE))
+    if (!npuAvailable) add(CandidateResult(Accelerator.NPU, null, CandidateOutcome.UNAVAILABLE, error = CandidateErrors.NPU_LIBRARIES_MISSING))
 }
 
 /** Ausgang eines Optimierungsversuchs. */

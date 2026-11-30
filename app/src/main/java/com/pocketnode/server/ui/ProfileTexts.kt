@@ -5,6 +5,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import com.pocketnode.server.R
 import com.pocketnode.server.engine.Accelerator
+import com.pocketnode.server.profile.CandidateErrors
 import com.pocketnode.server.profile.CandidateOutcome
 import com.pocketnode.server.profile.CandidateResult
 import com.pocketnode.server.profile.EngineChoice
@@ -45,6 +46,32 @@ fun candidateOutcomeText(outcome: CandidateOutcome): Int = when (outcome) {
     CandidateOutcome.FAILED -> R.string.opt_outcome_failed
     CandidateOutcome.OUT_OF_MEMORY -> R.string.opt_outcome_oom
     CandidateOutcome.UNAVAILABLE -> R.string.opt_outcome_unavailable
+}
+
+/** Zusatz zum Ergebnis eines Kandidaten: bekannter Code übersetzt, sonst der (englische) Text der Engine unverändert. */
+sealed interface CandidateErrorDetail {
+    data class Localized(@StringRes val text: Int, val args: List<Long> = emptyList()) : CandidateErrorDetail
+    data class Raw(val text: String) : CandidateErrorDetail
+}
+
+private val INSUFFICIENT_MEMORY_DETAIL = Regex("""${CandidateErrors.INSUFFICIENT_MEMORY}: (\d+) MiB required, (\d+) MiB free""")
+
+fun candidateErrorDetail(error: String?): CandidateErrorDetail? {
+    val text = error?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return when (text) {
+        CandidateErrors.GPU_UNAVAILABLE -> CandidateErrorDetail.Localized(R.string.opt_error_gpu_unavailable)
+        CandidateErrors.NPU_LIBRARIES_MISSING -> CandidateErrorDetail.Localized(R.string.opt_error_npu_libraries_missing)
+        CandidateErrors.TOO_FEW_TOKENS -> CandidateErrorDetail.Localized(R.string.opt_error_too_few_tokens)
+        else -> INSUFFICIENT_MEMORY_DETAIL.matchEntire(text)?.let { m ->
+            CandidateErrorDetail.Localized(R.string.opt_error_insufficient_memory, listOf(m.groupValues[1].toLong(), m.groupValues[2].toLong()))
+        } ?: CandidateErrorDetail.Raw(text)
+    }
+}
+
+@Composable
+fun candidateErrorText(detail: CandidateErrorDetail): String = when (detail) {
+    is CandidateErrorDetail.Localized -> stringResource(detail.text, *detail.args.toTypedArray())
+    is CandidateErrorDetail.Raw -> detail.text
 }
 
 /** „GPU“, „NPU“ oder „CPU · 4 Threads“. */

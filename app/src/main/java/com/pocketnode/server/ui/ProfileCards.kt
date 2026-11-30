@@ -36,7 +36,6 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.pocketnode.server.R
-import com.pocketnode.server.profile.CandidateOutcome
 import com.pocketnode.server.profile.CandidateResult
 import com.pocketnode.server.profile.EngineChoice
 import com.pocketnode.server.profile.ProfileSource
@@ -105,8 +104,8 @@ private fun ResultTable(candidates: List<CandidateResult>, choice: EngineChoice?
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         TableRow(headers.map { stringResource(it) }, bold = true)
         candidates.forEach { c ->
-            val outcome = stringResource(candidateOutcomeText(c.outcome)) +
-                if (c.outcome == CandidateOutcome.FAILED && !c.error.isNullOrBlank()) ": ${c.error}" else ""
+            val detail = candidateErrorDetail(c.error)?.let { candidateErrorText(it) }
+            val outcome = stringResource(candidateOutcomeText(c.outcome)) + (detail?.let { ": $it" } ?: "")
             TableRow(
                 listOf(
                     candidateLabel(c),

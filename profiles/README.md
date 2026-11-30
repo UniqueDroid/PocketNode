@@ -12,6 +12,8 @@ Jede Datei ist ein JSON-Objekt (`schemaVersion` 1) mit:
 - `ramMb`, `androidApi`, `appVersion`, `litertlmVersion`, `measuredOn`
 - `tasks`: je Aufgabe (derzeit `chat`) eine Gerätevorgabe `default` (Beschleuniger, CPU-Threads, Speicheranteil)
   und die Messungen einzelner Modelle (`models`) mit allen getesteten Kandidaten
+- `error` eines Kandidaten: ein fester englischer Code (`gpu_unavailable`, `npu_libraries_missing`, `too_few_tokens`,
+  `insufficient_memory: … MiB required, … MiB free`) oder der bereinigte Fehlertext der Engine (ohne Pfade und IP-Adressen)
 
 Dateien mit unbekannter Schemaversion oder kaputtem JSON werden von der App übersprungen.
 

@@ -26,7 +26,10 @@ data class EngineChoice(val accelerator: Accelerator, val cpuThreads: Int, val m
 @Serializable
 enum class CandidateOutcome { OK, FAILED, OUT_OF_MEMORY, UNAVAILABLE }
 
-/** Messergebnis eines getesteten Kandidaten. Nicht gemessene Werte bleiben null. */
+/**
+ * Messergebnis eines getesteten Kandidaten. Nicht gemessene Werte bleiben null.
+ * [error] ist ein fester Code aus [CandidateErrors] oder ein bereinigter englischer Fehlertext der Engine.
+ */
 @Serializable
 data class CandidateResult(
     val accelerator: Accelerator,
@@ -38,6 +41,28 @@ data class CandidateResult(
     val memoryMb: Long? = null,
     val error: String? = null,
 )
+
+/**
+ * Feste Fehlercodes in [CandidateResult.error]. Englisch und stabil: Profile landen im öffentlichen Repo und
+ * werden international gelesen; die Oberfläche übersetzt bekannte Codes, unbekannte Texte zeigt sie unverändert.
+ */
+object CandidateErrors {
+    /** Keine OpenCL-Bibliothek des Herstellers: GPU nicht gemessen. */
+    const val GPU_UNAVAILABLE = "gpu_unavailable"
+
+    /** Keine NPU-Bibliotheken hinzugefügt: NPU nicht gemessen. */
+    const val NPU_LIBRARIES_MISSING = "npu_libraries_missing"
+
+    /** Der Messlauf lieferte zu wenige Token für eine Decode-Rate. */
+    const val TOO_FEW_TOKENS = "too_few_tokens"
+
+    /** Präfix für zu wenig freien Speicher, siehe [insufficientMemory]. */
+    const val INSUFFICIENT_MEMORY = "insufficient_memory"
+
+    /** z. B. "insufficient_memory: 1712 MiB required, 1700 MiB free". */
+    fun insufficientMemory(requiredMib: Long, freeMib: Long): String =
+        "$INSUFFICIENT_MEMORY: $requiredMib MiB required, $freeMib MiB free"
+}
 
 /** Messung eines Modells. [modelName] ist nur ein Dateiname, nie ein Pfad. */
 @Serializable

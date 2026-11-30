@@ -7,6 +7,7 @@ import com.pocketnode.server.engine.Accelerator.NPU
 import com.pocketnode.server.engine.ChatMessage
 import com.pocketnode.server.engine.EngineManager
 import com.pocketnode.server.engine.FakeBackend
+import com.pocketnode.server.engine.FinishReason
 import com.pocketnode.server.engine.GenerationEvent
 import com.pocketnode.server.engine.GenerationRequest
 import com.pocketnode.server.engine.InMemoryModelCatalog
@@ -151,6 +152,46 @@ class EngineOptimizerTest {
     }
 
     @Test
+    fun `error text names the root cause, not the wrapper`() = runTest {
+        // So meldet LiteRtLmBackend mit strict: eigene Hülle (deutsch), echte Ursache der Engine darunter.
+        val root = UnsupportedOperationException("NPU delegate failed: libQnnHtp.so not found in /vendor/lib64")
+        val wrapped = IllegalStateException("Modell 'gemma' ließ sich auf NPU nicht laden", RuntimeException("init failed", root))
+        val backend = FailingLoadBackend(FakeBackend(), wrapped)
+        val result = optimizer(engine(backend)).optimize(model, listOf(cpu), emptyList()) {}
+        val error = assertNotNull(assertIs<OptimizationResult.AllFailed>(result).measurement.result(CPU).error)
+        assertEquals("UnsupportedOperationException: NPU delegate failed: libQnnHtp.so not found in …", error)
+    }
+
+    @Test
+    fun `error text of a root cause without message keeps the nearest message`() {
+        val e = IllegalStateException("load failed at 10.0.0.2", NullPointerException())
+        assertEquals("NullPointerException: load failed at …", errorText(e))
+        assertEquals("IllegalStateException", errorText(IllegalStateException()))
+        // Eine Ursachen-Schleife hängt nicht.
+        val a = RuntimeException("a")
+        val b = RuntimeException("b", a)
+        a.initCause(b)
+        assertTrue(errorText(a).startsWith("RuntimeException: "))
+    }
+
+    @Test
+    fun `fixed error texts are stable english codes`() = runTest {
+        val tooFew = FailingTokensBackend(FakeBackend())
+        val failed = optimizer(engine(tooFew)).optimize(model, listOf(cpu), emptyList()) {}
+        assertEquals(CandidateErrors.TOO_FEW_TOKENS, assertIs<OptimizationResult.AllFailed>(failed).measurement.result(CPU).error)
+
+        val oom = optimizer(engine(FakeBackend()), free = { 1_700 * mib }).optimize(model, listOf(cpu), emptyList()) {}
+        assertEquals(
+            "insufficient_memory: 1712 MiB required, 1700 MiB free",
+            assertIs<OptimizationResult.AllFailed>(oom).measurement.result(CPU).error,
+        )
+        assertEquals(
+            listOf(CandidateErrors.GPU_UNAVAILABLE, CandidateErrors.NPU_LIBRARIES_MISSING),
+            unavailableResults(gpuAvailable = false, npuAvailable = false).map { it.error },
+        )
+    }
+
+    @Test
     fun `insufficient memory is out of memory`() = runTest {
         val backend = FakeBackend(tokenDelayMsFor = speeds)
         // Bedarf: 1000 MiB × 1,2 + 512 MiB = 1712 MiB.
@@ -185,7 +226,7 @@ class EngineOptimizerTest {
     @Test
     fun `too warm after two minutes`() = runTest {
         val backend = FakeBackend(tokenDelayMsFor = speeds)
-        val npu = CandidateResult(NPU, null, CandidateOutcome.UNAVAILABLE, error = "Bibliotheken fehlen")
+        val npu = CandidateResult(NPU, null, CandidateOutcome.UNAVAILABLE, error = CandidateErrors.NPU_LIBRARIES_MISSING)
         val thermal = { if (backend.loadCalls.isEmpty()) ThermalLevel.NONE else ThermalLevel.SEVERE }
         val result = optimizer(engine(backend), thermal = thermal).optimize(model, listOf(cpu, gpu), listOf(npu)) {}
         val partial = assertIs<OptimizationResult.TooWarm>(result).partial
@@ -289,6 +330,14 @@ class EngineOptimizerTest {
             fake.generate(request).collect { event ->
                 emit(if (event is GenerationEvent.Done) event.copy(usage = Usage(promptTokens, event.usage?.completionTokens ?: 0)) else event)
             }
+        }
+    }
+
+    /** Liefert nur ein Token: Decode lässt sich nicht messen. */
+    private class FailingTokensBackend(private val fake: FakeBackend) : InferenceBackend by fake {
+        override fun generate(request: GenerationRequest): Flow<GenerationEvent> = flow {
+            emit(GenerationEvent.Token("x"))
+            emit(GenerationEvent.Done(FinishReason.STOP, Usage(10, 1)))
         }
     }
 

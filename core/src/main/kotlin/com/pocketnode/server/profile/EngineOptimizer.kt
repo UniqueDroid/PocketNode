@@ -145,7 +145,7 @@ class EngineOptimizer(
         val freeBefore = availableMemoryBytes()
         val required = requiredMemoryBytes(model)
         if (freeBefore != null && required > freeBefore) {
-            val error = "zu wenig Speicher: ${required / MIB} MiB nötig, ${freeBefore / MIB} MiB frei"
+            val error = CandidateErrors.insufficientMemory(required / MIB, freeBefore / MIB)
             return Measured(CandidateResult(candidate.accelerator, threads, CandidateOutcome.OUT_OF_MEMORY, error = error), null)
         }
 
@@ -168,7 +168,7 @@ class EngineOptimizer(
                     growth,
                 )
             } else {
-                failed(candidate, threads, loadMs, growth, "zu wenige Token für eine Messung")
+                failed(candidate, threads, loadMs, growth, CandidateErrors.TOO_FEW_TOKENS)
             }
         } catch (e: CancellationException) {
             throw e
@@ -232,14 +232,22 @@ private val IPV6 = Regex("""(?<![\w.])[0-9A-Fa-f]*(?::[0-9A-Fa-f]*){2,7}(?:%\w+)
 private val PATH = Regex("""/[^\s'"`,;:()\[\]{}<>]+""")
 private val REPEATED_ELLIPSIS = Regex("…{2,}")
 
+/** Schutz vor Ursachen-Schleifen und sehr tiefen Ketten. */
+private const val MAX_CAUSE_DEPTH = 16
+
 /**
- * Kurzer Fehlertext für das Profil: Klassenname und Meldung, ohne Pfade und IP-Adressen,
- * höchstens [MAX_ERROR_LENGTH] Zeichen. Das Profil wird geteilt und darf nichts davon verraten.
+ * Kurzer Fehlertext für das Profil: Klassenname und Meldung der eigentlichen Ursache (innerste in der
+ * cause-Kette, z. B. der Fehler der Engine unter der Hülle von LiteRtLmBackend), ohne Pfade und IP-Adressen,
+ * höchstens [MAX_ERROR_LENGTH] Zeichen. Hat die innerste Ursache keine Meldung, gilt die nächste äußere.
+ * Das Profil wird geteilt und darf nichts davon verraten.
  */
 internal fun errorText(e: Throwable): String {
-    val name = e::class.simpleName ?: "Fehler"
+    val chain = generateSequence(e) { it.cause }.take(MAX_CAUSE_DEPTH).distinct().toList()
+    val root = chain.last()
+    val name = root::class.simpleName ?: "Error"
+    val rawMessage = chain.asReversed().firstNotNullOfOrNull { it.message?.takeIf(String::isNotBlank) }
     // IPv4 zuerst: Sonst bliebe von einer IPv4-gemappten IPv6-Adresse (::ffff:a.b.c.d) ein Teil stehen.
-    val message = e.message
+    val message = rawMessage
         ?.replace(IPV4, "…")
         ?.replace(IPV6, "…")
         ?.replace(PATH, "…")

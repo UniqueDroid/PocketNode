@@ -145,6 +145,10 @@
     <string name="opt_outcome_failed">fehlgeschlagen</string>
     <string name="opt_outcome_oom">zu wenig Speicher</string>
     <string name="opt_outcome_unavailable">nicht verfügbar</string>
+    <string name="opt_error_gpu_unavailable">keine OpenCL-Bibliothek gefunden</string>
+    <string name="opt_error_npu_libraries_missing">keine NPU-Bibliotheken hinzugefügt</string>
+    <string name="opt_error_too_few_tokens">zu wenige Token für eine Messung</string>
+    <string name="opt_error_insufficient_memory">%1$d MiB nötig, %2$d MiB frei</string>
     <string name="opt_problem_too_warm">Abgebrochen: Das Gerät kühlte nicht rechtzeitig ab. Abkühlen lassen und erneut versuchen.</string>
     <string name="opt_problem_all_failed">Kein Kandidat lieferte ein brauchbares Ergebnis. Es wurde kein Profil gespeichert.</string>
     <string name="opt_problem_cancelled">Optimierung abgebrochen.</string>

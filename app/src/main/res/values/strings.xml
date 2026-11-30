@@ -147,6 +147,10 @@
     <string name="opt_outcome_failed">failed</string>
     <string name="opt_outcome_oom">not enough memory</string>
     <string name="opt_outcome_unavailable">not available</string>
+    <string name="opt_error_gpu_unavailable">no OpenCL library found</string>
+    <string name="opt_error_npu_libraries_missing">no NPU libraries added</string>
+    <string name="opt_error_too_few_tokens">too few tokens for a measurement</string>
+    <string name="opt_error_insufficient_memory">%1$d MiB required, %2$d MiB free</string>
     <string name="opt_problem_too_warm">Stopped: the device did not cool down in time. Let it cool down and try again.</string>
     <string name="opt_problem_all_failed">No candidate gave a usable result. No profile was saved.</string>
     <string name="opt_problem_cancelled">Optimization cancelled.</string>
