@@ -140,7 +140,7 @@ fun OverviewScreen(viewModel: OverviewViewModel, modifier: Modifier = Modifier) 
 
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             when (current.status) {
-                ServerStatus.Stopped, is ServerStatus.Failed ->
+                ServerStatus.Stopped, is ServerStatus.Failed, ServerStatus.BlockedByOptimization ->
                     Button(onClick = { viewModel.start() }) { Text(stringResource(R.string.action_start)) }
                 else -> Button(onClick = { viewModel.stop() }) { Text(stringResource(R.string.action_stop)) }
             }
@@ -169,6 +169,7 @@ private fun StatusLine(status: ServerStatus) {
         ServerStatus.Starting -> stringResource(R.string.status_starting) to MaterialTheme.colorScheme.onSurfaceVariant
         ServerStatus.Stopped -> stringResource(R.string.status_stopped) to MaterialTheme.colorScheme.onSurfaceVariant
         is ServerStatus.Failed -> stringResource(R.string.status_failed, status.reason) to MaterialTheme.colorScheme.error
+        ServerStatus.BlockedByOptimization -> stringResource(R.string.status_blocked_by_optimization) to MaterialTheme.colorScheme.error
     }
     Text("● $text", color = color, style = MaterialTheme.typography.titleMedium)
 }

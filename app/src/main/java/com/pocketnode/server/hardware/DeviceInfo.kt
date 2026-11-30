@@ -23,8 +23,7 @@ data class DeviceSnapshot(
 /** Liest Hardware- und Netzwerkdaten des Geräts. */
 class DeviceInfo(private val context: Context) {
     fun snapshot(): DeviceSnapshot {
-        val memory = ActivityManager.MemoryInfo()
-        (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(memory)
+        val memory = memoryInfo()
         val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
         return DeviceSnapshot(
             socModel = Build.SOC_MODEL.takeIf { it.isNotBlank() && it != Build.UNKNOWN } ?: Build.HARDWARE,
@@ -40,19 +39,15 @@ class DeviceInfo(private val context: Context) {
     fun primaryAddress(): String? = addresses().firstOrNull()?.ip
 
     /** Freier Arbeitsspeicher laut Android, für die Speicherprüfung vor dem Laden. */
-    fun availableMemoryBytes(): Long {
-        val memory = ActivityManager.MemoryInfo()
-        (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(memory)
-        return memory.availMem
-    }
+    fun availableMemoryBytes(): Long = memoryInfo().availMem
 
     fun recommendedThreads(): Int = recommendedThreads(maxFrequencies())
 
     /** Gesamter Arbeitsspeicher in MiB, für das Geräteprofil. */
-    fun totalRamMb(): Long {
-        val memory = ActivityManager.MemoryInfo()
-        (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(memory)
-        return memory.totalMem / MB
+    fun totalRamMb(): Long = memoryInfo().totalMem / MB
+
+    private fun memoryInfo(): ActivityManager.MemoryInfo = ActivityManager.MemoryInfo().also {
+        (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(it)
     }
 
     /** Höchste Taktfrequenz je Kern in kHz; Kerne ohne lesbaren Wert fehlen. */

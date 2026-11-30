@@ -42,6 +42,9 @@ sealed interface ServerStatus {
     data object Starting : ServerStatus
     data class Running(val port: Int, val engine: EngineState) : ServerStatus
     data class Failed(val reason: String) : ServerStatus
+
+    /** Start abgelehnt: Eine Optimierung bei gestopptem Server läuft noch. Danach erneut starten. */
+    data object BlockedByOptimization : ServerStatus
 }
 
 /** Besitzt Engine und HTTP-Server. Kennt keine Android-Klassen, damit es als JVM-Test läuft. */
@@ -98,7 +101,7 @@ class ServerController(
         if (server != null) return@withLock
         if (standaloneOptimization) {
             log.log(ServerLog.Level.WARN, "Server startet nicht: Die Optimierung läuft noch. Danach erneut starten.", null)
-            mutableStatus.value = ServerStatus.Failed("Optimierung läuft – danach erneut starten")
+            mutableStatus.value = ServerStatus.BlockedByOptimization
             return@withLock
         }
         mutableStatus.value = ServerStatus.Starting
@@ -135,10 +138,24 @@ class ServerController(
             host = host,
             port = settings.port,
         )
+        val selected = settings.selectedModel
+        // Unbekanntes Gerät: vor der ersten Antwort messen. Gestartet, bevor der Server lauscht, und UNDISPATCHED,
+        // damit die Engine von der ersten Anfrage an abweist. Danach wird der Gewinner geladen.
+        val target = selected?.let(catalog::find) ?: catalog.list().firstOrNull()
+        val autoOptimization = if (profiles != null && target != null && profiles.shouldAutoOptimize(target)) {
+            launchOptimization { runOptimization(profiles, newEngine, target, automatic = true, loadWinner = true) }
+        } else {
+            null
+        }
         try {
             withContext(Dispatchers.IO) { newServer.start() }
         } catch (e: Throwable) {
             settingsJob.cancel()
+            // Kein Nutzerabbruch: Der Versuch zählt nicht, die Messung läuft beim nächsten Start.
+            autoOptimization?.let { job ->
+                job.cancelAndJoin()
+                runCatching { newEngine.unload() }
+            }
             val reason = if (e is BindException || e.cause is BindException) "Port ${settings.port} ist belegt" else (e.message ?: e::class.simpleName.orEmpty())
             log.log(ServerLog.Level.ERROR, "Server konnte nicht starten: $reason", e)
             mutableStatus.value = ServerStatus.Failed(reason)
@@ -168,15 +185,6 @@ class ServerController(
         }
         log.log(ServerLog.Level.INFO, "Server läuft auf Port $port", null)
 
-        val selected = settings.selectedModel
-        // Unbekanntes Gerät: vor der ersten Antwort messen. UNDISPATCHED, damit die Engine schon abweist,
-        // bevor start() zurückkehrt; danach wird der Gewinner geladen.
-        val target = selected?.let(catalog::find) ?: catalog.list().firstOrNull()
-        val autoOptimization = if (profiles != null && target != null && profiles.shouldAutoOptimize(target)) {
-            launchOptimization { runOptimization(profiles, newEngine, target, automatic = true, loadWinner = true) }
-        } else {
-            null
-        }
         if (autoOptimization == null && selected != null && catalog.find(selected) != null) {
             jobs = jobs + scope.launch {
                 // Ein Fehler beim Laden lässt den Server laufen. Er steht dann in EngineState.lastError.

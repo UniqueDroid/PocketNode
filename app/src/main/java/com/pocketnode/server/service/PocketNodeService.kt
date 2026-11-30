@@ -93,6 +93,7 @@ class PocketNodeService : LifecycleService() {
         noModel = getString(R.string.notification_no_model),
         loading = { model -> getString(R.string.notification_loading, model) },
         failed = { reason -> getString(R.string.notification_failed, reason) },
+        blockedByOptimization = getString(R.string.notification_blocked_by_optimization),
     )
 
     private fun acquireLocks() {

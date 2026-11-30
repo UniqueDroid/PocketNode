@@ -21,6 +21,8 @@ import com.pocketnode.server.hardware.ThermalLevel
 import kotlinx.coroutines.launch
 import com.pocketnode.server.engine.InferenceBackend
 import com.pocketnode.server.profile.AttemptOutcome
+import com.pocketnode.server.profile.AttemptRecord
+import com.pocketnode.server.profile.OptimizationProblem
 import com.pocketnode.server.profile.DeviceIdentity
 import com.pocketnode.server.profile.HardwareCapabilities
 import com.pocketnode.server.profile.ProfileCoordinator
@@ -270,7 +272,7 @@ class ServerControllerTest {
     }
 
     @Test
-    fun `loadModel requires a running server`() = runBlocking {
+    fun `loadModel requires a running server`() = runBlocking<Unit> {
         assertFailsWith<IllegalStateException> { controller().loadModel("m1") }
     }
 
@@ -401,7 +403,7 @@ class ServerControllerTest {
     }
 
     @Test
-    fun `winner is loaded after the automatic optimization`() = runBlocking {
+    fun `winner is loaded after the automatic optimization`() = runBlocking<Unit> {
         settings.update { it.copy(port = freePort(), selectedModel = "m2") }
         val controller = controller(profiles = coordinator())
         controller.start()
@@ -440,7 +442,7 @@ class ServerControllerTest {
         assertNull(controller.startOptimization("m2"), "eine zweite Optimierung wird ignoriert")
 
         controller.start()
-        assertIs<ServerStatus.Failed>(controller.status.value)
+        assertEquals(ServerStatus.BlockedByOptimization, controller.status.value)
         assertTrue(logs.any { "Optimierung" in it }, logs.toString())
 
         job.join()
@@ -471,7 +473,7 @@ class ServerControllerTest {
         controller.cancelOptimization()
         job.join()
 
-        assertEquals("Abgebrochen", profiles.status.value.lastProblem)
+        assertEquals(OptimizationProblem.CANCELLED, profiles.status.value.lastProblem)
         controller.awaitStatus { (it as? ServerStatus.Running)?.engine?.optimizing == false }
         assertTrue("\"profile\":\"none\"" in health(port))
     }
@@ -486,7 +488,44 @@ class ServerControllerTest {
         controller.awaitStatus { (it as? ServerStatus.Running)?.engine?.optimizing == true }
         withTimeout(5_000) { controller.stop() }
         assertEquals(ServerStatus.Stopped, controller.status.value)
-        // Kein Nutzerabbruch: der Versuch zählt als unterbrochen, beim nächsten Start wird erneut gemessen.
-        assertEquals(AttemptOutcome.INTERRUPTED, store.attempt(pixel, "m1", 1)?.outcome)
+        // Kein Nutzerabbruch und kein Prozessende: Der Versuch zählt nicht, beim nächsten Start wird erneut gemessen.
+        assertNull(store.attempt(pixel, "m1", 1))
+        assertTrue(coordinator(store).shouldAutoOptimize(catalog.find("m1")!!))
+    }
+
+    @Test
+    fun `restart during the automatic run keeps the attempt count and measures again`() = runBlocking<Unit> {
+        backend = FakeBackend(loadDelayMs = 500)
+        val store = profileStore()
+        settings.update { it.copy(port = freePort()) }
+        val factoryCalls = java.util.concurrent.atomic.AtomicInteger()
+        val profiles = coordinator(store)
+        val controller = controller(profiles = profiles) { factoryCalls.incrementAndGet(); backend }
+        controller.start()
+        controller.awaitStatus { (it as? ServerStatus.Running)?.engine?.optimizing == true }
+        assertEquals(AttemptRecord(AttemptOutcome.INTERRUPTED, 1), store.attempt(pixel, "m1", 1))
+
+        repeat(3) { controller.restart() }
+
+        // Die neue Engine misst erneut; der Versuch zählt weiterhin nur einmal.
+        assertEquals(4, factoryCalls.get())
+        assertTrue((controller.status.value as ServerStatus.Running).engine.optimizing)
+        assertEquals(AttemptRecord(AttemptOutcome.INTERRUPTED, 1), store.attempt(pixel, "m1", 1))
+        withTimeout(10_000) { profiles.status.first { it.source == ProfileSource.MEASURED && it.optimizing == null } }
+        assertEquals(AttemptRecord(AttemptOutcome.SUCCESS, 1), store.attempt(pixel, "m1", 1))
+        controller.awaitStatus { (it as? ServerStatus.Running)?.engine?.loaded?.id == "m1" }
+    }
+
+    @Test
+    fun `failed server start ends the automatic run without counting it`() = runBlocking {
+        backend = FakeBackend(loadDelayMs = 60_000)
+        val store = profileStore()
+        val controller = controller(profiles = coordinator(store))
+        ServerSocket(0).use { blocker ->
+            settings.update { it.copy(port = blocker.localPort) }
+            controller.start()
+        }
+        assertIs<ServerStatus.Failed>(controller.status.value)
+        assertNull(store.attempt(pixel, "m1", 1))
     }
 }

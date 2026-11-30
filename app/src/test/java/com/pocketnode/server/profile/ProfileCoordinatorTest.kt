@@ -121,7 +121,7 @@ class ProfileCoordinatorTest {
         assertTrue(job.isCancelled)
         assertEquals(AttemptRecord(AttemptOutcome.CANCELLED, 1), store().attempt(pixel, "gemma.litertlm", 1000))
         assertFalse(coordinator.shouldAutoOptimize(model))
-        assertEquals("Abgebrochen", coordinator.status.value.lastProblem)
+        assertEquals(OptimizationProblem.CANCELLED, coordinator.status.value.lastProblem)
         assertNull(coordinator.status.value.optimizing)
         assertNull(store().local())
         assertFalse(engine.state.value.optimizing)
@@ -137,7 +137,7 @@ class ProfileCoordinatorTest {
         }
         assertFalse(coordinator.shouldAutoOptimize(model))
         assertEquals(AttemptRecord(AttemptOutcome.TOO_WARM, 3), store().attempt(pixel, "gemma.litertlm", 1000))
-        assertEquals("Gerät zu warm", coordinator.status.value.lastProblem)
+        assertEquals(OptimizationProblem.TOO_WARM, coordinator.status.value.lastProblem)
         assertNull(coordinator.status.value.lastResult?.choice)
         assertNull(store().local())
     }
@@ -189,7 +189,7 @@ class ProfileCoordinatorTest {
         assertIs<OptimizationResult.AllFailed>(result)
         assertEquals(AttemptRecord(AttemptOutcome.ALL_FAILED, 1), store().attempt(pixel, "gemma.litertlm", 1000))
         assertFalse(coordinator.shouldAutoOptimize(model))
-        assertEquals("Alle Kandidaten gescheitert", coordinator.status.value.lastProblem)
+        assertEquals(OptimizationProblem.ALL_FAILED, coordinator.status.value.lastProblem)
         assertEquals(ProfileSource.NONE, coordinator.status.value.source)
         assertNotNull(coordinator.status.value.lastResult)
         assertNull(store().local())
@@ -201,5 +201,33 @@ class ProfileCoordinatorTest {
         coordinator.optimize(coordinator.optimizerFor(engine(), ThermalLevel.SEVERE), model, automatic = false)
         assertNull(store().attempt(pixel, "gemma.litertlm", 1000))
         assertTrue(coordinator.shouldAutoOptimize(model))
+    }
+
+    @Test
+    fun `cancellation not by the user leaves the attempts as before`() = runBlocking {
+        val store = store()
+        store.recordAttempt(pixel, "gemma.litertlm", 1000, AttemptOutcome.TOO_WARM)
+        val coordinator = coordinator(store)
+        val job = launch(start = CoroutineStart.UNDISPATCHED) {
+            coordinator.optimize(coordinator.optimizerFor(engine(FakeBackend(loadDelayMs = 60_000))), model, automatic = true)
+        }
+        withTimeout(5_000) { coordinator.status.first { it.optimizing != null } }
+        assertEquals(AttemptRecord(AttemptOutcome.INTERRUPTED, 2), store.attempt(pixel, "gemma.litertlm", 1000))
+        job.cancel() // z. B. Neustart des Servers
+        job.join()
+        assertEquals(AttemptRecord(AttemptOutcome.TOO_WARM, 1), store.attempt(pixel, "gemma.litertlm", 1000))
+        assertNull(coordinator.status.value.lastProblem)
+        assertTrue(coordinator.shouldAutoOptimize(model))
+    }
+
+    @Test
+    fun `unexpected error is reported as failed`() = runBlocking {
+        val coordinator = coordinator()
+        // Ein Ordner an der Stelle von local.json: Das Speichern des Gewinners scheitert.
+        File(dir, "files/profiles/local.json").mkdirs()
+        val result = runCatching { coordinator.optimize(coordinator.optimizerFor(engine()), model, automatic = true) }
+        assertTrue(result.isFailure)
+        assertEquals(OptimizationProblem.FAILED, coordinator.status.value.lastProblem)
+        assertNull(coordinator.status.value.optimizing)
     }
 }

@@ -14,6 +14,7 @@ class NotificationsTest {
         noModel = "kein Modell geladen",
         loading = { model -> "lädt $model" },
         failed = { reason -> "Fehler: $reason" },
+        blockedByOptimization = "Optimierung läuft",
     )
 
     @Test
@@ -21,6 +22,7 @@ class NotificationsTest {
         assertEquals("Gestoppt", notificationText(ServerStatus.Stopped, null, texts))
         assertEquals("Startet …", notificationText(ServerStatus.Starting, null, texts))
         assertEquals("Fehler: Port 8080 ist belegt", notificationText(ServerStatus.Failed("Port 8080 ist belegt"), null, texts))
+        assertEquals("Optimierung läuft", notificationText(ServerStatus.BlockedByOptimization, null, texts))
         val loaded = EngineState(loaded = LoadedModel("gemma", Accelerator.GPU, 4096))
         assertEquals(
             "Läuft auf 192.168.1.5:8080 · gemma · GPU",

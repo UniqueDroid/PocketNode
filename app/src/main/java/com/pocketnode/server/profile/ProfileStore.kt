@@ -77,21 +77,21 @@ class ProfileStore(
     fun attempt(identity: DeviceIdentity, modelName: String, sizeBytes: Long): AttemptRecord? =
         readAttempts()[attemptKey(identity, modelName, sizeBytes)]
 
-    /**
-     * Hitze und Unterbrechung zählen zusammen; jeder Versuch erhöht die Zahl, der Ausgang wird überschrieben.
-     * Mit [newAttempt] = false wird nur der Ausgang des laufenden Versuchs ersetzt, ohne erneut zu zählen.
-     */
-    fun recordAttempt(
-        identity: DeviceIdentity,
-        modelName: String,
-        sizeBytes: Long,
-        outcome: AttemptOutcome,
-        newAttempt: Boolean = true,
-    ) {
+    /** Hitze und Unterbrechung zählen zusammen; jeder Versuch erhöht die Zahl, der Ausgang wird überschrieben. */
+    fun recordAttempt(identity: DeviceIdentity, modelName: String, sizeBytes: Long, outcome: AttemptOutcome) {
         val key = attemptKey(identity, modelName, sizeBytes)
-        val all = readAttempts().toMutableMap()
-        val previous = all[key]?.attempts ?: 0
-        all[key] = AttemptRecord(outcome, if (newAttempt || previous == 0) previous + 1 else previous)
+        val all = readAttempts()
+        writeAttempts(all + (key to AttemptRecord(outcome, (all[key]?.attempts ?: 0) + 1)))
+    }
+
+    /** Ersetzt den Eintrag ohne zu zählen, z. B. den Ausgang des laufenden Versuchs; `null` entfernt ihn. */
+    fun setAttempt(identity: DeviceIdentity, modelName: String, sizeBytes: Long, record: AttemptRecord?) {
+        val key = attemptKey(identity, modelName, sizeBytes)
+        val all = readAttempts()
+        writeAttempts(if (record != null) all + (key to record) else all - key)
+    }
+
+    private fun writeAttempts(all: Map<String, AttemptRecord>) {
         val json = JsonObject(
             all.mapValues { (_, r) ->
                 JsonObject(mapOf("outcome" to JsonPrimitive(r.outcome.name), "attempts" to JsonPrimitive(r.attempts)))

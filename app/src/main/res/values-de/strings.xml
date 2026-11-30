@@ -8,6 +8,7 @@
     <string name="notification_no_model">kein Modell geladen</string>
     <string name="notification_loading">lädt %1$s</string>
     <string name="notification_failed">Fehler: %1$s</string>
+    <string name="notification_blocked_by_optimization">Nicht gestartet: Eine Optimierung läuft. Danach erneut starten.</string>
     <string name="action_stop">Stoppen</string>
     <string name="tab_overview">Übersicht</string>
     <string name="tab_models">Modelle</string>
@@ -16,6 +17,7 @@
     <string name="status_stopped">Server gestoppt</string>
     <string name="status_starting">Server startet …</string>
     <string name="status_failed">Fehler: %1$s</string>
+    <string name="status_blocked_by_optimization">Server nicht gestartet: Eine Optimierung läuft. Danach erneut starten.</string>
     <string name="action_start">Server starten</string>
     <string name="action_show_key">API-Key zeigen</string>
     <string name="action_copy">Kopieren</string>

@@ -23,7 +23,8 @@ import java.util.concurrent.atomic.AtomicReference
  *
  * [source], [deviceName], [measuredOn] und [engineOutdated] beschreiben das Profil, das für dieses Gerät gilt.
  * [lastResult] ist die letzte Messung, auch eine unvollständige oder gescheiterte (für die Ergebnistabelle).
- * [lastProblem] erklärt, warum die letzte Optimierung kein Profil ergab; `null` nach Erfolg.
+ * [lastProblem] sagt, warum die letzte Optimierung kein Profil ergab; `null` nach Erfolg.
+ * Die Oberfläche übersetzt es in einen Text.
  */
 data class ProfileStatus(
     val source: ProfileSource,
@@ -32,8 +33,23 @@ data class ProfileStatus(
     val optimizing: OptimizationProgress?,
     val lastResult: ModelMeasurement?,
     val engineOutdated: Boolean,
-    val lastProblem: String?,
+    val lastProblem: OptimizationProblem?,
 )
+
+/** Warum eine Optimierung kein Profil ergab. */
+enum class OptimizationProblem {
+    /** Das Gerät kühlte nicht rechtzeitig ab. */
+    TOO_WARM,
+
+    /** Kein Kandidat lieferte ein brauchbares Ergebnis. */
+    ALL_FAILED,
+
+    /** Vom Nutzer abgebrochen. */
+    CANCELLED,
+
+    /** Unerwarteter Fehler, z. B. beim Speichern; Einzelheiten im Protokoll. */
+    FAILED,
+}
 
 /** Wert für `profile` in `/health`. */
 val ProfileSource.healthName: String
@@ -126,22 +142,29 @@ class ProfileCoordinator(
     /**
      * Misst [file] mit allen möglichen Kandidaten. Ein Gewinner wird im lokalen Profil gespeichert.
      *
-     * Bei [automatic] wird der Versuch vorab als [AttemptOutcome.INTERRUPTED] vermerkt (zählt so auch
-     * bei einem Prozessende) und danach mit dem echten Ausgang überschrieben. Ein Abbruch über [cancel]
-     * gilt als [AttemptOutcome.CANCELLED]; jede andere Abbruchursache lässt INTERRUPTED stehen.
+     * Bei [automatic] wird der Versuch vorab als [AttemptOutcome.INTERRUPTED] vermerkt (zählt so bei einem
+     * Prozessende) und danach mit dem echten Ausgang überschrieben. Ein Abbruch über [cancel] gilt als
+     * [AttemptOutcome.CANCELLED]. Jeder andere Abbruch (Stopp oder Neustart des Servers) stellt den Eintrag
+     * von vorher wieder her: Der Versuch zählt nicht, die Messung läuft beim nächsten Start erneut.
      */
     suspend fun optimize(optimizer: EngineOptimizer, file: ModelFile, automatic: Boolean): OptimizationResult {
         val run = Run(currentCoroutineContext()[Job])
         check(running.compareAndSet(null, run)) { "Es läuft bereits eine Optimierung" }
         val name = file.fileName
+        val before = if (automatic) store.attempt(identity, name, file.sizeBytes) else null
+        val counted = (before?.attempts ?: 0) + 1
+        var started = false
         fun finish(outcome: AttemptOutcome) {
-            if (automatic) store.recordAttempt(identity, name, file.sizeBytes, outcome, newAttempt = false)
+            if (automatic) store.setAttempt(identity, name, file.sizeBytes, AttemptRecord(outcome, counted))
         }
         try {
             val gpu = capabilities.gpuAvailable()
             val npu = capabilities.npuAvailable()
             val candidates = candidates(gpu, npu, threadOptions)
-            if (automatic) store.recordAttempt(identity, name, file.sizeBytes, AttemptOutcome.INTERRUPTED)
+            if (automatic) {
+                store.setAttempt(identity, name, file.sizeBytes, AttemptRecord(AttemptOutcome.INTERRUPTED, counted))
+                started = true
+            }
             val kind = if (automatic) "Automatische Optimierung" else "Optimierung"
             log.log(ServerLog.Level.INFO, "$kind für ${file.id}: ${candidates.size} Kandidaten", null)
 
@@ -159,13 +182,13 @@ class ProfileCoordinator(
                 }
                 is OptimizationResult.AllFailed -> {
                     finish(AttemptOutcome.ALL_FAILED)
-                    publish(result.measurement, PROBLEM_ALL_FAILED)
+                    publish(result.measurement, OptimizationProblem.ALL_FAILED)
                     log.log(ServerLog.Level.WARN, "Optimierung für ${file.id}: alle Kandidaten gescheitert, kein Profil gespeichert", null)
                 }
                 is OptimizationResult.TooWarm -> {
                     finish(AttemptOutcome.TOO_WARM)
                     val partial = ModelMeasurement(name, file.sizeBytes, today(), litertlmVersion, choice = null, candidates = result.partial)
-                    publish(partial, PROBLEM_TOO_WARM)
+                    publish(partial, OptimizationProblem.TOO_WARM)
                     log.log(ServerLog.Level.WARN, "Optimierung für ${file.id} abgebrochen: Gerät zu warm", null)
                 }
             }
@@ -173,9 +196,15 @@ class ProfileCoordinator(
         } catch (e: CancellationException) {
             if (run.userCancelled.get()) {
                 finish(AttemptOutcome.CANCELLED)
-                mutableStatus.update { it.copy(lastProblem = PROBLEM_CANCELLED) }
+                mutableStatus.update { it.copy(lastProblem = OptimizationProblem.CANCELLED) }
                 log.log(ServerLog.Level.INFO, "Optimierung für ${file.id} vom Nutzer abgebrochen", null)
+            } else {
+                if (started) runCatching { store.setAttempt(identity, name, file.sizeBytes, before) }
+                log.log(ServerLog.Level.INFO, "Optimierung für ${file.id} unterbrochen, läuft beim nächsten Start erneut", null)
             }
+            throw e
+        } catch (e: Exception) {
+            mutableStatus.update { it.copy(lastProblem = OptimizationProblem.FAILED) }
             throw e
         } finally {
             running.compareAndSet(run, null)
@@ -196,7 +225,7 @@ class ProfileCoordinator(
         return chooseProfile(identity, p.local, p.bundled, file?.fileName.orEmpty(), file?.sizeBytes ?: -1)
     }
 
-    private fun publish(result: ModelMeasurement, problem: String?) {
+    private fun publish(result: ModelMeasurement, problem: OptimizationProblem?) {
         mutableStatus.update { profileFields(it.copy(lastResult = result, lastProblem = problem)) }
     }
 
@@ -229,10 +258,6 @@ class ProfileCoordinator(
     )
 
     private companion object {
-        const val PROBLEM_TOO_WARM = "Gerät zu warm"
-        const val PROBLEM_ALL_FAILED = "Alle Kandidaten gescheitert"
-        const val PROBLEM_CANCELLED = "Abgebrochen"
-
         /** Jüngste Chat-Messung des lokalen Profils; bei gleichem Datum die zuletzt eingetragene. */
         fun latestMeasurement(local: DeviceProfile?): ModelMeasurement? =
             local?.tasks?.get(TASK_CHAT)?.models?.withIndex()
