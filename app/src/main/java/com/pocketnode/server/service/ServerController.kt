@@ -114,8 +114,8 @@ class ServerController(
         }
         mutableStatus.value = ServerStatus.Starting
         val settings = settingsStore.current()
-        val newBackend = backendFactory()
-        val newLibraries = usedLibraries(newBackend)
+        // Die Fabrik darf große Bibliotheken hashen: auf IO, nie auf dem aufrufenden Thread.
+        val (newBackend, newLibraries) = withContext(Dispatchers.IO) { backendFactory().let { it to usedLibraries(it) } }
         val newEngine = EngineManager(
             backend = newBackend,
             catalog = catalog,
@@ -237,9 +237,18 @@ class ServerController(
                 lifecycle.withLock {
                     engine?.let { Triple(it, false, engineLibraries) }
                         ?: run {
-                            val backend = backendFactory()
-                            Triple(EngineManager(backend, catalog, availableMemoryBytes = availableMemoryBytes), true, usedLibraries(backend))
-                                .also { standaloneOptimization = true }
+                            // Synchron und unter der Sperre: Ein Serverstart sieht die Optimierung sofort.
+                            standaloneOptimization = true
+                            try {
+                                // Die Fabrik darf große Bibliotheken hashen: auf IO, nie auf dem aufrufenden (Haupt-)Thread.
+                                withContext(Dispatchers.IO) {
+                                    val backend = backendFactory()
+                                    Triple(EngineManager(backend, catalog, availableMemoryBytes = availableMemoryBytes), true, usedLibraries(backend))
+                                }
+                            } catch (e: Throwable) {
+                                standaloneOptimization = false
+                                throw e
+                            }
                         }
                 }
             } catch (e: CancellationException) {

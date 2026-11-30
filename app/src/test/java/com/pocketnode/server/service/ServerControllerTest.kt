@@ -487,14 +487,15 @@ class ServerControllerTest {
     fun `a manual run on the running server records the libraries of the backend from server start`() = runBlocking {
         val started = FakeBackend()
         backend = started
-        val libraries = mutableMapOf<InferenceBackend, String>(started to "alt")
+        val libraries = java.util.concurrent.ConcurrentHashMap<InferenceBackend, String>().apply { put(started, "alt") }
         val port = freePort()
         settings.update { it.copy(port = port) }
         val profiles = coordinator()
         // Nach dem Serverstart ändern sich die Bibliotheken: ein neues Backend würde "neu" melden, dieses nicht.
         val controller = controller(profiles = profiles, usedLibraries = { libraries.getValue(it) })
         controller.start()
-        libraries[FakeBackend()] = "neu"
+        // Würde die Optimierung ein neues Backend erzeugen, bekäme sie "neu".
+        backend = FakeBackend().also { libraries[it] = "neu" }
 
         assertNotNull(controller.startOptimization("m1")).join()
 
@@ -506,13 +507,44 @@ class ServerControllerTest {
     fun `a standalone manual run records the libraries of its own fresh backend`() = runBlocking {
         val fresh = FakeBackend()
         backend = fresh
-        val libraries = mutableMapOf<InferenceBackend, String>(fresh to "neu")
+        val libraries = java.util.concurrent.ConcurrentHashMap<InferenceBackend, String>().apply { put(fresh, "neu") }
         val profiles = coordinator()
         val controller = controller(profiles = profiles, usedLibraries = { libraries.getValue(it) })
 
         assertNotNull(controller.startOptimization("m1")).join()
 
         assertEquals(listOf("neu"), recordedLibraries)
+    }
+
+    @Test
+    fun `backend creation and hashing never run on the caller thread of a manual standalone run`() = runBlocking {
+        val caller = Thread.currentThread()
+        val factoryThreads = java.util.concurrent.CopyOnWriteArrayList<Thread>()
+        val usedThreads = java.util.concurrent.CopyOnWriteArrayList<Thread>()
+        val profiles = coordinator()
+        val controller = controller(
+            profiles = profiles,
+            usedLibraries = { usedThreads += Thread.currentThread(); "x" },
+            backendFactory = { factoryThreads += Thread.currentThread(); backend },
+        )
+
+        val job = assertNotNull(controller.startOptimization("m1"))
+        job.join()
+
+        assertEquals(1, factoryThreads.size)
+        assertEquals(1, usedThreads.size)
+        assertTrue(factoryThreads.single() !== caller && usedThreads.single() !== caller)
+    }
+
+    @Test
+    fun `server start creates the backend off the caller thread`() = runBlocking {
+        val caller = Thread.currentThread()
+        val threads = java.util.concurrent.CopyOnWriteArrayList<Thread>()
+        settings.update { it.copy(port = freePort()) }
+        val controller = controller(backendFactory = { threads += Thread.currentThread(); backend })
+        controller.start()
+        assertEquals(1, threads.size)
+        assertTrue(threads.single() !== caller)
     }
 
     @Test
