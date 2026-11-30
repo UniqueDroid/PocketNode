@@ -1,0 +1,300 @@
+package com.pocketnode.server.profile
+
+import com.pocketnode.server.engine.Accelerator
+import com.pocketnode.server.engine.Accelerator.CPU
+import com.pocketnode.server.engine.Accelerator.GPU
+import com.pocketnode.server.engine.Accelerator.NPU
+import com.pocketnode.server.engine.ChatMessage
+import com.pocketnode.server.engine.EngineManager
+import com.pocketnode.server.engine.FakeBackend
+import com.pocketnode.server.engine.GenerationEvent
+import com.pocketnode.server.engine.GenerationRequest
+import com.pocketnode.server.engine.InMemoryModelCatalog
+import com.pocketnode.server.engine.InferenceBackend
+import com.pocketnode.server.engine.LoadedModel
+import com.pocketnode.server.engine.ModelFile
+import com.pocketnode.server.engine.Role
+import com.pocketnode.server.hardware.ThermalLevel
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlin.math.roundToLong
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class EngineOptimizerTest {
+    private val mib = 1024L * 1024
+    private val model = ModelFile("gemma", "/data/user/0/com.pocketnode/files/models/gemma.litertlm", 1_000 * mib)
+    private val cpu = Candidate(CPU, 4)
+    private val gpu = Candidate(GPU, 4)
+    private val speeds = mapOf(GPU to 50L, CPU to 100L)
+    private val promptWords = BENCHMARK_PROMPT.split(Regex("\\s+")).count(String::isNotBlank)
+
+    private fun engine(backend: InferenceBackend) = EngineManager(backend, InMemoryModelCatalog(listOf(model)))
+
+    private fun TestScope.optimizer(
+        engine: EngineManager,
+        thermal: () -> ThermalLevel = { ThermalLevel.NONE },
+        free: () -> Long? = { 16_000 * mib },
+    ) = EngineOptimizer(
+        engine,
+        thermal,
+        free,
+        litertlmVersion = "0.9.0",
+        today = { "2026-11-30" },
+        nanoTime = { testScheduler.currentTime * 1_000_000 },
+    )
+
+    private fun ModelMeasurement.result(accelerator: Accelerator, threads: Int? = null) =
+        candidates.single { it.accelerator == accelerator && (threads == null || it.cpuThreads == threads) }
+
+    @Test
+    fun `measures every candidate and picks the fastest`() = runTest {
+        val backend = FakeBackend(tokenDelayMsFor = speeds, loadDelayMs = 300)
+        val result = optimizer(engine(backend)).optimize(model, listOf(cpu, gpu), emptyList()) {}
+        val measurement = assertIs<OptimizationResult.Done>(result).measurement
+        assertEquals(GPU, measurement.choice?.accelerator)
+        assertEquals(4, measurement.choice?.cpuThreads)
+        assertEquals("gemma.litertlm", measurement.modelName)
+        assertEquals(model.sizeBytes, measurement.sizeBytes)
+        assertEquals("2026-11-30", measurement.measuredOn)
+        assertEquals("0.9.0", measurement.litertlmVersion)
+        val gpuResult = measurement.result(GPU)
+        val cpuResult = measurement.result(CPU)
+        assertEquals(CandidateOutcome.OK, gpuResult.outcome)
+        assertEquals(CandidateOutcome.OK, cpuResult.outcome)
+        assertEquals(20.0, gpuResult.decodeTps!!, 0.001)
+        assertEquals(10.0, cpuResult.decodeTps!!, 0.001)
+        // Prefill: Eingabe-Token geteilt durch die Zeit bis zum ersten Token.
+        assertEquals(promptWords / 0.05, gpuResult.prefillTps!!, 0.001)
+        assertEquals(promptWords / 0.1, cpuResult.prefillTps!!, 0.001)
+        assertEquals(300L, gpuResult.loadMs)
+        assertEquals(4, cpuResult.cpuThreads)
+        assertNull(gpuResult.cpuThreads)
+        assertNull(gpuResult.error)
+        assertEquals(true, backend.lastStrict)
+    }
+
+    @Test
+    fun `first run is warm up`() = runTest {
+        val fake = FakeBackend(tokenDelayMsFor = speeds)
+        val backend = SlowFirstRunBackend(fake)
+        val result = optimizer(engine(backend)).optimize(model, listOf(cpu, gpu), emptyList()) {}
+        val measurement = assertIs<OptimizationResult.Done>(result).measurement
+        assertEquals(4, fake.generateCalls)
+        // Der erste Lauf je Kandidat ist um 1 s je Token gebremst; zählen darf nur der zweite.
+        assertEquals(20.0, measurement.result(GPU).decodeTps!!, 0.001)
+        assertEquals(10.0, measurement.result(CPU).decodeTps!!, 0.001)
+        assertEquals(4, backend.requests.size)
+        backend.requests.forEach { request ->
+            assertEquals(listOf(ChatMessage(Role.USER, BENCHMARK_PROMPT)), request.messages)
+            assertEquals(64, request.maxTokens)
+            assertEquals(1, request.sampling.topK)
+        }
+    }
+
+    @Test
+    fun `failed candidate is a result not an abort`() = runTest {
+        val backend = FakeBackend(tokenDelayMsFor = speeds, failAccelerators = setOf(GPU))
+        val result = optimizer(engine(backend)).optimize(model, listOf(gpu, cpu), emptyList()) {}
+        val measurement = assertIs<OptimizationResult.Done>(result).measurement
+        assertEquals(CPU, measurement.choice?.accelerator)
+        val gpuResult = measurement.result(GPU)
+        assertEquals(CandidateOutcome.FAILED, gpuResult.outcome)
+        assertEquals("IllegalStateException: GPU ist im FakeBackend nicht nutzbar", gpuResult.error)
+        assertNull(gpuResult.decodeTps)
+        assertEquals(CandidateOutcome.OK, measurement.result(CPU).outcome)
+    }
+
+    @Test
+    fun `error text hides paths and addresses`() = runTest {
+        val message = "Datei /data/user/0/com.pocketnode/files/models/gemma.litertlm nicht lesbar, " +
+            "Server 192.168.1.20 und fe80::1%wlan0 antworten nicht. " + "x".repeat(300)
+        val backend = FailingLoadBackend(FakeBackend(), IllegalArgumentException(message))
+        val result = optimizer(engine(backend)).optimize(model, listOf(cpu), emptyList()) {}
+        val error = assertNotNull(assertIs<OptimizationResult.AllFailed>(result).measurement.result(CPU).error)
+        assertTrue(error.startsWith("IllegalArgumentException: Datei … nicht lesbar, Server … und … antworten"), error)
+        assertFalse("/" in error, error)
+        assertFalse("192" in error, error)
+        assertFalse("fe80" in error, error)
+        assertEquals(200, error.length)
+    }
+
+    @Test
+    fun `insufficient memory is out of memory`() = runTest {
+        val backend = FakeBackend(tokenDelayMsFor = speeds)
+        // Bedarf: 1000 MiB × 1,2 + 512 MiB = 1712 MiB.
+        val result = optimizer(engine(backend), free = { 1_700 * mib }).optimize(model, listOf(cpu, gpu), emptyList()) {}
+        val measurement = assertIs<OptimizationResult.AllFailed>(result).measurement
+        assertEquals(listOf(CandidateOutcome.OUT_OF_MEMORY, CandidateOutcome.OUT_OF_MEMORY), measurement.candidates.map { it.outcome })
+        assertEquals(emptyList(), backend.loadCalls)
+        assertNotNull(measurement.result(CPU).error)
+    }
+
+    @Test
+    fun `all failed gives no choice`() = runTest {
+        val backend = FakeBackend(failAccelerators = setOf(CPU, GPU))
+        val result = optimizer(engine(backend)).optimize(model, listOf(cpu, gpu), emptyList()) {}
+        val measurement = assertIs<OptimizationResult.AllFailed>(result).measurement
+        assertNull(measurement.choice)
+        assertEquals(listOf(CandidateOutcome.FAILED, CandidateOutcome.FAILED), measurement.candidates.map { it.outcome })
+    }
+
+    @Test
+    fun `waits for the device to cool down`() = runTest {
+        val backend = FakeBackend(tokenDelayMsFor = speeds)
+        val thermal = { if (testScheduler.currentTime < 30_000) ThermalLevel.MODERATE else ThermalLevel.LIGHT }
+        val result = optimizer(engine(backend), thermal = thermal).optimize(model, listOf(cpu, gpu), emptyList()) {}
+        val measurement = assertIs<OptimizationResult.Done>(result).measurement
+        assertEquals(10.0, measurement.result(CPU).decodeTps!!, 0.001)
+        assertEquals(20.0, measurement.result(GPU).decodeTps!!, 0.001)
+        // 30 s Warten, dann CPU 2 × 400 ms und GPU 2 × 200 ms.
+        assertEquals(31_200L, testScheduler.currentTime)
+    }
+
+    @Test
+    fun `too warm after two minutes`() = runTest {
+        val backend = FakeBackend(tokenDelayMsFor = speeds)
+        val npu = CandidateResult(NPU, null, CandidateOutcome.UNAVAILABLE, error = "Bibliotheken fehlen")
+        val thermal = { if (backend.loadCalls.isEmpty()) ThermalLevel.NONE else ThermalLevel.SEVERE }
+        val result = optimizer(engine(backend), thermal = thermal).optimize(model, listOf(cpu, gpu), listOf(npu)) {}
+        val partial = assertIs<OptimizationResult.TooWarm>(result).partial
+        assertEquals(listOf(CPU to CandidateOutcome.OK, NPU to CandidateOutcome.UNAVAILABLE), partial.map { it.accelerator to it.outcome })
+        assertEquals(listOf("gemma"), backend.loadCalls)
+        assertEquals(800L + 120_000L, testScheduler.currentTime)
+    }
+
+    @Test
+    fun `memory growth becomes the memory factor`() = runTest {
+        // Die GPU ist langsamer, braucht aber mehr Speicher: ihr Faktor gilt trotzdem für den Gewinner.
+        val fake = FakeBackend(tokenDelayMsFor = mapOf(GPU to 200L, CPU to 100L))
+        val backend = MemoryBackend(fake, startFree = 16_000 * mib, growth = mapOf(CPU to 1.25, GPU to 1.5), size = model.sizeBytes)
+        val result = optimizer(engine(backend), free = { backend.free }).optimize(model, listOf(cpu, gpu), emptyList()) {}
+        val measurement = assertIs<OptimizationResult.Done>(result).measurement
+        assertEquals(EngineChoice(CPU, 4, 1.5), measurement.choice)
+        assertEquals(1_250L, measurement.result(CPU).memoryMb)
+        assertEquals(1_500L, measurement.result(GPU).memoryMb)
+        assertEquals(16_000 * mib, backend.free)
+    }
+
+    @Test
+    fun `without a memory source the default factor is used`() = runTest {
+        val backend = FakeBackend(tokenDelayMsFor = speeds)
+        val result = optimizer(engine(backend), free = { null }).optimize(model, listOf(cpu, gpu), emptyList()) {}
+        val measurement = assertIs<OptimizationResult.Done>(result).measurement
+        assertEquals(1.2, measurement.choice?.memoryFactor)
+        assertNull(measurement.result(GPU).memoryMb)
+    }
+
+    @Test
+    fun `cancel unloads and leaves the engine free`() = runTest {
+        val backend = FakeBackend(tokenDelayMsFor = speeds)
+        val engine = engine(backend)
+        val progress = mutableListOf<OptimizationProgress>()
+        val job = launch { optimizer(engine).optimize(model, listOf(cpu, gpu), emptyList()) { progress += it } }
+        // CPU dauert 800 ms; danach läuft die GPU.
+        advanceTimeBy(860)
+        runCurrent()
+        assertEquals(2, progress.size)
+        assertEquals(1, backend.activeGenerations)
+        assertTrue(engine.state.value.optimizing)
+        job.cancelAndJoin()
+        assertNull(engine.state.value.loaded)
+        assertFalse(engine.state.value.optimizing)
+        assertEquals(0, backend.activeGenerations)
+        val request = GenerationRequest(listOf(ChatMessage(Role.USER, "hi")))
+        val tokens = engine.generate("gemma", request).toList().filterIsInstance<GenerationEvent.Token>()
+        assertEquals(4, tokens.size)
+    }
+
+    @Test
+    fun `unavailable results are kept in the measurement`() = runTest {
+        val backend = FakeBackend(tokenDelayMsFor = speeds)
+        val unavailable = unavailableResults(gpuAvailable = false, npuAvailable = false)
+        val result = optimizer(engine(backend)).optimize(model, listOf(cpu), unavailable) {}
+        val measurement = assertIs<OptimizationResult.Done>(result).measurement
+        assertEquals(CPU, measurement.choice?.accelerator)
+        assertEquals(3, measurement.candidates.size)
+        assertTrue(measurement.candidates.containsAll(unavailable))
+    }
+
+    @Test
+    fun `progress reports each candidate`() = runTest {
+        val backend = FakeBackend(tokenDelayMsFor = speeds)
+        val cpu8 = Candidate(CPU, 8)
+        val progress = mutableListOf<OptimizationProgress>()
+        optimizer(engine(backend)).optimize(model, listOf(cpu, cpu8, gpu), emptyList()) { progress += it }
+        assertEquals(
+            listOf(OptimizationProgress(1, 3, cpu), OptimizationProgress(2, 3, cpu8), OptimizationProgress(3, 3, gpu)),
+            progress,
+        )
+    }
+
+    @Test
+    fun `benchmark prompt has about 256 tokens`() {
+        assertTrue(promptWords in 170..230, "$promptWords Wörter")
+    }
+
+    /** Bremst den ersten Lauf nach jedem Laden um 1 s je Token und merkt sich alle Anfragen. */
+    private class SlowFirstRunBackend(private val fake: FakeBackend) : InferenceBackend by fake {
+        private var runsSinceLoad = 0
+        val requests = mutableListOf<GenerationRequest>()
+
+        override suspend fun load(model: ModelFile, preferred: Accelerator, cpuThreads: Int, strict: Boolean): LoadedModel =
+            fake.load(model, preferred, cpuThreads, strict).also { runsSinceLoad = 0 }
+
+        override fun generate(request: GenerationRequest): Flow<GenerationEvent> = flow {
+            requests += request
+            val slow = runsSinceLoad++ == 0
+            fake.generate(request).collect { event ->
+                if (slow && event is GenerationEvent.Token) delay(1_000)
+                emit(event)
+            }
+        }
+    }
+
+    private class FailingLoadBackend(fake: FakeBackend, private val error: Exception) : InferenceBackend by fake {
+        override suspend fun load(model: ModelFile, preferred: Accelerator, cpuThreads: Int, strict: Boolean): LoadedModel =
+            throw error
+    }
+
+    /** Verringert den freien Speicher beim Laden um Größe × Faktor des Beschleunigers. Laden ohne Entladen schlägt fehl. */
+    private class MemoryBackend(
+        private val fake: FakeBackend,
+        startFree: Long,
+        private val growth: Map<Accelerator, Double>,
+        private val size: Long,
+    ) : InferenceBackend by fake {
+        var free = startFree
+            private set
+        private var used = 0L
+
+        override suspend fun load(model: ModelFile, preferred: Accelerator, cpuThreads: Int, strict: Boolean): LoadedModel {
+            check(used == 0L) { "vorheriger Kandidat nicht entladen" }
+            return fake.load(model, preferred, cpuThreads, strict).also {
+                used = (size * growth.getValue(preferred)).roundToLong()
+                free -= used
+            }
+        }
+
+        override suspend fun unload() {
+            fake.unload()
+            free += used
+            used = 0
+        }
+    }
+}

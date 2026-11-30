@@ -25,12 +25,16 @@ class FakeBackend(
     private val recordedLoads = CopyOnWriteArrayList<String>()
     private val active = AtomicInteger(0)
     private val unloads = AtomicInteger(0)
+    private val generations = AtomicInteger(0)
 
     /** Geladene Modell-IDs in Reihenfolge, auch fehlgeschlagene Versuche. */
     val loadCalls: List<String> get() = recordedLoads.toList()
 
     /** Anzahl der Aufrufe von [unload]. */
     val unloadCalls: Int get() = unloads.get()
+
+    /** Anzahl der gestarteten Generierungen (eingesammelte Flows von [generate]). */
+    val generateCalls: Int get() = generations.get()
 
     /** Anzahl der gerade laufenden Generierungen. */
     val activeGenerations: Int get() = active.get()
@@ -65,6 +69,7 @@ class FakeBackend(
     }
 
     override fun generate(request: GenerationRequest): Flow<GenerationEvent> = flow {
+        generations.incrementAndGet()
         active.incrementAndGet()
         try {
             val delayMs = loadedAccelerator?.let(tokenDelayMsFor::get) ?: tokenDelayMs
