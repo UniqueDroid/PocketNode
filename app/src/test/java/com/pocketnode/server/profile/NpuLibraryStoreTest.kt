@@ -54,36 +54,76 @@ class NpuLibraryStoreTest {
     }
 
     @Test
-    fun `zip adds only arm64 so files`() {
+    fun `zip adds only arm64 so files from subfolders`() {
         val good = elf(0xB7, 1)
-        val evil = elf(0xB7, 2)
         val result = store().import(
             "npu.ZIP",
             ByteArrayInputStream(
                 zip(
                     "lib/arm64-v8a/libA.so" to good,
-                    "x86/libB.so" to elf(0x3E),
+                    "lib/x86/libB.so" to elf(0x3E),
+                    "lib/libC.so" to "kein elf".toByteArray(),
                     "readme.txt" to "hallo".toByteArray(),
-                    "../evil.so" to evil,
                 ),
             ),
         )
         val added = assertIs<NpuImport.Added>(result)
-        assertEquals(listOf("evil.so", "libA.so"), added.libraries.map { it.name }.sorted())
-        assertEquals(listOf("evil.so", "libA.so"), dir.list()!!.sorted())
+        assertEquals(listOf("libA.so"), added.libraries.map { it.name })
+        assertEquals(listOf("libA.so"), dir.list()!!.sorted())
+    }
+
+    @Test
+    fun `zip with traversal entry is rejected as a whole`() {
+        val s = store()
+        val old = elf(0xB7, 3)
+        s.import("libA.so", ByteArrayInputStream(old))
+        val result = s.import(
+            "npu.zip",
+            ByteArrayInputStream(zip("libA.so" to elf(0xB7, 4), "../evil.so" to elf(0xB7, 2))),
+        )
+        assertEquals(NpuImport.Rejected(NpuImportProblem.UNSAFE_ZIP_ENTRY), result)
+        assertEquals(listOf("libA.so"), dir.list()!!.sorted())
+        assertEquals(sha(old), s.list().single().sha256)
         assertFalse(File(root, "evil.so").exists())
+    }
+
+    @Test
+    fun `zip with absolute entry is rejected as a whole`() {
+        val result = store().import("npu.zip", ByteArrayInputStream(zip("/etc/libA.so" to elf(0xB7, 1))))
+        assertEquals(NpuImport.Rejected(NpuImportProblem.UNSAFE_ZIP_ENTRY), result)
+        assertTrue(dir.listFiles().orEmpty().isEmpty())
+    }
+
+    @Test
+    fun `stream failing mid zip leaves folder unchanged`() {
+        val s = store()
+        val old = elf(0xB7, 3)
+        s.import("libA.so", ByteArrayInputStream(old))
+        val noise = ByteArray(8000).also { java.util.Random(1).nextBytes(it) }
+        val bytes = zip("libA.so" to elf(0xB7, 4), "libB.so" to (elf(0xB7, 5) + noise))
+        val failing = object : java.io.InputStream() {
+            private var pos = 0
+            override fun read(): Int {
+                if (pos >= bytes.size / 2) throw java.io.IOException("Lesefehler")
+                return bytes[pos++].toInt() and 0xFF
+            }
+        }
+        val result = s.import("npu.zip", failing)
+        assertEquals(NpuImport.Rejected(NpuImportProblem.READ_FAILED), result)
+        assertEquals(listOf("libA.so"), dir.list()!!.sorted())
+        assertEquals(sha(old), s.list().single().sha256)
     }
 
     @Test
     fun `zip without arm64 library is rejected`() {
         val result = store().import("x.zip", ByteArrayInputStream(zip("a.so" to elf(0x3E))))
-        assertEquals(NpuImport.Rejected("Keine arm64-Bibliothek gefunden"), result)
+        assertEquals(NpuImport.Rejected(NpuImportProblem.NO_LIBRARY_IN_ZIP), result)
     }
 
     @Test
     fun `non elf is rejected`() {
         val result = store().import("libX.so", ByteArrayInputStream("kein elf".toByteArray()))
-        assertEquals(NpuImport.Rejected("Keine passende Bibliothek (arm64-v8a)"), result)
+        assertEquals(NpuImport.Rejected(NpuImportProblem.NOT_ARM64), result)
         assertTrue(store().list().isEmpty())
         assertTrue(dir.listFiles().orEmpty().isEmpty())
     }
