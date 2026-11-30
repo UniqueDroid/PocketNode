@@ -95,7 +95,7 @@ class ProfileCoordinator(
     private class Profiles(val local: DeviceProfile?, val bundled: List<DeviceProfile>)
 
     @Volatile
-    private var profiles = Profiles(store.local(), store.bundled())
+    private var profiles = Profiles(ownLocal(), store.bundled())
 
     /**
      * Die laufende Optimierung. [cancelledAs] unterscheidet den Nutzerabbruch ([OptimizationProblem.CANCELLED])
@@ -195,7 +195,7 @@ class ProfileCoordinator(
                 is OptimizationResult.Done -> {
                     store.saveMeasurement(baseProfile(), result.measurement)
                     finish(AttemptOutcome.SUCCESS)
-                    profiles = Profiles(store.local(), profiles.bundled)
+                    profiles = Profiles(ownLocal(), profiles.bundled)
                     publish(result.measurement, problem = null)
                     try {
                         recordFingerprint(librariesFingerprint)
@@ -269,6 +269,21 @@ class ProfileCoordinator(
         }
         run.cancelledAs.compareAndSet(null, OptimizationProblem.BACKGROUNDED)
         run.job?.cancel()
+    }
+
+    /**
+     * Das lokale Profil, wenn es von diesem Gerät stammt. Ein fremdes (z. B. aus einer Sicherung eines anderen
+     * Telefons) wird ignoriert und einmal je Lesen geloggt; die nächste eigene Messung ersetzt es.
+     */
+    private fun ownLocal(): DeviceProfile? {
+        val local = store.local() ?: return null
+        if (isOwnProfile(local.device, identity)) return local
+        log.log(
+            ServerLog.Level.WARN,
+            "Lokales Profil eines anderen Geräts (${local.device.manufacturer} ${local.device.model}, ${local.device.socModel}) wird ignoriert",
+            null,
+        )
+        return null
     }
 
     /** Profil für [file] oder, ohne Datei, die Gerätevorgabe. */

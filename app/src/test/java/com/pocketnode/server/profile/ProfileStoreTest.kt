@@ -133,4 +133,32 @@ class ProfileStoreTest {
         assertTrue(caps.npuAvailable())
         assertFalse(HardwareCapabilities(File(dir, "nonexistent"), emptyList()).npuAvailable())
     }
+
+    @Test
+    fun `a measurement replaces a local profile of another device and keeps it as backup`() {
+        val s = store()
+        val foreign = DeviceIdentity("Samsung", "SM-S918B", "dm3q", "Qualcomm", "SM8550")
+        s.saveMeasurement(profile(foreign), measurement("fremd.litertlm", 99.0))
+        val foreignText = File(dir, "files/profiles/local.json").readText()
+
+        s.saveMeasurement(profile(), measurement("a.litertlm", 10.0))
+
+        val local = assertNotNull(s.local())
+        assertEquals(pixel, local.device)
+        assertEquals(listOf("a.litertlm"), local.tasks.getValue(TASK_CHAT).models.map { it.modelName })
+        assertEquals(foreignText, File(dir, "files/profiles/local.json.bak").readText())
+        assertTrue(logs.any { it.first == ServerLog.Level.WARN && "anderen Geräts" in it.second }, logs.toString())
+    }
+
+    @Test
+    fun `an unreadable local profile is kept as backup before it is replaced`() {
+        val s = store()
+        File(dir, "files/profiles").mkdirs()
+        File(dir, "files/profiles/local.json").writeText("{ kaputt")
+
+        s.saveMeasurement(profile(), measurement("a.litertlm", 10.0))
+
+        assertNotNull(s.local())
+        assertEquals("{ kaputt", File(dir, "files/profiles/local.json.bak").readText())
+    }
 }

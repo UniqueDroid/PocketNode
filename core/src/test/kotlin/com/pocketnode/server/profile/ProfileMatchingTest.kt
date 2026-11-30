@@ -3,7 +3,9 @@ package com.pocketnode.server.profile
 import com.pocketnode.server.engine.Accelerator
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class ProfileMatchingTest {
     private val pixel = DeviceIdentity("Google", "Pixel 7 Pro", "cheetah", "Google", "Tensor G2")
@@ -91,5 +93,27 @@ class ProfileMatchingTest {
         assertEquals("google-pixel-7-pro.json", bundledFileName(pixel))
         assertEquals("samsung-sm-s918b.json", bundledFileName(other.copy(model = " SM-S918B ")))
         assertEquals("a-b.json", bundledFileName(other.copy(manufacturer = "A!!", model = "(B)")))
+    }
+
+    @Test
+    fun `a local profile of another device is ignored`() {
+        val bundled = profile(pixel, bundledChoice)
+        // z. B. aus einer Sicherung eines anderen Telefons wiederhergestellt
+        for (foreign in listOf(other, pixelSameSoc, pixel.copy(socModel = "Tensor G3"), pixel.copy(socManufacturer = "Samsung"))) {
+            val local = profile(foreign, localDefault)
+            val r = chooseProfile(pixel, local, listOf(bundled), "m.litertlm", 1)
+            assertEquals(ProfileSource.BUNDLED_DEVICE, r.source, "lokales Profil von $foreign")
+            assertEquals(bundledChoice, r.choice)
+            val none = chooseProfile(pixel, local, emptyList(), "m.litertlm", 1)
+            assertEquals(ProfileSource.NONE, none.source, "lokales Profil von $foreign")
+        }
+    }
+
+    @Test
+    fun `the own local profile matches regardless of case and codename`() {
+        val local = profile(DeviceIdentity("GOOGLE", "pixel 7 pro", "anders", "google", "TENSOR G2"), localDefault)
+        assertTrue(isOwnProfile(local.device, pixel))
+        assertEquals(ProfileSource.MEASURED, chooseProfile(pixel, local, emptyList(), "m.litertlm", 1).source)
+        assertFalse(isOwnProfile(other, pixel))
     }
 }

@@ -10,6 +10,9 @@ data class ActiveChoice(val choice: EngineChoice?, val source: ProfileSource, va
  * Wählt die Engine-Einstellung: eigene Messung vor mitgeliefertem Profil desselben Geräts
  * vor mitgeliefertem Profil mit gleichem SoC. Innerhalb eines Profils gilt die Messung des
  * Modells (Name und Größe), sonst die Gerätevorgabe der Aufgabe.
+ *
+ * Ein lokales Profil eines anderen Geräts (z. B. aus einer Sicherung wiederhergestellt) zählt nicht,
+ * siehe [isOwnProfile].
  */
 fun chooseProfile(
     identity: DeviceIdentity,
@@ -25,7 +28,7 @@ fun chooseProfile(
         return measured?.choice ?: taskProfile.default
     }
 
-    local?.let { p -> pick(p)?.let { return ActiveChoice(it, ProfileSource.MEASURED, p) } }
+    local?.takeIf { isOwnProfile(it.device, identity) }?.let { p -> pick(p)?.let { return ActiveChoice(it, ProfileSource.MEASURED, p) } }
     bundled.filter { sameDevice(it.device, identity) }.forEach { p ->
         pick(p)?.let { return ActiveChoice(it, ProfileSource.BUNDLED_DEVICE, p) }
     }
@@ -40,6 +43,15 @@ fun bundledFileName(identity: DeviceIdentity): String {
     fun slug(s: String) = s.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
     return "${slug(identity.manufacturer)}-${slug(identity.model)}.json"
 }
+
+/**
+ * Stammt ein lokales Profil mit [profileDevice] von diesem Gerät? Hersteller, Modell und SoC müssen
+ * übereinstimmen (ohne Groß-/Kleinschreibung, wie bei der Profilwahl); der Codename zählt nicht.
+ */
+fun isOwnProfile(profileDevice: DeviceIdentity, identity: DeviceIdentity): Boolean =
+    sameDevice(profileDevice, identity) &&
+        profileDevice.socManufacturer.equals(identity.socManufacturer, ignoreCase = true) &&
+        profileDevice.socModel.equals(identity.socModel, ignoreCase = true)
 
 private fun sameDevice(a: DeviceIdentity, b: DeviceIdentity) =
     a.manufacturer.equals(b.manufacturer, ignoreCase = true) && a.model.equals(b.model, ignoreCase = true)

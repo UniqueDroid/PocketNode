@@ -24,6 +24,7 @@ class ProfileStore(
 ) {
     private val profilesDir = File(filesDir, "profiles")
     private val localFile = File(profilesDir, "local.json")
+    private val backupFile = File(profilesDir, "local.json.bak")
     private val attemptsFile = File(profilesDir, "attempts.json")
 
     /** Mitgelieferte Profile; ungültige werden übersprungen und mit einer WARN-Zeile geloggt. */
@@ -60,9 +61,18 @@ class ProfileStore(
     /**
      * Fügt die Messung dem lokalen Profil hinzu. Ein vorhandenes Profil behält seine Kopfdaten,
      * übernimmt aber Versionen, Datum, RAM und API aus [base]; sonst gilt [base] ohne dessen Aufgaben.
+     *
+     * Stammt das vorhandene Profil von einem anderen Gerät ([isOwnProfile] mit `base.device`) oder ist es unlesbar,
+     * beginnt das Profil neu aus [base]. Die alte Datei bleibt als `local.json.bak` erhalten (eine je Ersetzung).
      */
     fun saveMeasurement(base: DeviceProfile, measurement: ModelMeasurement) {
-        val existing = local()
+        val current = local()
+        val existing = current?.takeIf { isOwnProfile(it.device, base.device) }
+        if (existing == null && localFile.isFile) {
+            val reason = if (current != null) "eines anderen Geräts" else "unlesbar"
+            log.log(ServerLog.Level.WARN, "Lokales Profil ($reason) wird ersetzt, Sicherung: ${backupFile.name}", null)
+            localFile.copyTo(backupFile, overwrite = true)
+        }
         val merged = (existing?.copy(
             appVersion = base.appVersion,
             litertlmVersion = base.litertlmVersion,

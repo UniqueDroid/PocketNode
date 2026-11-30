@@ -29,7 +29,8 @@ class ProfileCoordinatorTest {
 
     private val pixel = DeviceIdentity("Google", "Pixel 7 Pro", "cheetah", "Google", "Tensor G2")
     private val model = ModelFile("gemma", "/models/gemma.litertlm", 1000)
-    private val log = ServerLog { _, _, _ -> }
+    private val logs = java.util.concurrent.CopyOnWriteArrayList<Pair<ServerLog.Level, String>>()
+    private val log = ServerLog { level, message, _ -> logs += level to message }
 
     private fun store(bundled: List<DeviceProfile> = emptyList()) = ProfileStore(
         File(dir, "files"),
@@ -252,6 +253,29 @@ class ProfileCoordinatorTest {
         coordinator.cancelForBackground()
         assertEquals(OptimizationProblem.BACKGROUNDED, coordinator.status.value.lastProblem)
         assertNull(store().local())
+    }
+
+    @Test
+    fun `a local profile of another device is ignored and logged once`() = runBlocking {
+        val store = store()
+        val foreign = DeviceIdentity("Samsung", "SM-S918B", "dm3q", "Qualcomm", "SM8550")
+        store.saveMeasurement(
+            bundledProfile(EngineChoice(Accelerator.GPU, 4, 1.2)).copy(device = foreign, tasks = emptyMap()),
+            ModelMeasurement("gemma.litertlm", 1000, "2026-11-01", "0.20.0", EngineChoice(Accelerator.GPU, 4, 1.2), emptyList()),
+        )
+        val coordinator = coordinator(store)
+
+        assertEquals(ProfileSource.NONE, coordinator.status.value.source)
+        assertNull(coordinator.status.value.lastResult)
+        assertNull(coordinator.choiceFor(model, AcceleratorPreference.AUTO))
+        assertTrue(coordinator.shouldAutoOptimize(model))
+        coordinator.choiceFor(model, AcceleratorPreference.AUTO)
+        assertEquals(1, logs.count { it.first == ServerLog.Level.WARN && "anderen Geräts" in it.second }, logs.toString())
+
+        // Die eigene Messung ersetzt es und gilt danach.
+        coordinator.optimize(coordinator.optimizerFor(engine()), model, automatic = false)
+        assertEquals(ProfileSource.MEASURED, coordinator.status.value.source)
+        assertEquals(pixel, store.local()?.device)
     }
 
     @Test
