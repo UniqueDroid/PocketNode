@@ -1,0 +1,205 @@
+package com.pocketnode.server.profile
+
+import com.pocketnode.server.api.ServerLog
+import com.pocketnode.server.engine.Accelerator
+import com.pocketnode.server.engine.EngineManager
+import com.pocketnode.server.engine.FakeBackend
+import com.pocketnode.server.engine.InMemoryModelCatalog
+import com.pocketnode.server.engine.ModelFile
+import com.pocketnode.server.hardware.ThermalLevel
+import com.pocketnode.server.settings.AcceleratorPreference
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.io.File
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class ProfileCoordinatorTest {
+    @TempDir
+    lateinit var dir: File
+
+    private val pixel = DeviceIdentity("Google", "Pixel 7 Pro", "cheetah", "Google", "Tensor G2")
+    private val model = ModelFile("gemma", "/models/gemma.litertlm", 1000)
+    private val log = ServerLog { _, _, _ -> }
+
+    private fun store(bundled: List<DeviceProfile> = emptyList()) = ProfileStore(
+        File(dir, "files"),
+        File(dir, "cache"),
+        { bundled.map { bundledFileName(it.device) to ProfileJson.encode(it) } },
+        log,
+    )
+
+    /** Ohne GPU-Bibliotheken und NPU: genau ein CPU-Kandidat. */
+    private fun coordinator(store: ProfileStore = store(), litertlm: String = "0.20.0") = ProfileCoordinator(
+        store = store,
+        identity = pixel,
+        capabilities = HardwareCapabilities(File(dir, "npu"), vendorLibDirs = emptyList()),
+        threadOptions = listOf(4),
+        litertlmVersion = litertlm,
+        ramMb = 12000,
+        androidApi = 36,
+        appVersion = "0.1.0",
+        today = { "2026-11-30" },
+        log = log,
+        recommendedThreads = { 3 },
+    )
+
+    private fun engine(backend: FakeBackend = FakeBackend()) = EngineManager(backend, InMemoryModelCatalog(listOf(model)))
+
+    private fun ProfileCoordinator.optimizerFor(engine: EngineManager, thermal: ThermalLevel = ThermalLevel.NONE) =
+        EngineOptimizer(engine, { thermal }, { null }, litertlmVersion, today, thermalPollMs = 1, thermalMaxWaitMs = 1)
+
+    private fun bundledProfile(choice: EngineChoice, litertlm: String = "0.20.0") = DeviceProfile(
+        schemaVersion = PROFILE_SCHEMA_VERSION,
+        device = pixel,
+        ramMb = 12000,
+        androidApi = 36,
+        appVersion = "0.1.0",
+        litertlmVersion = litertlm,
+        measuredOn = "2026-11-01",
+        tasks = mapOf(TASK_CHAT to TaskProfile(choice, emptyList())),
+    )
+
+    @Test
+    fun `automatic optimization runs once on an unknown device`() = runBlocking {
+        val coordinator = coordinator()
+        assertTrue(coordinator.shouldAutoOptimize(model))
+        assertEquals(ProfileSource.NONE, coordinator.status.value.source)
+
+        val result = coordinator.optimize(coordinator.optimizerFor(engine()), model, automatic = true)
+
+        assertIs<OptimizationResult.Done>(result)
+        assertFalse(coordinator.shouldAutoOptimize(model))
+        val status = coordinator.status.value
+        assertEquals(ProfileSource.MEASURED, status.source)
+        assertEquals("Google Pixel 7 Pro", status.deviceName)
+        assertEquals("2026-11-30", status.measuredOn)
+        assertNull(status.optimizing)
+        assertNull(status.lastProblem)
+        assertEquals("gemma.litertlm", status.lastResult?.modelName)
+        val local = assertNotNull(store().local())
+        assertEquals(Accelerator.CPU, local.tasks.getValue(TASK_CHAT).default?.accelerator)
+        assertEquals("0.20.0", local.litertlmVersion)
+        assertEquals(12000, local.ramMb)
+        // Ein weiteres Modell auf demselben Gerät wird nicht mehr automatisch gemessen.
+        assertFalse(coordinator.shouldAutoOptimize(ModelFile("other", "/models/other.litertlm", 5)))
+        // Auch ein neuer Prozess findet das gespeicherte Profil.
+        assertEquals(ProfileSource.MEASURED, coordinator().status.value.source)
+    }
+
+    @Test
+    fun `bundled profile prevents automatic optimization`() {
+        val coordinator = coordinator(store(listOf(bundledProfile(EngineChoice(Accelerator.GPU, 4, 1.3)))))
+        assertFalse(coordinator.shouldAutoOptimize(model))
+        val status = coordinator.status.value
+        assertEquals(ProfileSource.BUNDLED_DEVICE, status.source)
+        assertEquals("Google Pixel 7 Pro", status.deviceName)
+        assertEquals("2026-11-01", status.measuredOn)
+        assertEquals(EngineChoice(Accelerator.GPU, 4, 1.3), coordinator.choiceFor(model, AcceleratorPreference.AUTO))
+    }
+
+    @Test
+    fun `cancel records cancelled and stops automatic runs`() = runBlocking {
+        val coordinator = coordinator()
+        val engine = engine(FakeBackend(loadDelayMs = 60_000))
+        val job = launch(start = CoroutineStart.UNDISPATCHED) {
+            coordinator.optimize(coordinator.optimizerFor(engine), model, automatic = true)
+        }
+        withTimeout(5_000) { coordinator.status.first { it.optimizing != null } }
+        coordinator.cancel()
+        job.join()
+
+        assertTrue(job.isCancelled)
+        assertEquals(AttemptRecord(AttemptOutcome.CANCELLED, 1), store().attempt(pixel, "gemma.litertlm", 1000))
+        assertFalse(coordinator.shouldAutoOptimize(model))
+        assertEquals("Abgebrochen", coordinator.status.value.lastProblem)
+        assertNull(coordinator.status.value.optimizing)
+        assertNull(store().local())
+        assertFalse(engine.state.value.optimizing)
+    }
+
+    @Test
+    fun `too warm counts an attempt`() = runBlocking {
+        val coordinator = coordinator()
+        repeat(3) { run ->
+            assertTrue(coordinator.shouldAutoOptimize(model), "Versuch ${run + 1}")
+            val result = coordinator.optimize(coordinator.optimizerFor(engine(), ThermalLevel.SEVERE), model, automatic = true)
+            assertIs<OptimizationResult.TooWarm>(result)
+        }
+        assertFalse(coordinator.shouldAutoOptimize(model))
+        assertEquals(AttemptRecord(AttemptOutcome.TOO_WARM, 3), store().attempt(pixel, "gemma.litertlm", 1000))
+        assertEquals("Gerät zu warm", coordinator.status.value.lastProblem)
+        assertNull(coordinator.status.value.lastResult?.choice)
+        assertNull(store().local())
+    }
+
+    @Test
+    fun `interrupted attempt is counted on next start`() = runBlocking {
+        val coordinator = coordinator()
+        val job = launch(start = CoroutineStart.UNDISPATCHED) {
+            coordinator.optimize(coordinator.optimizerFor(engine(FakeBackend(loadDelayMs = 300))), model, automatic = true)
+        }
+        withTimeout(5_000) { coordinator.status.first { it.optimizing != null } }
+        // Ein Prozessende jetzt hinterließe diesen Stand: der Versuch zählt schon.
+        assertEquals(AttemptRecord(AttemptOutcome.INTERRUPTED, 1), store().attempt(pixel, "gemma.litertlm", 1000))
+        assertTrue(coordinator().shouldAutoOptimize(model))
+        job.join()
+        assertEquals(AttemptRecord(AttemptOutcome.SUCCESS, 1), store().attempt(pixel, "gemma.litertlm", 1000))
+    }
+
+    @Test
+    fun `manual preference keeps the profile factor`() {
+        val coordinator = coordinator(store(listOf(bundledProfile(EngineChoice(Accelerator.CPU, 6, 1.5)))))
+        assertEquals(EngineChoice(Accelerator.GPU, 6, 1.5), coordinator.choiceFor(model, AcceleratorPreference.GPU))
+        assertEquals(EngineChoice(Accelerator.CPU, 6, 1.5), coordinator.choiceFor(model, AcceleratorPreference.CPU))
+        assertEquals(EngineChoice(Accelerator.CPU, 6, 1.5), coordinator.choiceFor(model, AcceleratorPreference.AUTO))
+    }
+
+    @Test
+    fun `without profile auto keeps todays behaviour and manual uses recommended threads`() {
+        val coordinator = coordinator()
+        assertNull(coordinator.choiceFor(model, AcceleratorPreference.AUTO))
+        assertEquals(EngineChoice(Accelerator.GPU, 3, 1.2), coordinator.choiceFor(model, AcceleratorPreference.GPU))
+        assertEquals(EngineChoice(Accelerator.CPU, 3, 1.2), coordinator.choiceFor(model, AcceleratorPreference.CPU))
+    }
+
+    @Test
+    fun `engine outdated hint`() {
+        val outdated = coordinator(store(listOf(bundledProfile(EngineChoice(Accelerator.GPU, 4, 1.2), litertlm = "0.19.0"))))
+        assertTrue(outdated.status.value.engineOutdated)
+        val current = coordinator(store(listOf(bundledProfile(EngineChoice(Accelerator.GPU, 4, 1.2), litertlm = "0.20.3"))))
+        assertFalse(current.status.value.engineOutdated)
+        assertFalse(coordinator().status.value.engineOutdated)
+    }
+
+    @Test
+    fun `all failed is remembered without a profile`() = runBlocking {
+        val coordinator = coordinator()
+        val backend = FakeBackend(failAccelerators = setOf(Accelerator.CPU))
+        val result = coordinator.optimize(coordinator.optimizerFor(engine(backend)), model, automatic = true)
+        assertIs<OptimizationResult.AllFailed>(result)
+        assertEquals(AttemptRecord(AttemptOutcome.ALL_FAILED, 1), store().attempt(pixel, "gemma.litertlm", 1000))
+        assertFalse(coordinator.shouldAutoOptimize(model))
+        assertEquals("Alle Kandidaten gescheitert", coordinator.status.value.lastProblem)
+        assertEquals(ProfileSource.NONE, coordinator.status.value.source)
+        assertNotNull(coordinator.status.value.lastResult)
+        assertNull(store().local())
+    }
+
+    @Test
+    fun `manual run records no attempt`() = runBlocking {
+        val coordinator = coordinator()
+        coordinator.optimize(coordinator.optimizerFor(engine(), ThermalLevel.SEVERE), model, automatic = false)
+        assertNull(store().attempt(pixel, "gemma.litertlm", 1000))
+        assertTrue(coordinator.shouldAutoOptimize(model))
+    }
+}

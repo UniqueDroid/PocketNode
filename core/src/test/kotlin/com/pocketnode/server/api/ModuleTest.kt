@@ -342,4 +342,22 @@ class ModuleTest {
             }
         }
     }
+
+    @Test
+    fun `health status is unavailable while optimizing`() {
+        val fixture = ApiFixture()
+        fixture.run {
+            coroutineScope {
+                assertEquals(200, client.post("/v1/chat/completions") { chat() }.status.value)
+                assertEquals("ok", client.get("/health").json().getValue("status").jsonPrimitive.content)
+                val release = CompletableDeferred<Unit>()
+                val work = launch { fixture.engine.exclusive { release.await() } }
+                withTimeout(5_000) { while (!fixture.engine.state.value.optimizing) delay(10) }
+                assertEquals("unavailable", client.get("/health").json().getValue("status").jsonPrimitive.content)
+                release.complete(Unit)
+                work.join()
+                assertEquals("no_model", client.get("/health").json().getValue("status").jsonPrimitive.content)
+            }
+        }
+    }
 }

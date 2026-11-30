@@ -2,6 +2,7 @@ package com.pocketnode.server
 
 import android.app.Application
 import android.content.Context
+import android.os.Build
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.preferencesDataStoreFile
 import com.pocketnode.server.engine.DirectoryModelCatalog
@@ -14,8 +15,15 @@ import com.pocketnode.server.hardware.DeviceInfo
 import com.pocketnode.server.hardware.ThermalMonitor
 import com.pocketnode.server.models.ModelDownloader
 import com.pocketnode.server.models.ModelImporter
+import com.pocketnode.server.profile.DeviceIdentityReader
+import com.pocketnode.server.profile.HardwareCapabilities
+import com.pocketnode.server.profile.ProfileCoordinator
+import com.pocketnode.server.profile.ProfileStore
+import com.pocketnode.server.profile.cpuThreadOptions
+import com.pocketnode.server.profile.readBundledProfiles
 import com.pocketnode.server.settings.SettingsStore
 import java.io.File
+import java.time.LocalDate
 
 /** Hält die app-weiten Objekte. Service und Oberfläche teilen sich dieselben Instanzen. */
 class AppContainer(context: Context) {
@@ -39,6 +47,25 @@ class AppContainer(context: Context) {
     val eventLog = EventLog()
     val thermalMonitor = ThermalMonitor(appContext)
 
+    /** NPU-Bibliotheken des Herstellers, vom Nutzer hinzugefügt (intern, `files/npu`). */
+    val npuDir: File = File(appContext.filesDir, "npu")
+
+    val profileStore = ProfileStore(appContext.filesDir, appContext.cacheDir, { readBundledProfiles(appContext) }, eventLog)
+
+    val profiles = ProfileCoordinator(
+        store = profileStore,
+        identity = DeviceIdentityReader.current(),
+        capabilities = HardwareCapabilities(npuDir),
+        threadOptions = cpuThreadOptions(deviceInfo.maxFrequencies()),
+        litertlmVersion = BuildConfig.LITERTLM_VERSION,
+        ramMb = deviceInfo.totalRamMb(),
+        androidApi = Build.VERSION.SDK_INT,
+        appVersion = BuildConfig.VERSION_NAME,
+        today = { LocalDate.now().toString() },
+        log = eventLog,
+        recommendedThreads = { deviceInfo.recommendedThreads() },
+    )
+
     /** Lebt so lange wie der Prozess. Service und Oberfläche steuern den Server darüber. */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -51,6 +78,7 @@ class AppContainer(context: Context) {
         scope = scope,
         thermal = thermalMonitor.level,
         availableMemoryBytes = { deviceInfo.availableMemoryBytes() },
+        profiles = profiles,
     )
 }
 

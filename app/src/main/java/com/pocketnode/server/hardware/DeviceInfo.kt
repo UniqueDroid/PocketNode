@@ -29,7 +29,7 @@ class DeviceInfo(private val context: Context) {
         return DeviceSnapshot(
             socModel = Build.SOC_MODEL.takeIf { it.isNotBlank() && it != Build.UNKNOWN } ?: Build.HARDWARE,
             cpuCores = cores,
-            recommendedThreads = recommendedThreads(maxFrequencies(cores)),
+            recommendedThreads = recommendedThreads(maxFrequencies()),
             totalRamMb = memory.totalMem / MB,
             availableRamMb = memory.availMem / MB,
             addresses = addresses(),
@@ -46,9 +46,17 @@ class DeviceInfo(private val context: Context) {
         return memory.availMem
     }
 
-    fun recommendedThreads(): Int = recommendedThreads(maxFrequencies(Runtime.getRuntime().availableProcessors()))
+    fun recommendedThreads(): Int = recommendedThreads(maxFrequencies())
 
-    private fun maxFrequencies(cores: Int): List<Long> = (0 until cores).mapNotNull { index ->
+    /** Gesamter Arbeitsspeicher in MiB, für das Geräteprofil. */
+    fun totalRamMb(): Long {
+        val memory = ActivityManager.MemoryInfo()
+        (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(memory)
+        return memory.totalMem / MB
+    }
+
+    /** Höchste Taktfrequenz je Kern in kHz; Kerne ohne lesbaren Wert fehlen. */
+    fun maxFrequencies(): List<Long> = (0 until Runtime.getRuntime().availableProcessors().coerceAtLeast(1)).mapNotNull { index ->
         runCatching {
             File("/sys/devices/system/cpu/cpu$index/cpufreq/cpuinfo_max_freq").readText().trim().toLong()
         }.getOrNull()

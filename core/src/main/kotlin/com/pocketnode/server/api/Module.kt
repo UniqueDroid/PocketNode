@@ -87,6 +87,8 @@ fun Application.pocketNodeModule(deps: ApiDeps) {
         get("/health") {
             val state = deps.engine.state.value
             val status = when {
+                // Während einer Messung werden Anfragen abgewiesen; geladene Modelle gehören der Messung.
+                state.optimizing -> "unavailable"
                 state.loading != null -> "loading"
                 state.loaded != null -> "ok"
                 else -> "no_model"

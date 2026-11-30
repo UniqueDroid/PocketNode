@@ -20,6 +20,12 @@ import kotlinx.coroutines.async
 import com.pocketnode.server.hardware.ThermalLevel
 import kotlinx.coroutines.launch
 import com.pocketnode.server.engine.InferenceBackend
+import com.pocketnode.server.profile.AttemptOutcome
+import com.pocketnode.server.profile.DeviceIdentity
+import com.pocketnode.server.profile.HardwareCapabilities
+import com.pocketnode.server.profile.ProfileCoordinator
+import com.pocketnode.server.profile.ProfileSource
+import com.pocketnode.server.profile.ProfileStore
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
@@ -36,6 +42,8 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ServerControllerTest {
@@ -61,14 +69,41 @@ class ServerControllerTest {
     private val thermal = MutableStateFlow(ThermalLevel.NONE)
     private var freeMemory: Long? = null
 
-    private fun controller(backendFactory: () -> InferenceBackend = { backend }): ServerController =
+    private val logs = java.util.concurrent.CopyOnWriteArrayList<String>()
+
+    private fun controller(
+        profiles: ProfileCoordinator? = null,
+        backendFactory: () -> InferenceBackend = { backend },
+    ): ServerController =
         ServerController(
-            settings, catalog, backendFactory, { 2 }, ServerLog { _, _, _ -> }, scope,
+            settings, catalog, backendFactory, { 2 }, ServerLog { _, message, _ -> logs += message }, scope,
             host = "127.0.0.1",
             thermal = thermal,
             availableMemoryBytes = { freeMemory },
+            profiles = profiles,
         )
             .also { controllers += it }
+
+    private val pixel = DeviceIdentity("Google", "Pixel 7 Pro", "cheetah", "Google", "Tensor G2")
+
+    private fun profileStore() = ProfileStore(File(dir, "files"), File(dir, "cache"), { emptyList() }, ServerLog { _, _, _ -> })
+
+    /** Unbekanntes Gerät ohne GPU und NPU: die Optimierung misst nur die CPU mit 2 Threads. */
+    private fun coordinator(store: ProfileStore = profileStore()) = ProfileCoordinator(
+        store = store,
+        identity = pixel,
+        capabilities = HardwareCapabilities(File(dir, "npu"), vendorLibDirs = emptyList()),
+        threadOptions = listOf(2),
+        litertlmVersion = "0.20.0",
+        ramMb = 12000,
+        androidApi = 36,
+        appVersion = "0.1.0",
+        today = { "2026-11-30" },
+        log = ServerLog { _, _, _ -> },
+        recommendedThreads = { 2 },
+    )
+
+    private fun health(port: Int) = get(port, "/health", key = null).body()
 
     private fun get(port: Int, path: String, key: String? = "pn-test"): HttpResponse<String> = http.send(
         HttpRequest.newBuilder(URI("http://127.0.0.1:$port$path"))
@@ -341,5 +376,117 @@ class ServerControllerTest {
         val (code, body) = chatStatus(port)
         assertEquals(503, code)
         assertTrue("insufficient_memory" in body, body)
+    }
+
+    @Test
+    fun `unknown device optimizes before the first answer`() = runBlocking {
+        backend = FakeBackend(loadDelayMs = 500)
+        val port = freePort()
+        settings.update { it.copy(port = port) }
+        val profiles = coordinator()
+        controller(profiles = profiles).start()
+
+        val (code, body) = chatStatus(port)
+        assertEquals(503, code)
+        assertTrue("optimizing" in body, body)
+        val during = health(port)
+        assertTrue("\"profile\":\"optimizing\"" in during, during)
+        assertTrue("\"status\":\"unavailable\"" in during, during)
+
+        withTimeout(10_000) { profiles.status.first { it.source == ProfileSource.MEASURED && it.optimizing == null } }
+        assertEquals(200, chat(port).statusCode())
+        assertTrue("\"profile\":\"measured\"" in health(port))
+        assertEquals(Accelerator.CPU, backend.lastPreferred)
+        assertEquals(2, backend.lastCpuThreads)
+    }
+
+    @Test
+    fun `winner is loaded after the automatic optimization`() = runBlocking {
+        settings.update { it.copy(port = freePort(), selectedModel = "m2") }
+        val controller = controller(profiles = coordinator())
+        controller.start()
+        val running = controller.awaitStatus {
+            val engine = (it as? ServerStatus.Running)?.engine
+            engine?.loaded != null && !engine.optimizing
+        } as ServerStatus.Running
+        assertEquals("m2", running.engine.loaded?.id)
+        assertEquals(Accelerator.CPU, running.engine.loaded?.accelerator)
+        assertNotNull(profileStore().local())
+    }
+
+    @Test
+    fun `health reports none without profile and optimization disabled`() = runBlocking {
+        val store = profileStore()
+        store.recordAttempt(pixel, "m1", 1, AttemptOutcome.CANCELLED)
+        val port = freePort()
+        settings.update { it.copy(port = port) }
+        controller(profiles = coordinator(store)).start()
+        assertEquals(200, chat(port).statusCode())
+        assertTrue("\"profile\":\"none\"" in health(port))
+        assertEquals(1, backend.loadCalls.size)
+    }
+
+    @Test
+    fun `manual optimization works with the server stopped`() = runBlocking {
+        backend = FakeBackend(loadDelayMs = 300)
+        val port = freePort()
+        settings.update { it.copy(port = port) }
+        val factoryCalls = java.util.concurrent.atomic.AtomicInteger()
+        val profiles = coordinator()
+        val controller = controller(backendFactory = { factoryCalls.incrementAndGet(); backend }, profiles = profiles)
+
+        val job = assertNotNull(controller.startOptimization("m1"))
+        withTimeout(5_000) { profiles.status.first { it.optimizing != null } }
+        assertNull(controller.startOptimization("m2"), "eine zweite Optimierung wird ignoriert")
+
+        controller.start()
+        assertIs<ServerStatus.Failed>(controller.status.value)
+        assertTrue(logs.any { "Optimierung" in it }, logs.toString())
+
+        job.join()
+        assertEquals(1, factoryCalls.get())
+        assertEquals(ProfileSource.MEASURED, profiles.status.value.source)
+        assertEquals(listOf("m1"), backend.loadCalls)
+        assertTrue(backend.unloadCalls >= 1)
+
+        controller.start()
+        assertIs<ServerStatus.Running>(controller.status.value)
+        assertTrue("\"profile\":\"measured\"" in health(port))
+    }
+
+    @Test
+    fun `manual optimization uses the running engine and can be cancelled`() = runBlocking {
+        backend = FakeBackend(loadDelayMs = 60_000)
+        val store = profileStore()
+        store.recordAttempt(pixel, "m1", 1, AttemptOutcome.CANCELLED)
+        val port = freePort()
+        settings.update { it.copy(port = port) }
+        val profiles = coordinator(store)
+        val controller = controller(profiles = profiles)
+        controller.start()
+
+        val job = assertNotNull(controller.startOptimization())
+        controller.awaitStatus { (it as? ServerStatus.Running)?.engine?.optimizing == true }
+        assertEquals(503, chat(port).statusCode())
+        controller.cancelOptimization()
+        job.join()
+
+        assertEquals("Abgebrochen", profiles.status.value.lastProblem)
+        controller.awaitStatus { (it as? ServerStatus.Running)?.engine?.optimizing == false }
+        assertTrue("\"profile\":\"none\"" in health(port))
+    }
+
+    @Test
+    fun `stop ends a running optimization`() = runBlocking {
+        backend = FakeBackend(loadDelayMs = 60_000)
+        val store = profileStore()
+        settings.update { it.copy(port = freePort()) }
+        val controller = controller(profiles = coordinator(store))
+        controller.start()
+        controller.awaitStatus { (it as? ServerStatus.Running)?.engine?.optimizing == true }
+        withTimeout(5_000) { controller.stop() }
+        assertEquals(ServerStatus.Stopped, controller.status.value)
+        // Kein Nutzerabbruch: der Versuch zählt als unterbrochen, beim nächsten Start wird erneut gemessen.
+        assertEquals(AttemptOutcome.INTERRUPTED, store.attempt(pixel, "m1", 1)?.outcome)
     }
 }

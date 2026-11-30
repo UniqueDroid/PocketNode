@@ -86,6 +86,16 @@ class ProfileStoreTest {
     }
 
     @Test
+    fun `finishing an attempt overwrites the outcome without counting again`() {
+        val s = store()
+        s.recordAttempt(pixel, "a.litertlm", 1000, AttemptOutcome.INTERRUPTED)
+        s.recordAttempt(pixel, "a.litertlm", 1000, AttemptOutcome.TOO_WARM, newAttempt = false)
+        assertEquals(AttemptRecord(AttemptOutcome.TOO_WARM, 1), s.attempt(pixel, "a.litertlm", 1000))
+        s.recordAttempt(pixel, "b.litertlm", 1000, AttemptOutcome.CANCELLED, newAttempt = false)
+        assertEquals(AttemptRecord(AttemptOutcome.CANCELLED, 1), s.attempt(pixel, "b.litertlm", 1000))
+    }
+
+    @Test
     fun `unreadable attempts file counts as empty`() {
         val s = store()
         File(dir, "files/profiles").mkdirs()
