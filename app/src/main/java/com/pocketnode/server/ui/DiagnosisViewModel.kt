@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.pocketnode.server.api.ServerLog
 import com.pocketnode.server.diagnosis.TestChatEvent
 import com.pocketnode.server.diagnosis.TestChatMetrics
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,7 +38,9 @@ class DiagnosisViewModel(
         val prompt = mutableTestChat.value.prompt.trim()
         if (prompt.isEmpty() || mutableTestChat.value.running) return
         mutableTestChat.update { it.copy(answer = "", metrics = null, error = null, running = true) }
-        job = viewModelScope.launch {
+        // LAZY: erst `job` setzen, dann starten. Sonst kann ein sofort fertiger Job sich selbst nicht erkennen.
+        val next = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            val self = coroutineContext[Job]
             try {
                 ask(prompt).collect { event ->
                     when (event) {
@@ -53,9 +56,12 @@ class DiagnosisViewModel(
                     }
                 }
             } finally {
-                mutableTestChat.update { it.copy(running = false) }
+                // Eine abgebrochene Antwort kann später enden; dann gehört der Zustand schon der nächsten.
+                if (job === self) mutableTestChat.update { it.copy(running = false) }
             }
         }
+        job = next
+        next.start()
     }
 
     fun stop() {

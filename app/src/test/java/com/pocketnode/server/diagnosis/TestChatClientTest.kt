@@ -18,6 +18,11 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.concurrent.thread
+import kotlin.system.measureTimeMillis
+import kotlin.test.assertTrue
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.net.ServerSocket
@@ -123,5 +128,30 @@ class TestChatClientTest {
         assertNull(tokensPerSecond(null, 1_000_000_000, 3_000_000_000))
         assertNull(tokensPerSecond(5, null, 3_000_000_000))
         assertNull(tokensPerSecond(5, 3_000_000_000, 3_000_000_000))
+    }
+
+    @Test
+    fun `stop works while the model is still loading`() = runBlocking {
+        server(FakeBackend(loadDelayMs = 4_000))
+        val job = launch(Dispatchers.Default) { client().ask("Hi").toList() }
+        delay(500)
+        val took = measureTimeMillis { job.cancelAndJoin() }
+        assertTrue(took < 1_000, "Abbruch dauerte $took ms")
+    }
+
+    @Test
+    fun `garbage from the server becomes invalid_response`() = runBlocking {
+        val socket = ServerSocket(0)
+        thread(isDaemon = true) {
+            socket.accept().use { c ->
+                c.getInputStream().read(ByteArray(4096))
+                c.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {kaputt\n\n".toByteArray())
+                c.getOutputStream().flush()
+            }
+        }
+        store.update { it.copy(port = socket.localPort) }
+        val failed = assertIs<TestChatEvent.Failed>(client().ask("Hi").toList().last())
+        assertEquals("invalid_response", failed.code)
+        socket.close()
     }
 }

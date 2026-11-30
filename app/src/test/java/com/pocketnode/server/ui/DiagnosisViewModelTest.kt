@@ -3,7 +3,10 @@ package com.pocketnode.server.ui
 import com.pocketnode.server.api.ServerLog
 import com.pocketnode.server.diagnosis.TestChatEvent
 import com.pocketnode.server.diagnosis.TestChatMetrics
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
@@ -108,5 +111,23 @@ class DiagnosisViewModelTest {
         assertTrue("20 Token" in logLines[0].second && "10.5" in logLines[0].second, logLines[0].second)
         assertEquals(ServerLog.Level.WARN, logLines[1].first)
         assertTrue("no_model" in logLines[1].second, logLines[1].second)
+    }
+
+    @Test
+    fun `a stopped answer that ends late does not touch the next one`() {
+        val gate = CompletableDeferred<Unit>()
+        answer = {
+            flow {
+                emit(TestChatEvent.Text("alt"))
+                try { awaitCancellation() } finally { withContext(NonCancellable) { gate.await() } }
+            }
+        }
+        val vm = viewModel().apply { ask("eins") }
+        vm.stop()
+        answer = { flow { emit(TestChatEvent.Text("neu")); awaitCancellation() } }
+        vm.ask("zwei")
+        gate.complete(Unit)
+        assertTrue(vm.testChat.value.running)
+        assertEquals("neu", vm.testChat.value.answer)
     }
 }
