@@ -13,16 +13,16 @@ Reference device: Pixel 7 Pro (Tensor G2, Mali-G710, 12 GB RAM).
 
 ## Status
 
-**Stage 3 of 5: robustness for continuous operation (thermal and memory guards, autostart, idle unload, model download, diagnostics).**
+**Stage 4 of 5: device profiles and engine optimization (bundled profiles per device, automatic measurement on unknown devices, export, NPU libraries).**
 
-GPU inference on the Pixel 7 Pro works (about 10–12 tokens/s with `gemma-4-E2B-it`). The remaining device checks are in [docs/geraetetest-stufe-2.md](docs/geraetetest-stufe-2.md) and [docs/geraetetest-stufe-3.md](docs/geraetetest-stufe-3.md).
+GPU inference on the Pixel 7 Pro works (about 10–12 tokens/s with `gemma-4-E2B-it`). The remaining device checks are in [docs/geraetetest-stufe-2.md](docs/geraetetest-stufe-2.md), [docs/geraetetest-stufe-3.md](docs/geraetetest-stufe-3.md) and [docs/geraetetest-stufe-4.md](docs/geraetetest-stufe-4.md).
 
 | Stage | Content | State |
 |---|---|---|
 | 1 Foundation | OpenAI-compatible API, auth, queue, streaming, tests, CI | done |
 | 2 Engine | LiteRT-LM backend (GPU / CPU), model folder, foreground service, dashboard | done, GPU verified on device |
 | 3 Robustness | RAM guard, thermal handling, autostart, idle unload, model download, diagnostics | done, device test open |
-| 4 NPU probe | Diagnostics screen that measures whether the Tensor G2 NPU is reachable | planned |
+| 4 Device profiles | Device profiles, engine optimization (GPU / CPU threads / NPU), export, NPU libraries | done, device test open |
 | 5 Embeddings | `/v1/embeddings` on the NPU, only if the probe succeeds | open |
 
 Design and plan (German):
@@ -31,6 +31,7 @@ Design and plan (German):
 - [Plan for stage 1](docs/superpowers/plans/2026-11-27-pocketnode-stufe-1-fundament.md)
 - [Plan for stage 2](docs/superpowers/plans/2026-11-27-pocketnode-stufe-2-engine.md)
 - [Plan for stage 3](docs/superpowers/plans/2026-11-29-pocketnode-stufe-3-robustheit.md)
+- [Design for stage 4: device profiles](docs/superpowers/specs/2026-11-30-pocketnode-geraeteprofile-design.md)
 
 ## Modules
 
@@ -70,6 +71,47 @@ adb shell am compat disable RESTRICT_LOCAL_NETWORK com.pocketnode.server
 ```
 
 Then restart the app.
+
+## Device profiles
+
+A device profile tells PocketNode which compute unit (CPU, GPU or NPU), how many CPU threads and which memory factor work best on a device. The overview shows which profile applies ("bundled", "measured on …", "none", or the progress of a running optimization).
+
+**Which profile applies**, in this order:
+
+1. Measured on this device, entry for exactly this model.
+2. Measured on this device, device default (derived from all measured models).
+3. Bundled profile for this device model (manufacturer + `Build.MODEL`).
+4. Bundled profile for the same SoC.
+5. No profile: GPU, CPU as fallback; threads from the core count; memory factor 1.2.
+
+The setting **Accelerator** in the settings keeps working: "Automatic" follows the profile, "GPU" and "CPU" override the compute unit but keep the profile's threads and memory factor.
+
+**Engine optimization** measures what is possible on the device (CPU thread variants, GPU if an OpenCL library exists, NPU if its libraries were added), one candidate after the other, with a fixed benchmark prompt of about 256 tokens. The fastest decode speed wins; an NPU within 10 % of the best wins anyway because it draws less power and stays cooler. The result is stored as the measured profile and applied on every later start.
+
+- **Automatic:** The first time the server starts on a device without any profile, the optimization runs for the selected (or first) model. Until it finishes, the API answers `503 optimizing` with `Retry-After: 30`, and `/health` reports `status: unavailable`. Afterwards the winner is loaded.
+- **Retries:** If the device got too warm or the app was killed mid-measurement, the next start tries again, at most 3 attempts in total. After a cancel by the user or when every candidate failed, nothing runs automatically any more; start it by hand. A restart or stop caused by the app itself does not count.
+- **By hand:** Diagnosis, card "Engine-Optimierung": start, cancel, results table. "Profil exportieren" opens the Android share sheet with the JSON file (only with a measured profile). The server may be stopped meanwhile; starting the server is refused while such a run is active.
+- **Re-measure hint:** The card suggests measuring again when the profile was measured with another LiteRT-LM version, or when the NPU libraries changed since the last successful measurement.
+
+The profile contains no serial number, IP address, API key or file paths.
+
+### Contributing a device profile
+
+1. In the app, open **Diagnose** and run the optimization ("Optimierung starten") until it is done.
+2. Tap "Profil exportieren" and save the file.
+3. Put it into [`profiles/`](profiles/) as `<manufacturer>-<model>.json` (lowercase, hyphens) and open a pull request.
+
+Details and the file format are in [profiles/README.md](profiles/README.md). The next version then knows your device from the first start.
+
+### NPU libraries
+
+The NPU paths of LiteRT-LM need vendor libraries (for example Qualcomm's dispatch library and QNN runtime, MediaTek NeuroPilot, Google's Tensor dispatch library for the Tensor G5), plus a model compiled for exactly that SoC. PocketNode does not ship them. You get them from the chip vendor's SDK or the LiteRT NPU runtime.
+
+In **Diagnose**, card "NPU-Bibliotheken", add `.so` files or a ZIP. Only `arm64-v8a` ELF files are accepted, and a ZIP with unsafe paths (such as `../`) is rejected as a whole. The files are copied into the app's private storage (`files/npu/`); the card lists each with size and SHA-256 and offers "remove all". The libraries apply from the next server start. Adding libraries never starts a measurement; run the optimization by hand afterwards.
+
+**Security:** NPU libraries run with all permissions of the app, including access to the API key. Use only files from the chip vendor's SDK. The app shows this warning once before the first add.
+
+**Known limit:** Qualcomm's NPU loads part of its code on the signal processor via its own search path (`ADSP_LIBRARY_PATH`). Whether that works from app storage is untested. PocketNode points the path to `files/npu`; if it still fails, the result is an honest "Laden fehlgeschlagen" for the NPU candidate, not a crash.
 
 The overview shows a clear notice when the GPU was requested but the model runs on the CPU. The reason is in logcat under the tag `PocketNode`.
 
@@ -121,7 +163,7 @@ POCKETNODE_TEST_MODEL=~/pocketnode-models/granite-350m.litertlm ./gradlew :core:
 
 | Endpoint | Auth | Behaviour |
 |---|---|---|
-| `GET /health` | no | Status (`ok`, `loading`, `no_model`), loaded model, active accelerator, queue length |
+| `GET /health` | no | Status (`ok`, `loading`, `no_model`, `unavailable`), loaded model, active accelerator, queue length, `profile` (`bundled`, `measured`, `none`, `optimizing`) |
 | `GET /v1/models` | Bearer | All installed models |
 | `POST /v1/chat/completions` | Bearer | JSON response, or an SSE stream with `"stream": true` |
 
@@ -145,6 +187,7 @@ All errors use the OpenAI format `{"error": {"message", "type", "code"}}`.
 | 503 | `no_model`, `model_load_failed`, `unavailable` | No model, loading failed, or the device refuses requests (see `Retry-After`) |
 | 503 | `too_hot` | The device is too hot, retry after `Retry-After` seconds |
 | 503 | `insufficient_memory` | Not enough free RAM to load the model |
+| 503 | `optimizing` | An engine optimization is running, retry after `Retry-After` seconds (30) |
 
 When a stop sequence cuts the output, `usage` is omitted. A failure after a stream has started is sent as an event `data: {"error": …}`; the stream then ends without `[DONE]`.
 
@@ -160,7 +203,7 @@ CI runs the tests, lint and the APK build on every push to `main` and on pull re
 
 ## NPU on the Tensor G2
 
-Google's official NPU path (Tensor SDK, LiteRT-LM NPU models) only covers Tensor G5 and G6. On the Pixel 7 Pro, chat models therefore run on the GPU with the CPU as fallback. Stage 4 adds a probe that measures whether the NPU is reachable without root for small int8 models; see section 9 of the design.
+Google's official NPU path (Tensor SDK, LiteRT-LM NPU models) only covers Tensor G5 and G6. On the Pixel 7 Pro, chat models therefore run on the GPU with the CPU as fallback. Stage 4 replaces the originally planned NPU probe: the app measures what the device can do and stores it as a profile; devices with an NPU can add the vendor libraries themselves (see [NPU libraries](#npu-libraries)). Design: [device profiles](docs/superpowers/specs/2026-11-30-pocketnode-geraeteprofile-design.md).
 
 ## License
 

@@ -243,18 +243,7 @@ Das erste Laden auf der GPU dauert länger, weil Shader übersetzt werden. Die E
 
 ## 9. NPU-Test
 
-Ein Bildschirm „Diagnose“ beantwortet für das konkrete Gerät drei Fragen:
-
-1. Listet NNAPI den Beschleuniger `google-edgetpu` für diese App auf?
-2. Lässt sich ein kleines int8-Testmodell (Per-Tensor-Quantisierung, mit der App ausgeliefert) darauf ausführen?
-3. Wie schnell ist es im Vergleich zu CPU und GPU?
-
-Das Ergebnis steht in der UI und lässt sich als Text exportieren. Der Test gilt als Experiment: wenig Tests, kein Anspruch auf andere Geräte.
-
-**Entscheidung nach dem Test:**
-
-- **NPU erreichbar und schneller:** `/v1/embeddings` wird mit einem int8-Embedding-Modell auf der NPU gebaut. Die GPU bleibt frei für den Chat.
-- **Nicht erreichbar oder langsamer:** Das Ergebnis wird in der README festgehalten. Ob Embeddings auf der CPU kommen, entscheidet Jan dann neu.
+Ersetzt durch [Stufe 4: Geräteprofile und Engine-Optimierung](2026-11-30-pocketnode-geraeteprofile-design.md). Statt eines NNAPI-Tests auf dem G2 misst die App, welche Recheneinheiten (CPU, GPU, NPU) auf dem Gerät mit dem Modell möglich und am schnellsten sind, und speichert das als Profil. NPU-Bibliotheken fügt der Nutzer selbst hinzu.
 
 ## 10. Modelle
 
@@ -298,10 +287,10 @@ Vier Bildschirme, Texte auf Deutsch und Englisch **[Vorschlag]**:
 | 1 Fundament | Projektgerüst, API mit `FakeBackend`, Auth, Fehlerformat, Tests, CI | API verhält sich korrekt, ohne Gerät prüfbar |
 | 2 Engine | `LiteRtLmBackend` (GPU, CPU), Modellordner und Import, Service, Übersicht | Erster echter Chat vom Pixel |
 | 3 Robustheit | RAM-Prüfung, Thermik, Akku-Ausnahme, Autostart, Download, Protokoll | Dauerbetrieb |
-| 4 NPU-Test | Diagnose-Bildschirm mit Messung | Antwort für den G2 |
+| 4 Geräteprofile | Mitgelieferte und gemessene Profile, Engine-Optimierung, Export, NPU-Bibliotheken (siehe [Design](2026-11-30-pocketnode-geraeteprofile-design.md)) | Beste Einstellung je Gerät |
 | 5 nach Ergebnis | `/v1/embeddings` | Nebenaufgaben auf der NPU |
 
-Stufe 4 hängt nur von Stufe 1 ab und kann vorgezogen werden.
+Stufe 4 baut auf der Engine (Stufe 2) und der Thermik- und Speicherprüfung (Stufe 3) auf.
 
 **Später:** MLC-LLM- oder llama.cpp-Backend, Tool Calling, Bild-Eingaben, `/metrics`, Wiederverwendung des Kontext-Caches bei fortgesetzten Chats, mDNS-Ankündigung im LAN.
 
