@@ -66,7 +66,7 @@ class TestChatClientTest {
     }
 
     @Test
-    fun `streams the answer and reports metrics`() = runBlocking {
+    fun `streams the answer and reports metrics`() = runBlocking<Unit> {
         server()
         val events = client().ask("Hi").toList()
         assertEquals("Hallo von PocketNode.", events.filterIsInstance<TestChatEvent.Text>().joinToString("") { it.delta })

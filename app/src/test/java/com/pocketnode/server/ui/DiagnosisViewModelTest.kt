@@ -55,6 +55,8 @@ class DiagnosisViewModelTest {
     private fun viewModel() = DiagnosisViewModel(
         ask = { asked += it; answer() },
         log = ServerLog { level, message, _ -> logLines += level to message },
+        // Kein echter IO-Thread: der Init-Refresh liefe sonst nach resetMain weiter und träfe den nächsten Test.
+        io = io,
     )
 
     private fun DiagnosisViewModel.ask(prompt: String) {

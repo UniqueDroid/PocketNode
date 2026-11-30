@@ -131,7 +131,7 @@ class LiteRtRealModelTest {
     }
 
     @Test
-    fun `corrupt model file fails to load`() = runBlocking {
+    fun `corrupt model file fails to load`() = runBlocking<Unit> {
         val broken = File.createTempFile("kaputt", ".litertlm").apply { writeText("kein modell") }
         val empty = File.createTempFile("leer", ".litertlm")
         val other = LiteRtLmBackend(log = ServerLog { _, _, _ -> })
