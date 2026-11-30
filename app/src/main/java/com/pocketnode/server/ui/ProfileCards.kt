@@ -189,6 +189,7 @@ fun NpuLibrariesCard(viewModel: DiagnosisViewModel) {
                 is NpuMessage.Added -> Text(stringResource(R.string.npu_msg_added, m.count), style = MaterialTheme.typography.bodySmall)
                 is NpuMessage.Rejected -> Text(stringResource(npuImportProblemText(m.problem)), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 NpuMessage.Removed -> Text(stringResource(R.string.npu_msg_removed), style = MaterialTheme.typography.bodySmall)
+                NpuMessage.Failed -> Text(stringResource(R.string.npu_msg_failed), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 null -> Unit
             }
         }

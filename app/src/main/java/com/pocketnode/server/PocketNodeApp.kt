@@ -22,6 +22,9 @@ import com.pocketnode.server.profile.HardwareCapabilities
 import com.pocketnode.server.profile.ProfileCoordinator
 import com.pocketnode.server.ui.SharedDiagnosisPrefs
 import kotlinx.coroutines.withContext
+import java.util.Collections
+import java.util.WeakHashMap
+import com.pocketnode.server.engine.InferenceBackend
 import com.pocketnode.server.profile.NpuLibraryStore
 import com.pocketnode.server.profile.ProfileStore
 import com.pocketnode.server.profile.cpuThreadOptions
@@ -75,8 +78,8 @@ class AppContainer(context: Context) {
         today = { LocalDate.now().toString() },
         log = eventLog,
         recommendedThreads = { deviceInfo.recommendedThreads() },
-        // Hashen großer Dateien: nicht auf dem Aufrufer-Thread.
-        recordFingerprint = { withContext(Dispatchers.IO) { diagnosisPrefs.recordedFingerprint = npuLibraries.fingerprint().orEmpty() } },
+        // Der Stand des Backends, mit dem gemessen wurde, nicht der des Ordners am Ende des Laufs.
+        recordFingerprint = { used -> withContext(Dispatchers.IO) { diagnosisPrefs.recordedFingerprint = used } },
     )
 
     /**
@@ -93,7 +96,20 @@ class AppContainer(context: Context) {
             }
         }
         return LiteRtLmBackend(cacheDir = engineCacheDir.path, npuLibraryDir = npuPath, log = eventLog)
+            .also { backendLibraries[it] = librariesLoadedBy(npuPath) }
     }
+
+    /** Bibliotheksstand je erzeugtem Backend; Backends, die niemand mehr hält, fallen heraus. */
+    private val backendLibraries = Collections.synchronizedMap(WeakHashMap<InferenceBackend, String>())
+
+    /** Fingerabdruck der Bibliotheken, die ein jetzt erzeugtes Backend lädt (`""` ohne NPU-Pfad, [UNKNOWN_LIBRARIES] bei Lesefehler). */
+    private fun librariesLoadedBy(npuPath: String?): String =
+        if (npuPath == null) "" else try {
+            npuLibraries.fingerprint().orEmpty()
+        } catch (e: Exception) {
+            eventLog.log(ServerLog.Level.WARN, "NPU-Bibliotheken nicht lesbar, Stand unbekannt", e)
+            UNKNOWN_LIBRARIES
+        }
 
     /** Lebt so lange wie der Prozess. Service und Oberfläche steuern den Server darüber. */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -108,7 +124,13 @@ class AppContainer(context: Context) {
         thermal = thermalMonitor.level,
         availableMemoryBytes = { deviceInfo.availableMemoryBytes() },
         profiles = profiles,
+        usedLibraries = { backendLibraries[it] ?: UNKNOWN_LIBRARIES },
     )
+
+    private companion object {
+        /** Passt zu keinem echten Fingerabdruck: Die Oberfläche empfiehlt dann neu messen. */
+        const val UNKNOWN_LIBRARIES = "?"
+    }
 }
 
 class PocketNodeApp : Application() {

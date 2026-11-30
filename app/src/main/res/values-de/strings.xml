@@ -166,4 +166,5 @@
     <string name="npu_warning_title">Nur vertrauenswürdige Bibliotheken verwenden</string>
     <string name="npu_warning_text">NPU-Bibliotheken laufen mit allen Rechten dieser App, auch mit Zugriff auf den API-Key. Verwende nur Dateien aus dem SDK des Chipherstellers.</string>
     <string name="npu_warning_continue">Verstanden, Dateien wählen</string>
+    <string name="npu_msg_failed">Die Bibliotheken konnten nicht gelesen oder geändert werden. Einzelheiten stehen im Protokoll.</string>
 </resources>

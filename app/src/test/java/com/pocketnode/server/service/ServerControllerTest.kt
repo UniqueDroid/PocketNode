@@ -75,6 +75,7 @@ class ServerControllerTest {
 
     private fun controller(
         profiles: ProfileCoordinator? = null,
+        usedLibraries: (InferenceBackend) -> String = { "" },
         backendFactory: () -> InferenceBackend = { backend },
     ): ServerController =
         ServerController(
@@ -83,6 +84,7 @@ class ServerControllerTest {
             thermal = thermal,
             availableMemoryBytes = { freeMemory },
             profiles = profiles,
+            usedLibraries = usedLibraries,
         )
             .also { controllers += it }
 
@@ -91,6 +93,8 @@ class ServerControllerTest {
     private fun profileStore() = ProfileStore(File(dir, "files"), File(dir, "cache"), { emptyList() }, ServerLog { _, _, _ -> })
 
     /** Unbekanntes Gerät ohne GPU und NPU: die Optimierung misst nur die CPU mit 2 Threads. */
+    private val recordedLibraries = mutableListOf<String>()
+
     private fun coordinator(store: ProfileStore = profileStore()) = ProfileCoordinator(
         store = store,
         identity = pixel,
@@ -103,6 +107,7 @@ class ServerControllerTest {
         today = { "2026-11-30" },
         log = ServerLog { _, _, _ -> },
         recommendedThreads = { 2 },
+        recordFingerprint = { recordedLibraries += it },
     )
 
     private fun health(port: Int) = get(port, "/health", key = null).body()
@@ -476,6 +481,38 @@ class ServerControllerTest {
         assertEquals(OptimizationProblem.CANCELLED, profiles.status.value.lastProblem)
         controller.awaitStatus { (it as? ServerStatus.Running)?.engine?.optimizing == false }
         assertTrue("\"profile\":\"none\"" in health(port))
+    }
+
+    @Test
+    fun `a manual run on the running server records the libraries of the backend from server start`() = runBlocking {
+        val started = FakeBackend()
+        backend = started
+        val libraries = mutableMapOf<InferenceBackend, String>(started to "alt")
+        val port = freePort()
+        settings.update { it.copy(port = port) }
+        val profiles = coordinator()
+        // Nach dem Serverstart ändern sich die Bibliotheken: ein neues Backend würde "neu" melden, dieses nicht.
+        val controller = controller(profiles = profiles, usedLibraries = { libraries.getValue(it) })
+        controller.start()
+        libraries[FakeBackend()] = "neu"
+
+        assertNotNull(controller.startOptimization("m1")).join()
+
+        // Auch die automatische Messung beim Serverstart (unbekanntes Gerät) merkt sich nur den Stand von dort.
+        assertTrue(recordedLibraries.isNotEmpty() && recordedLibraries.all { it == "alt" }, recordedLibraries.toString())
+    }
+
+    @Test
+    fun `a standalone manual run records the libraries of its own fresh backend`() = runBlocking {
+        val fresh = FakeBackend()
+        backend = fresh
+        val libraries = mutableMapOf<InferenceBackend, String>(fresh to "neu")
+        val profiles = coordinator()
+        val controller = controller(profiles = profiles, usedLibraries = { libraries.getValue(it) })
+
+        assertNotNull(controller.startOptimization("m1")).join()
+
+        assertEquals(listOf("neu"), recordedLibraries)
     }
 
     @Test

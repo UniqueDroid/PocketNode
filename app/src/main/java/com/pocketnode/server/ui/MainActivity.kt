@@ -32,6 +32,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pocketnode.server.AppContainer
 import com.pocketnode.server.LocalNetworkAccess
 import com.pocketnode.server.diagnosis.TestChatClient
+import com.pocketnode.server.profile.NpuLibraryStore
 import com.pocketnode.server.hardware.BatteryExemption
 import com.pocketnode.server.R
 import com.pocketnode.server.container
@@ -80,7 +81,7 @@ class MainActivity : ComponentActivity() {
                 listNpu = { app.npuLibraries.list() },
                 importNpuFile = { name, input -> app.npuLibraries.import(name, input) },
                 removeAllNpu = { app.npuLibraries.removeAll() },
-                npuFingerprint = { app.npuLibraries.fingerprint() },
+                npuFingerprint = { NpuLibraryStore.fingerprintOf(it) },
                 prefs = app.diagnosisPrefs,
             )
             ModelsViewModel::class.java -> ModelsViewModel(

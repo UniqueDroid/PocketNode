@@ -14,6 +14,7 @@ import com.pocketnode.server.profile.NpuLibrary
 import com.pocketnode.server.profile.ProfileSource
 import com.pocketnode.server.profile.ProfileStatus
 import com.pocketnode.server.service.ServerStatus
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -60,6 +61,9 @@ sealed interface NpuMessage {
     data class Added(val count: Int) : NpuMessage
     data class Rejected(val problem: NpuImportProblem) : NpuMessage
     data object Removed : NpuMessage
+
+    /** Lesen oder Löschen der Bibliotheken scheiterte (Einzelheiten im Protokoll). */
+    data object Failed : NpuMessage
 }
 
 /** Kleine Merkzettel der Diagnose. */
@@ -99,7 +103,7 @@ class DiagnosisViewModel(
     private val listNpu: () -> List<NpuLibrary> = { emptyList() },
     private val importNpuFile: (String, InputStream) -> NpuImport = { _, _ -> NpuImport.Rejected(NpuImportProblem.READ_FAILED) },
     private val removeAllNpu: () -> Unit = {},
-    private val npuFingerprint: () -> String? = { null },
+    private val npuFingerprint: (List<NpuLibrary>) -> String? = { null },
     private val prefs: DiagnosisPrefs = MemoryDiagnosisPrefs(),
     private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
@@ -176,37 +180,56 @@ class DiagnosisViewModel(
                 }
             }
             val rejected = results.filterIsInstance<NpuImport.Rejected>().firstOrNull()
-            refreshNpu()
+            val refreshed = refreshNpu()
             mutableNpuMessage.value = rejected?.let { NpuMessage.Rejected(it.problem) }
-                ?: NpuMessage.Added(mutableNpuLibraries.value.size)
+                ?: if (refreshed) NpuMessage.Added(mutableNpuLibraries.value.size) else NpuMessage.Failed
         }
     }
 
     fun removeNpu() {
         viewModelScope.launch {
-            withContext(io) { npuLock.withLock { removeAllNpu() } }
-            refreshNpu()
-            mutableNpuMessage.value = NpuMessage.Removed
+            val removed = try {
+                withContext(io) { npuLock.withLock { removeAllNpu() } }
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log.log(ServerLog.Level.WARN, "NPU-Bibliotheken nicht entfernt", e)
+                false
+            }
+            val refreshed = refreshNpu()
+            mutableNpuMessage.value = if (removed && refreshed) NpuMessage.Removed else NpuMessage.Failed
         }
     }
 
-    /** Liest Liste und Fingerabdruck (blockierend, deshalb auf [io]) und vergleicht mit dem vom Koordinator gemerkten Stand. */
-    private suspend fun refreshNpu() {
+    /**
+     * Liest die Liste einmal (blockierend, deshalb auf [io]), leitet den Fingerabdruck daraus ab und vergleicht ihn
+     * mit dem vom Koordinator gemerkten Stand. Ein Lesefehler lässt den alten Stand stehen. `false` bei Fehler.
+     */
+    private suspend fun refreshNpu(): Boolean = try {
         val (libraries, changed) = withContext(io) {
             npuLock.withLock {
                 val libraries = listNpu()
-                val current = npuFingerprint().orEmpty()
+                val current = npuFingerprint(libraries).orEmpty()
                 val recorded = prefs.recordedFingerprint
                 libraries to (recorded != null && recorded != current)
             }
         }
         mutableNpuLibraries.value = libraries
         mutableNpuChanged.value = changed
+        true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        log.log(ServerLog.Level.WARN, "NPU-Bibliotheken nicht lesbar", e)
+        false
     }
 
     init {
         viewModelScope.launch {
-            var wasRunning = true // erster Zustand zählt wie „Lauf beendet“: einmal Liste und Vergleich lesen
+            // Einmal sofort lesen, auch wenn gerade eine Optimierung läuft; danach nach jedem Laufende.
+            if (!refreshNpu()) mutableNpuMessage.value = NpuMessage.Failed
+            var wasRunning = profile.value.optimizing != null
             profile.collect { status ->
                 val running = status.optimizing != null
                 // Der Koordinator merkt den Fingerabdruck vor dem Ende des Laufs; hier wird nur neu verglichen.

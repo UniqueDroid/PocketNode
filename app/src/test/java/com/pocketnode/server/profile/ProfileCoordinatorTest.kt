@@ -39,7 +39,8 @@ class ProfileCoordinatorTest {
     )
 
     /** Ohne GPU-Bibliotheken und NPU: genau ein CPU-Kandidat. */
-    private var fingerprintRecorded = 0
+    private val recordedFingerprints = mutableListOf<String>()
+    private val fingerprintRecorded get() = recordedFingerprints.size
 
     private fun coordinator(store: ProfileStore = store(), litertlm: String = "0.20.0") = ProfileCoordinator(
         store = store,
@@ -53,7 +54,7 @@ class ProfileCoordinatorTest {
         today = { "2026-11-30" },
         log = log,
         recommendedThreads = { 3 },
-        recordFingerprint = { fingerprintRecorded++ },
+        recordFingerprint = { recordedFingerprints += it },
     )
 
     private fun engine(backend: FakeBackend = FakeBackend()) = EngineManager(backend, InMemoryModelCatalog(listOf(model)))
@@ -244,6 +245,14 @@ class ProfileCoordinatorTest {
     }
 
     @Test
+    fun `fingerprint hook gets the libraries the run used`() = runBlocking {
+        val coordinator = coordinator()
+        coordinator.optimize(coordinator.optimizerFor(engine()), model, automatic = false, librariesFingerprint = "alt")
+        coordinator.optimize(coordinator.optimizerFor(engine()), model, automatic = false)
+        assertEquals(listOf("alt", ""), recordedFingerprints)
+    }
+
+    @Test
     fun `fingerprint hook does not run after too warm, all failed, cancel or an error`() = runBlocking {
         val warm = coordinator()
         assertIs<OptimizationResult.TooWarm>(warm.optimize(warm.optimizerFor(engine(), ThermalLevel.SEVERE), model, automatic = true))
@@ -271,7 +280,7 @@ class ProfileCoordinatorTest {
             store = store(), identity = pixel, capabilities = HardwareCapabilities(File(dir, "npu"), vendorLibDirs = emptyList()),
             threadOptions = listOf(4), litertlmVersion = "0.20.0", ramMb = 12000, androidApi = 36, appVersion = "0.1.0",
             today = { "2026-11-30" }, log = log, recommendedThreads = { 3 },
-            recordFingerprint = { error("kaputt") },
+            recordFingerprint = { _ -> error("kaputt") },
         )
         assertIs<OptimizationResult.Done>(coordinator.optimize(coordinator.optimizerFor(engine()), model, automatic = false))
         assertEquals(ProfileSource.MEASURED, coordinator.status.value.source)

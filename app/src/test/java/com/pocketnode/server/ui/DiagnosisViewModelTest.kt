@@ -156,6 +156,9 @@ class DiagnosisViewModelTest {
     private val serverStatus = MutableStateFlow<ServerStatus>(ServerStatus.Stopped)
     private val npuFiles = mutableListOf<NpuLibrary>()
     private var fingerprint: String? = null
+    private var listFails = false
+    private var removeFails = false
+    private var fingerprintFails = false
     private var importResult: (String) -> NpuImport = { name ->
         npuFiles += NpuLibrary(name, 10, "ab".repeat(32))
         fingerprint = npuFiles.joinToString { it.sha256 + it.name }
@@ -166,16 +169,16 @@ class DiagnosisViewModelTest {
 
     private fun profileVm() = DiagnosisViewModel(
         ask = { answer() },
-        log = ServerLog { _, _, _ -> },
+        log = ServerLog { level, message, _ -> logLines += level to message },
         profile = profile,
         serverStatus = serverStatus,
         startOptimization = { started++ },
         cancelOptimization = { cancelled++ },
         exportFile = { exported },
-        listNpu = { npuFiles.toList() },
+        listNpu = { if (listFails) throw java.io.IOException("weg"); npuFiles.toList() },
         importNpuFile = { name, _ -> importResult(name) },
-        removeAllNpu = { npuFiles.clear(); fingerprint = null },
-        npuFingerprint = { fingerprint },
+        removeAllNpu = { if (removeFails) throw java.io.IOException("gesperrt"); npuFiles.clear(); fingerprint = null },
+        npuFingerprint = { _ -> if (fingerprintFails) throw java.io.IOException("unlesbar"); fingerprint },
         prefs = prefs,
         io = io,
     )
@@ -334,5 +337,52 @@ class DiagnosisViewModelTest {
         assertTrue(isWinner(cpu4, EngineChoice(Accelerator.CPU, 4, 0.8)))
         assertFalse(isWinner(cpu6, EngineChoice(Accelerator.CPU, 4, 0.8)))
         assertFalse(isWinner(gpu, null))
+    }
+
+    @Test
+    fun `the library list is read on creation even while a run is active`() {
+        npuFiles += NpuLibrary("a.so", 1, "00")
+        fingerprint = "lib-a"
+        prefs.recordedFingerprint = "older"
+        profile.value = noProfileStatus().copy(optimizing = OptimizationProgress(1, 3, Candidate(Accelerator.CPU, 4)))
+        val vm = profileVm()
+        assertEquals(listOf("a.so"), vm.npuLibraries.value.map { it.name })
+        assertTrue(vm.npuChanged.value)
+    }
+
+    @Test
+    fun `a library that cannot be read becomes a message instead of a crash`() {
+        listFails = true
+        val vm = profileVm()
+        assertEquals(NpuMessage.Failed, vm.npuMessage.value)
+        assertEquals(emptyList(), vm.npuLibraries.value)
+        assertTrue(logLines.any { it.first == ServerLog.Level.WARN && "NPU" in it.second }, logLines.toString())
+
+        listFails = false
+        fingerprintFails = true
+        vm.importNpu("libQnn.so") { ByteArrayInputStream(ByteArray(0)) }
+        assertEquals(NpuMessage.Failed, vm.npuMessage.value)
+    }
+
+    @Test
+    fun `a failing remove becomes a message and keeps the list`() {
+        val vm = profileVm()
+        vm.importNpu("libQnn.so") { ByteArrayInputStream(ByteArray(0)) }
+        removeFails = true
+        vm.removeNpu()
+        assertEquals(NpuMessage.Failed, vm.npuMessage.value)
+        assertEquals(1, vm.npuLibraries.value.size)
+    }
+
+    @Test
+    fun `the list is read once per refresh without a second pass`() {
+        var lists = 0
+        val vm = DiagnosisViewModel(
+            ask = { answer() }, log = ServerLog { _, _, _ -> },
+            listNpu = { lists++; emptyList() }, npuFingerprint = { null }, io = io,
+        )
+        assertEquals(1, lists)
+        vm.removeNpu()
+        assertEquals(2, lists)
     }
 }

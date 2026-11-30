@@ -160,4 +160,13 @@ class NpuLibraryStoreTest {
         s.removeAll()
         assertNull(s.fingerprint())
     }
+
+    @Test
+    fun `fingerprintOf a read list equals fingerprint`() {
+        val s = store()
+        assertNull(NpuLibraryStore.fingerprintOf(s.list()))
+        s.import("libA.so", ByteArrayInputStream(elf(0xB7, 1)))
+        s.import("libB.so", ByteArrayInputStream(elf(0xB7, 2)))
+        assertEquals(s.fingerprint(), NpuLibraryStore.fingerprintOf(s.list()))
+    }
 }

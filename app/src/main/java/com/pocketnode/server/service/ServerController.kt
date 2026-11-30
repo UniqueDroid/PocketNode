@@ -60,6 +60,11 @@ class ServerController(
     private val availableMemoryBytes: () -> Long? = { null },
     /** Geräteprofile und Engine-Optimierung. `null`: keine Profile, keine Optimierung (Verhalten vor Stufe 4). */
     private val profiles: ProfileCoordinator? = null,
+    /**
+     * Fingerabdruck der NPU-Bibliotheken, die [backend] geladen hat (zum Zeitpunkt seiner Erzeugung).
+     * Eine Optimierung merkt sich den Stand des Backends, mit dem sie wirklich gemessen hat.
+     */
+    private val usedLibraries: (InferenceBackend) -> String = { "" },
 ) {
     private val mutableStatus = MutableStateFlow<ServerStatus>(ServerStatus.Stopped)
     val status: StateFlow<ServerStatus> = mutableStatus.asStateFlow()
@@ -68,6 +73,9 @@ class ServerController(
     @Volatile
     private var server: PocketNodeServer? = null
     private var engine: EngineManager? = null
+
+    /** Bibliotheksstand des Backends von [engine] (beim Serverstart festgelegt). */
+    private var engineLibraries: String = ""
     private var jobs: List<Job> = emptyList()
 
     /** Laufende Optimierung (automatisch oder von Hand). Höchstens eine zur Zeit; gesetzt unter [optimizationLock]. */
@@ -106,8 +114,10 @@ class ServerController(
         }
         mutableStatus.value = ServerStatus.Starting
         val settings = settingsStore.current()
+        val newBackend = backendFactory()
+        val newLibraries = usedLibraries(newBackend)
         val newEngine = EngineManager(
-            backend = backendFactory(),
+            backend = newBackend,
             catalog = catalog,
             config = EngineConfig(
                 autoSwitch = settings.autoSwitch,
@@ -143,7 +153,7 @@ class ServerController(
         // damit die Engine von der ersten Anfrage an abweist. Danach wird der Gewinner geladen.
         val target = selected?.let(catalog::find) ?: catalog.list().firstOrNull()
         val autoOptimization = if (profiles != null && target != null && profiles.shouldAutoOptimize(target)) {
-            launchOptimization { runOptimization(profiles, newEngine, target, automatic = true, loadWinner = true) }
+            launchOptimization { runOptimization(profiles, newEngine, target, automatic = true, loadWinner = true, libraries = newLibraries) }
         } else {
             null
         }
@@ -163,6 +173,7 @@ class ServerController(
         }
         server = newServer
         engine = newEngine
+        engineLibraries = newLibraries
         val port = newServer.boundPort
         mutableStatus.value = ServerStatus.Running(port, newEngine.state.value)
         val mirrorJob = scope.launch {
@@ -222,11 +233,14 @@ class ServerController(
     fun startOptimization(modelId: String? = null): Job? {
         val coordinator = profiles ?: return null
         val job = launchOptimization {
-            val (target, standalone) = try {
+            val (target, standalone, libraries) = try {
                 lifecycle.withLock {
-                    engine?.let { it to false }
-                        ?: (EngineManager(backendFactory(), catalog, availableMemoryBytes = availableMemoryBytes) to true)
-                            .also { standaloneOptimization = true }
+                    engine?.let { Triple(it, false, engineLibraries) }
+                        ?: run {
+                            val backend = backendFactory()
+                            Triple(EngineManager(backend, catalog, availableMemoryBytes = availableMemoryBytes), true, usedLibraries(backend))
+                                .also { standaloneOptimization = true }
+                        }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -241,7 +255,7 @@ class ServerController(
                     log.log(ServerLog.Level.WARN, "Optimierung nicht gestartet: $reason", null)
                     return@launchOptimization
                 }
-                runOptimization(coordinator, target, file, automatic = false, loadWinner = !standalone)
+                runOptimization(coordinator, target, file, automatic = false, loadWinner = !standalone, libraries = libraries)
             } finally {
                 // Die eigene Engine ist nach exclusive entladen und wird hier verworfen.
                 if (standalone) standaloneOptimization = false
@@ -272,9 +286,11 @@ class ServerController(
         file: ModelFile,
         automatic: Boolean,
         loadWinner: Boolean,
+        /** Bibliotheksstand des Backends, mit dem gemessen wird. */
+        libraries: String,
     ) {
         val result = try {
-            coordinator.optimize(coordinator.optimizer(target, { thermal.value }, availableMemoryBytes), file, automatic)
+            coordinator.optimize(coordinator.optimizer(target, { thermal.value }, availableMemoryBytes), file, automatic, libraries)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

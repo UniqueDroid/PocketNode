@@ -146,12 +146,7 @@ class NpuLibraryStore(private val dir: File) {
     }
 
     /** Hash über alle Namen und SHA-256-Werte, `null` ohne Bibliotheken. Ändert sich mit jedem Austausch. */
-    fun fingerprint(): String? {
-        val libs = list()
-        if (libs.isEmpty()) return null
-        val text = libs.joinToString("\n") { "${it.name}:${it.sha256}" }
-        return MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).toHex()
-    }
+    fun fingerprint(): String? = fingerprintOf(list())
 
     private fun sha256Of(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
@@ -164,11 +159,18 @@ class NpuLibraryStore(private val dir: File) {
         override fun write(b: ByteArray, off: Int, len: Int) = digest.update(b, off, len)
     }
 
-    private fun ByteArray.toHex() = joinToString("") { "%02x".format(it) }
+    companion object {
+        /** Fingerabdruck einer schon gelesenen Liste (ohne die Dateien noch einmal zu hashen); `null` ohne Bibliotheken. */
+        fun fingerprintOf(libs: List<NpuLibrary>): String? {
+            if (libs.isEmpty()) return null
+            val text = libs.joinToString("\n") { "${it.name}:${it.sha256}" }
+            return MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).toHex()
+        }
 
-    private companion object {
-        const val HEADER_BYTES = 20
-        const val BUFFER_BYTES = 64 * 1024
-        const val MAX_ENTRY_BYTES = 512L * 1024 * 1024
+        private fun ByteArray.toHex() = joinToString("") { "%02x".format(it) }
+
+        private const val HEADER_BYTES = 20
+        private const val BUFFER_BYTES = 64 * 1024
+        private const val MAX_ENTRY_BYTES = 512L * 1024 * 1024
     }
 }

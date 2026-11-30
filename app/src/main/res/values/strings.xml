@@ -168,4 +168,5 @@
     <string name="npu_warning_title">Only use trusted libraries</string>
     <string name="npu_warning_text">NPU libraries run with all permissions of this app, including access to the API key. Only use files from the chip vendor\'s SDK.</string>
     <string name="npu_warning_continue">Understood, choose files</string>
+    <string name="npu_msg_failed">The libraries could not be read or changed. Details are in the log.</string>
 </resources>

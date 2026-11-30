@@ -80,10 +80,11 @@ class ProfileCoordinator(
     /** Empfohlene Thread-Zahl, wenn GPU oder CPU von Hand gewählt sind und kein Profil Threads vorgibt. */
     private val recommendedThreads: () -> Int,
     /**
-     * Wird nach jeder gespeicherten erfolgreichen Messung genau einmal aufgerufen (automatisch und von Hand),
-     * z. B. um den Fingerabdruck der NPU-Bibliotheken zu merken. Ein Fehler darin bricht die Optimierung nicht ab.
+     * Wird nach jeder gespeicherten erfolgreichen Messung genau einmal aufgerufen (automatisch und von Hand)
+     * und bekommt den Bibliotheksstand, mit dem gemessen wurde (Parameter `librariesFingerprint` von [optimize]).
+     * Ein Fehler darin bricht die Optimierung nicht ab.
      */
-    private val recordFingerprint: suspend () -> Unit = {},
+    private val recordFingerprint: suspend (String) -> Unit = {},
 ) {
     /** Zwischengespeicherte Profile; das lokale wird nach jeder gespeicherten Messung neu gelesen. */
     private class Profiles(val local: DeviceProfile?, val bundled: List<DeviceProfile>)
@@ -152,7 +153,13 @@ class ProfileCoordinator(
      * [AttemptOutcome.CANCELLED]. Jeder andere Abbruch (Stopp oder Neustart des Servers) stellt den Eintrag
      * von vorher wieder her: Der Versuch zählt nicht, die Messung läuft beim nächsten Start erneut.
      */
-    suspend fun optimize(optimizer: EngineOptimizer, file: ModelFile, automatic: Boolean): OptimizationResult {
+    suspend fun optimize(
+        optimizer: EngineOptimizer,
+        file: ModelFile,
+        automatic: Boolean,
+        /** Fingerabdruck der NPU-Bibliotheken, die das Backend dieser Messung geladen hat (`""` = keine). */
+        librariesFingerprint: String = "",
+    ): OptimizationResult {
         val run = Run(currentCoroutineContext()[Job])
         check(running.compareAndSet(null, run)) { "Es läuft bereits eine Optimierung" }
         val name = file.fileName
@@ -183,7 +190,7 @@ class ProfileCoordinator(
                     profiles = Profiles(store.local(), profiles.bundled)
                     publish(result.measurement, problem = null)
                     try {
-                        recordFingerprint()
+                        recordFingerprint(librariesFingerprint)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
