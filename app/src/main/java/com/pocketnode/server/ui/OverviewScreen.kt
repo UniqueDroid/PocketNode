@@ -71,7 +71,7 @@ fun OverviewScreen(viewModel: OverviewViewModel, modifier: Modifier = Modifier) 
         if (current.fallbackNotice) {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
                 Text(
-                    stringResource(R.string.overview_fallback),
+                    stringResource(R.string.overview_fallback, current.requestedAccelerator.orEmpty(), current.accelerator.orEmpty()),
                     modifier = Modifier.padding(12.dp),
                     color = MaterialTheme.colorScheme.onErrorContainer,
                 )

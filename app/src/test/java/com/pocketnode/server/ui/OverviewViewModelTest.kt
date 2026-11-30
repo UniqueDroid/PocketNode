@@ -41,17 +41,36 @@ class OverviewViewModelTest {
         assertEquals("pn-key", state.apiKey)
     }
 
+    private fun running(loaded: Accelerator, requested: Accelerator) = ServerStatus.Running(
+        8080,
+        EngineState(loaded = LoadedModel("gemma", loaded, 4096), requestedAccelerator = requested),
+    )
+
     @Test
-    fun `fallback notice when GPU wanted and CPU active`() {
-        assertTrue(overviewState(running(Accelerator.CPU), settings, device).fallbackNotice)
-        assertTrue(overviewState(running(Accelerator.CPU), settings.copy(accelerator = AcceleratorPreference.GPU), device).fallbackNotice)
-        assertFalse(overviewState(running(Accelerator.GPU), settings, device).fallbackNotice)
+    fun `fallback notice when the requested accelerator was not available`() {
+        // GPU von Hand oder „Automatisch“ ohne Profil: Die Engine fordert die GPU an, das Backend fiel auf die CPU zurück.
+        val gpu = overviewState(running(Accelerator.CPU, requested = Accelerator.GPU), settings, device)
+        assertTrue(gpu.fallbackNotice)
+        assertEquals("GPU", gpu.requestedAccelerator)
+        val npu = overviewState(running(Accelerator.CPU, requested = Accelerator.NPU), settings, device)
+        assertTrue(npu.fallbackNotice)
+        assertEquals("NPU", npu.requestedAccelerator)
+        assertFalse(overviewState(running(Accelerator.GPU, requested = Accelerator.GPU), settings, device).fallbackNotice)
         assertFalse(overviewState(running(null), settings, device).fallbackNotice)
     }
 
     @Test
+    fun `no fallback notice when the profile chose the CPU under automatic`() {
+        val state = overviewState(running(Accelerator.CPU, requested = Accelerator.CPU), settings, device)
+        assertEquals(AcceleratorPreference.AUTO, settings.accelerator)
+        assertFalse(state.fallbackNotice)
+    }
+
+    @Test
     fun `no fallback notice when CPU was chosen`() {
-        val state = overviewState(running(Accelerator.CPU), settings.copy(accelerator = AcceleratorPreference.CPU), device)
+        val state = overviewState(
+            running(Accelerator.CPU, requested = Accelerator.CPU), settings.copy(accelerator = AcceleratorPreference.CPU), device,
+        )
         assertFalse(state.fallbackNotice)
     }
 

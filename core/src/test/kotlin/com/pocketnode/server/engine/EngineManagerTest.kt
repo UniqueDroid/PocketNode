@@ -397,6 +397,24 @@ class EngineManagerTest {
     }
 
     @Test
+    fun `state records the requested accelerator next to the loaded one`() = runTest {
+        // Die GPU fehlt: Das Backend fällt auf die CPU zurück. Die Übersicht vergleicht Anforderung und Ergebnis.
+        val backend = FakeBackend(supported = setOf(Accelerator.CPU))
+        val manager = EngineManager(
+            backend,
+            catalog,
+            EngineConfig(preferred = Accelerator.GPU, cpuThreads = 4),
+            choiceFor = { file -> if (file.id == "m1") EngineChoice(Accelerator.CPU, 6, 1.2) else null },
+        )
+        manager.load("m1")
+        assertEquals(Accelerator.CPU, manager.state.value.requestedAccelerator)
+        assertEquals(Accelerator.CPU, manager.state.value.loaded?.accelerator)
+        manager.load("m2")
+        assertEquals(Accelerator.GPU, manager.state.value.requestedAccelerator)
+        assertEquals(Accelerator.CPU, manager.state.value.loaded?.accelerator)
+    }
+
+    @Test
     fun `profile memory factor is used for the memory check`() = runTest {
         // klein braucht mit Faktor 1,2 1712 MiB, mit Faktor 3,0 3512 MiB. Frei: 2000 MiB.
         val withDefault = EngineManager(FakeBackend(), bigCatalog, availableMemoryBytes = { 2000 * mib })

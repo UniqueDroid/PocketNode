@@ -12,7 +12,6 @@ import com.pocketnode.server.profile.ProfileSource
 import com.pocketnode.server.profile.ProfileStatus
 import kotlinx.coroutines.flow.MutableStateFlow
 import com.pocketnode.server.service.ServerStatus
-import com.pocketnode.server.settings.AcceleratorPreference
 import com.pocketnode.server.settings.Settings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -55,8 +54,10 @@ data class OverviewUiState(
     val modelId: String?,
     /** "GPU" oder "CPU", aus dem tatsächlich geladenen Modell. */
     val accelerator: String?,
-    /** GPU war gewünscht, gerechnet wird auf der CPU. */
+    /** Die Engine forderte [requestedAccelerator] an, das Backend lud das Modell auf einem anderen Beschleuniger. */
     val fallbackNotice: Boolean,
+    /** "GPU", "NPU" oder "CPU": der für das geladene Modell angeforderte Beschleuniger. */
+    val requestedAccelerator: String? = null,
     val tokensPerSecond: Double?,
     val queue: Int,
     val loading: String?,
@@ -96,7 +97,9 @@ fun overviewState(
         addresses = if (running == null) emptyList() else ordered.map { "http://${it.ip}:${running.port}" },
         modelId = loaded?.id,
         accelerator = loaded?.accelerator?.name,
-        fallbackNotice = loaded?.accelerator == Accelerator.CPU && settings.accelerator != AcceleratorPreference.CPU,
+        // Nur wenn das Backend ausgewichen ist: Wählt das Profil unter „Automatisch“ die CPU, ist das kein Rückfall.
+        fallbackNotice = loaded != null && engine.requestedAccelerator != null && loaded.accelerator != engine.requestedAccelerator,
+        requestedAccelerator = engine?.requestedAccelerator?.takeIf { loaded != null }?.name,
         tokensPerSecond = engine?.lastTokensPerSecond,
         queue = engine?.waiting ?: 0,
         loading = engine?.loading,

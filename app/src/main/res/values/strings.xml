@@ -31,7 +31,7 @@
     <string name="overview_queue">Queue %1$d</string>
     <string name="overview_ram" formatted="true">RAM free: %1$.1f / %2$.1f GB</string>
     <string name="overview_soc">Chip: %1$s</string>
-    <string name="overview_fallback">GPU not available, running on the CPU</string>
+    <string name="overview_fallback">%1$s not available, running on the %2$s</string>
     <string name="overview_last_error">Last error: %1$s</string>
     <string name="overview_auth_off">Warning: authentication is off</string>
     <string name="key_title">API key</string>
@@ -56,7 +56,7 @@
     <string name="settings_port_save">Save</string>
     <string name="settings_port_invalid">Port must be between 1024 and 65535</string>
     <string name="settings_accelerator">Accelerator</string>
-    <string name="settings_acc_auto">Automatic (GPU, CPU fallback)</string>
+    <string name="settings_acc_auto">Automatic (device profile)</string>
     <string name="settings_acc_gpu">GPU</string>
     <string name="settings_acc_cpu">CPU</string>
     <string name="settings_auto_switch">Switch models on request</string>

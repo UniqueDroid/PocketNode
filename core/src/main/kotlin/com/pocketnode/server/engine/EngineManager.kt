@@ -49,6 +49,11 @@ data class EngineState(
     val finished: Long = 0,
     /** true, solange [EngineManager.exclusive] läuft oder darauf wartet. Anfragen werden dann abgewiesen. */
     val optimizing: Boolean = false,
+    /**
+     * Beschleuniger, den die Engine für [loaded] angefordert hat (Profilwahl, Einstellung oder Vorgabe). Weicht
+     * [LoadedModel.accelerator] davon ab, ist das Backend ausgewichen. Nur zusammen mit [loaded] aussagekräftig.
+     */
+    val requestedAccelerator: Accelerator? = null,
 )
 
 /**
@@ -247,12 +252,13 @@ class EngineManager(
         try {
             if (mutableState.value.loaded != null) backend.unload()
             mutableState.update { it.copy(loaded = null, loading = file.id) }
+            val requested = choice?.accelerator ?: config.preferred
             val model = backend.load(
                 file,
-                choice?.accelerator ?: config.preferred,
+                requested,
                 choice?.cpuThreads ?: config.cpuThreads,
             )
-            mutableState.update { it.copy(loaded = model, loading = null, lastError = null) }
+            mutableState.update { it.copy(loaded = model, loading = null, lastError = null, requestedAccelerator = requested) }
             lastGoodModel = model.id
             return model
         } catch (e: CancellationException) {

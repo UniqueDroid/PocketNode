@@ -30,7 +30,7 @@
     <string name="overview_queue">Warteschlange %1$d</string>
     <string name="overview_ram" formatted="true">RAM frei: %1$.1f / %2$.1f GB</string>
     <string name="overview_soc">Chip: %1$s</string>
-    <string name="overview_fallback">GPU nicht verfügbar, rechnet auf der CPU</string>
+    <string name="overview_fallback">%1$s nicht verfügbar, rechnet auf der %2$s</string>
     <string name="overview_last_error">Letzter Fehler: %1$s</string>
     <string name="overview_auth_off">Achtung: Authentifizierung ist aus</string>
     <string name="key_title">API-Key</string>
@@ -55,7 +55,7 @@
     <string name="settings_port_save">Speichern</string>
     <string name="settings_port_invalid">Der Port muss zwischen 1024 und 65535 liegen</string>
     <string name="settings_accelerator">Beschleuniger</string>
-    <string name="settings_acc_auto">Automatisch (GPU, Rückfall auf CPU)</string>
+    <string name="settings_acc_auto">Automatisch (Geräteprofil)</string>
     <string name="settings_acc_gpu">GPU</string>
     <string name="settings_acc_cpu">CPU</string>
     <string name="settings_auto_switch">Modell bei Anfrage wechseln</string>
