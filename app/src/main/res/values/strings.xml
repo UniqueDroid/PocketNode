@@ -108,4 +108,11 @@
     <string name="diag_log_empty">No entries yet.</string>
     <string name="yes">yes</string>
     <string name="no">no</string>
+    <string name="diag_test_title">Test model</string>
+    <string name="diag_test_prompt">Question</string>
+    <string name="diag_test_send">Send</string>
+    <string name="diag_test_stop">Stop</string>
+    <string name="diag_test_metrics" formatted="true">HTTP %1$d · model %2$s · first token %3$s ms · total %4$.1f s · %5$s tokens · %6$s tokens/s</string>
+    <string name="diag_test_not_running">Server is not running. Start it on the overview.</string>
+    <string name="diag_test_error">HTTP %1$s · %2$s: %3$s</string>
 </resources>

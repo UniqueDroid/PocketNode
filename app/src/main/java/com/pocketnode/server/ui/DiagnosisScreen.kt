@@ -11,6 +11,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
+import java.util.Locale
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -38,7 +42,7 @@ import java.time.ZoneId
 
 /** Geräteprofil und Protokoll, zum Kopieren in einen Fehlerbericht. */
 @Composable
-fun DiagnosisScreen(modifier: Modifier = Modifier) {
+fun DiagnosisScreen(viewModel: DiagnosisViewModel, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val app = context.container
     val entries by app.eventLog.entries.collectAsStateWithLifecycle()
@@ -73,6 +77,7 @@ fun DiagnosisScreen(modifier: Modifier = Modifier) {
                 profile.forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
             }
         }
+        TestChatCard(viewModel)
         // Stufe 4: Hier kommt der NPU-Test hin.
         OutlinedButton(onClick = {
             val text = (profile + "" + log).joinToString("\n")
@@ -86,6 +91,55 @@ fun DiagnosisScreen(modifier: Modifier = Modifier) {
                 fontFamily = FontFamily.Monospace,
                 style = MaterialTheme.typography.bodySmall,
             )
+        }
+    }
+}
+
+/** Eine Frage über die eigene API, Antwort live, darunter Messwerte oder der Fehler. */
+@Composable
+private fun TestChatCard(viewModel: DiagnosisViewModel) {
+    val state by viewModel.testChat.collectAsStateWithLifecycle()
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(stringResource(R.string.diag_test_title), style = MaterialTheme.typography.titleMedium)
+            OutlinedTextField(
+                value = state.prompt,
+                onValueChange = viewModel::setPrompt,
+                label = { Text(stringResource(R.string.diag_test_prompt)) },
+                minLines = 2,
+                maxLines = 5,
+                enabled = !state.running,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (state.running) {
+                OutlinedButton(onClick = viewModel::stop) { Text(stringResource(R.string.diag_test_stop)) }
+            } else {
+                Button(onClick = viewModel::send, enabled = state.prompt.isNotBlank()) { Text(stringResource(R.string.diag_test_send)) }
+            }
+            if (state.answer.isNotEmpty()) {
+                SelectionContainer { Text(state.answer, style = MaterialTheme.typography.bodyMedium) }
+            }
+            if (state.running) LinearProgressIndicator(Modifier.fillMaxWidth())
+            state.metrics?.let { m ->
+                val dash = "–"
+                Text(
+                    stringResource(
+                        R.string.diag_test_metrics,
+                        m.httpStatus,
+                        m.model ?: dash,
+                        m.firstTokenMs?.toString() ?: dash,
+                        m.totalMs / 1000.0,
+                        m.completionTokens?.toString() ?: dash,
+                        m.tokensPerSecond?.let { String.format(Locale.getDefault(), "%.1f", it) } ?: dash,
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            state.error?.let { e ->
+                val text = if (e.code == "server_not_running") stringResource(R.string.diag_test_not_running)
+                else stringResource(R.string.diag_test_error, e.httpStatus?.toString() ?: "–", e.code, e.message)
+                Text(text, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
         }
     }
 }

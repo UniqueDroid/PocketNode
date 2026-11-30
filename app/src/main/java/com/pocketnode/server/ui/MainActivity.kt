@@ -31,6 +31,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pocketnode.server.AppContainer
 import com.pocketnode.server.LocalNetworkAccess
+import com.pocketnode.server.diagnosis.TestChatClient
 import com.pocketnode.server.hardware.BatteryExemption
 import com.pocketnode.server.R
 import com.pocketnode.server.container
@@ -66,6 +67,10 @@ class MainActivity : ComponentActivity() {
                     BatteryExemption.askOnce(appContext)
                 },
                 stopServer = { PocketNodeService.stop(appContext) },
+            )
+            DiagnosisViewModel::class.java -> DiagnosisViewModel(
+                ask = TestChatClient({ app.settingsStore.current() })::ask,
+                log = app.eventLog,
             )
             ModelsViewModel::class.java -> ModelsViewModel(
                 catalog = app.catalog,
@@ -128,7 +133,7 @@ private fun PocketNodeUi(factory: ViewModelProvider.Factory) {
             Tab.Overview -> OverviewScreen(viewModel(factory = factory), modifier)
             Tab.Models -> ModelsScreen(viewModel(factory = factory), modifier)
             Tab.Settings -> SettingsScreen(viewModel(factory = factory), modifier)
-            Tab.Diagnosis -> DiagnosisScreen(modifier)
+            Tab.Diagnosis -> DiagnosisScreen(viewModel(factory = factory), modifier)
         }
     }
 }

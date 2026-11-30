@@ -28,4 +28,13 @@ class ManifestTest {
         val service = File("src/main/java/com/pocketnode/server/service/PocketNodeService.kt").readText()
         assertTrue("R.drawable.ic_stat_pocketnode" in service)
     }
+
+    @Test
+    fun `cleartext http is allowed only to localhost for the test chat`() {
+        assertTrue("android:networkSecurityConfig=\"@xml/network_security_config\"" in manifest)
+        val config = File("src/main/res/xml/network_security_config.xml").readText()
+        assertTrue(Regex("<base-config[^>]*cleartextTrafficPermitted=\"false\"").containsMatchIn(config), config)
+        assertTrue(Regex("<domain-config[^>]*cleartextTrafficPermitted=\"true\"").containsMatchIn(config), config)
+        assertTrue("<domain includeSubdomains=\"false\">127.0.0.1</domain>" in config, config)
+    }
 }

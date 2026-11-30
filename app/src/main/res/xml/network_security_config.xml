@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Der Test-Chat im Diagnose-Tab spricht den eigenen Server über http://127.0.0.1 an.
+     Unverschlüsseltes HTTP ist nur dorthin erlaubt, alles andere bleibt bei HTTPS. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+    </domain-config>
+</network-security-config>

@@ -24,6 +24,8 @@ Ergänzt [die Liste aus Stufe 2](geraetetest-stufe-2.md). Wichtig: Der erste Bui
 | 8 | Server stoppen, Telefon neu starten | Server bleibt aus | ☐ |
 | 9 | Einstellungen: „Modell im Leerlauf entladen“ auf 15 Min., 16 Minuten nichts senden | Übersicht: kein Modell geladen. Nächste Anfrage lädt es und antwortet | ☐ |
 | 10 | Tab „Diagnose“ → „Kopieren“, in eine Notiz einfügen | Geräteprofil und Protokoll mit Uhrzeit | ☐ |
+| 10a | Diagnose → „Modell testen“: eine Frage senden, während der Antwort einmal „Stopp“ testen | Antwort läuft Wort für Wort mit, darunter Messwerte; Token/s etwa wie in Schritt 6. Nach „Stopp“ ist der Server sofort wieder frei | ☐ |
+| 10b | Server stoppen, „Modell testen“ erneut senden | Meldung „Der Server läuft nicht“, kein Absturz | ☐ |
 | 11 | Bildschirm aus, 10 Minuten warten, erneut anfragen (Schritt 10 aus Stufe 2) | Antwortzeit notieren. Ein paar hundert Millisekunden Verzögerung sind normal; mehr als 2 s bitte melden | ☐ |
 | 12 | Nächsten CI-Build über diesen installieren (`adb install -r`) | Installation ohne Deinstallation, Modelle bleiben | ☐ |
 
