@@ -68,8 +68,8 @@ class MainActivity : ComponentActivity() {
                 settings = app.settingsStore.settings,
                 snapshot = { app.deviceInfo.snapshot() },
                 localNetworkGranted = { LocalNetworkAccess.isGranted(appContext) },
-                thermal = app.thermalMonitor.level,
-                batteryTempC = { app.thermalMonitor.batteryTemperatureC() },
+                heat = app.thermalMonitor.heat,
+                heatAction = app.controller.heatAction,
                 batteryOptimized = { !BatteryExemption.isExempt(appContext) },
                 profile = app.profiles.status,
                 startServer = {

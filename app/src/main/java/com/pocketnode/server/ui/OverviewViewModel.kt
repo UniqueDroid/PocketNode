@@ -6,7 +6,7 @@ import com.pocketnode.server.engine.Accelerator
 import com.pocketnode.server.hardware.DeviceSnapshot
 import com.pocketnode.server.hardware.ThermalAction
 import com.pocketnode.server.hardware.ThermalLevel
-import com.pocketnode.server.hardware.thermalAction
+import com.pocketnode.server.hardware.HeatReading
 import com.pocketnode.server.profile.OptimizationProgress
 import com.pocketnode.server.profile.ProfileSource
 import com.pocketnode.server.profile.ProfileStatus
@@ -70,7 +70,7 @@ data class OverviewUiState(
     /** Die Berechtigung „Lokales Netzwerk“ fehlt: Geräte im selben Netz erreichen den Server nicht. */
     val localNetworkWarning: Boolean = false,
     val thermalLevel: ThermalLevel = ThermalLevel.NONE,
-    /** Ab SEVERE: Der Server nimmt keine neuen Anfragen an. */
+    /** The heat guard rejects new requests or aborts running ones (level or battery temperature too high). */
     val thermalWarning: Boolean = false,
     val batteryTempC: Double? = null,
     /** Android darf die App im Hintergrund drosseln. */
@@ -85,6 +85,7 @@ fun overviewState(
     localNetworkGranted: Boolean = true,
     thermalLevel: ThermalLevel = ThermalLevel.NONE,
     batteryTempC: Double? = null,
+    heatAction: ThermalAction = ThermalAction.ADMIT,
     batteryOptimized: Boolean = false,
     profile: ProfileStatus? = null,
 ): OverviewUiState {
@@ -111,7 +112,7 @@ fun overviewState(
         authDisabled = settings.authDisabled,
         localNetworkWarning = !localNetworkGranted,
         thermalLevel = thermalLevel,
-        thermalWarning = thermalAction(thermalLevel) != ThermalAction.ADMIT,
+        thermalWarning = heatAction != ThermalAction.ADMIT,
         batteryTempC = batteryTempC,
         batteryOptimized = batteryOptimized,
         profileLine = profile?.let(::profileLine) ?: ProfileLine.None,
@@ -123,7 +124,6 @@ private const val DEVICE_REFRESH_MS = 5_000L
 private data class DevicePoll(
     val device: DeviceSnapshot,
     val localNetwork: Boolean,
-    val batteryTempC: Double?,
     val batteryOptimized: Boolean,
 )
 
@@ -132,8 +132,8 @@ class OverviewViewModel(
     settings: Flow<Settings>,
     snapshot: () -> DeviceSnapshot,
     localNetworkGranted: () -> Boolean = { true },
-    thermal: StateFlow<ThermalLevel> = MutableStateFlow(ThermalLevel.NONE),
-    batteryTempC: () -> Double? = { null },
+    heat: StateFlow<HeatReading> = MutableStateFlow(HeatReading(ThermalLevel.NONE, null)),
+    heatAction: StateFlow<ThermalAction> = MutableStateFlow(ThermalAction.ADMIT),
     batteryOptimized: () -> Boolean = { false },
     profile: StateFlow<ProfileStatus> = MutableStateFlow(noProfileStatus()),
     private val startServer: suspend () -> Unit,
@@ -142,13 +142,17 @@ class OverviewViewModel(
     /** Geräte-, Netzwerk-, Berechtigungs- und Akkudaten alle 5 s, solange jemand zuschaut. */
     private val device = flow {
         while (true) {
-            emit(DevicePoll(snapshot(), localNetworkGranted(), batteryTempC(), batteryOptimized()))
+            emit(DevicePoll(snapshot(), localNetworkGranted(), batteryOptimized()))
             delay(DEVICE_REFRESH_MS)
         }
     }.flowOn(Dispatchers.IO)
 
-    val state: StateFlow<OverviewUiState?> = combine(status, settings, device, thermal, profile) { status, settings, poll, level, profileStatus ->
-        overviewState(status, settings, poll.device, poll.localNetwork, level, poll.batteryTempC, poll.batteryOptimized, profileStatus)
+    val state: StateFlow<OverviewUiState?> = combine(status, settings, device, heat, heatAction, profile) { values ->
+        val reading = values[3] as HeatReading
+        overviewState(
+            values[0] as ServerStatus, values[1] as Settings, (values[2] as DevicePoll).device, (values[2] as DevicePoll).localNetwork,
+            reading.level, reading.batteryC, values[4] as ThermalAction, (values[2] as DevicePoll).batteryOptimized, values[5] as ProfileStatus,
+        )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     fun start() = viewModelScope.launch { startServer() }

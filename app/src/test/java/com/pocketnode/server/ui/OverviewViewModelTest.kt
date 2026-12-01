@@ -4,6 +4,7 @@ import com.pocketnode.server.engine.Accelerator
 import com.pocketnode.server.engine.EngineState
 import com.pocketnode.server.engine.LoadedModel
 import com.pocketnode.server.hardware.DeviceSnapshot
+import com.pocketnode.server.hardware.ThermalAction
 import com.pocketnode.server.hardware.ThermalLevel
 import com.pocketnode.server.hardware.NetworkAddress
 import com.pocketnode.server.service.ServerStatus
@@ -16,6 +17,7 @@ import com.pocketnode.server.profile.ProfileStatus
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class OverviewViewModelTest {
@@ -96,11 +98,16 @@ class OverviewViewModelTest {
     }
 
     @Test
-    fun `severe thermal level is flagged`() {
-        val hot = overviewState(running(Accelerator.GPU), settings, device, thermalLevel = ThermalLevel.SEVERE, batteryTempC = 41.5)
-        assertTrue(hot.thermalWarning)
-        assertEquals(41.5, hot.batteryTempC)
-        assertFalse(overviewState(running(Accelerator.GPU), settings, device, thermalLevel = ThermalLevel.MODERATE).thermalWarning)
+    fun `thermal warning follows the heat guard`() {
+        val running = running(Accelerator.GPU)
+        val severe = overviewState(running, settings, device, thermalLevel = ThermalLevel.SEVERE, batteryTempC = 41.5)
+        assertFalse(severe.thermalWarning, "SEVERE alone no longer warns")
+        assertEquals(41.5, severe.batteryTempC)
+        assertEquals(ThermalLevel.SEVERE, severe.thermalLevel)
+        assertTrue(overviewState(running, settings, device, batteryTempC = 46.0, heatAction = ThermalAction.REJECT_NEW).thermalWarning)
+        assertTrue(overviewState(running, settings, device, batteryTempC = 51.0, heatAction = ThermalAction.ABORT_RUNNING).thermalWarning)
+        assertFalse(overviewState(running, settings, device, heatAction = ThermalAction.ADMIT).thermalWarning)
+        assertNull(overviewState(running, settings, device, thermalLevel = ThermalLevel.CRITICAL, heatAction = ThermalAction.REJECT_NEW).batteryTempC)
     }
 
     private fun profileStatus(

@@ -121,7 +121,7 @@ class AppContainer(context: Context) {
         cpuThreads = { deviceInfo.recommendedThreads() },
         log = eventLog,
         scope = scope,
-        thermal = thermalMonitor.level,
+        heat = thermalMonitor.heat,
         availableMemoryBytes = { deviceInfo.availableMemoryBytes() },
         profiles = profiles,
         usedLibraries = { backendLibraries[it] ?: UNKNOWN_LIBRARIES },

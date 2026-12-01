@@ -71,7 +71,7 @@
     <string name="overview_local_network_action">App-Einstellungen öffnen</string>
     <string name="overview_thermal">Thermik: %1$s</string>
     <string name="overview_thermal_battery" formatted="true">Thermik: %1$s · Akku %2$.0f °C</string>
-    <string name="overview_thermal_paused">Gerät zu heiß. Neue Anfragen werden abgelehnt, bis es abgekühlt ist.</string>
+    <string name="overview_thermal_paused" formatted="true">Gerät zu heiß (Stufe %1$s, Akku %2$s °C). Neue Anfragen werden abgelehnt, bis es abgekühlt ist.</string>
     <string name="thermal_none">normal</string>
     <string name="thermal_light">leicht</string>
     <string name="thermal_moderate">mäßig</string>

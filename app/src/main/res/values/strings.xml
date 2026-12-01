@@ -73,7 +73,7 @@
     <string name="tagline" translatable="false">Your AI server, running locally on Android.</string>
     <string name="overview_thermal">Thermal: %1$s</string>
     <string name="overview_thermal_battery" formatted="true">Thermal: %1$s · Battery %2$.0f °C</string>
-    <string name="overview_thermal_paused">Device too hot. New requests are rejected until it cools down.</string>
+    <string name="overview_thermal_paused" formatted="true">Device too hot (level %1$s, battery %2$s °C). New requests are rejected until it cools down.</string>
     <string name="thermal_none">normal</string>
     <string name="thermal_light">light</string>
     <string name="thermal_moderate">moderate</string>

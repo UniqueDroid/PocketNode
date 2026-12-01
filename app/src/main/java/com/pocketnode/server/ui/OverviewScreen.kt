@@ -159,7 +159,8 @@ private fun ThermalLine(state: OverviewUiState) {
         ?: stringResource(R.string.overview_thermal, level)
     Text(text, color = if (state.thermalWarning) MaterialTheme.colorScheme.error else LocalContentColor.current)
     if (state.thermalWarning) {
-        Text(stringResource(R.string.overview_thermal_paused), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        val battery = state.batteryTempC?.let { "%.1f".format(it) } ?: "–"
+        Text(stringResource(R.string.overview_thermal_paused, level, battery), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
     }
 }
 
