@@ -5,6 +5,9 @@ import com.pocketnode.server.hardware.ThermalLevel
 import com.pocketnode.server.service.ServerStatus
 import kotlin.random.Random
 
+/** Which state line the server mode screen shows. */
+enum class ServerModeKind { RUNNING, STARTING, BLOCKED, FAILED, STOPPED }
+
 /** What the server mode screen shows. The UI turns it into text. */
 data class ServerModeLines(
     val address: String?,
@@ -14,8 +17,12 @@ data class ServerModeLines(
     val thermal: ThermalLevel,
     val batteryC: Double?,
     val lastTokensPerSecond: Double?,
-    val running: Boolean,
-)
+    val kind: ServerModeKind,
+    /** Why the start failed; only set for [ServerModeKind.FAILED]. */
+    val failureReason: String? = null,
+) {
+    val running: Boolean get() = kind == ServerModeKind.RUNNING
+}
 
 /**
  * Reads model, accelerator, queue and speed from the engine state exactly like the overview does.
@@ -33,7 +40,14 @@ fun serverModeLines(status: ServerStatus, address: String?, heat: HeatReading): 
         thermal = heat.level,
         batteryC = heat.batteryC,
         lastTokensPerSecond = engine?.lastTokensPerSecond,
-        running = running != null,
+        kind = when (status) {
+            is ServerStatus.Running -> ServerModeKind.RUNNING
+            ServerStatus.Starting -> ServerModeKind.STARTING
+            ServerStatus.BlockedByOptimization -> ServerModeKind.BLOCKED
+            is ServerStatus.Failed -> ServerModeKind.FAILED
+            ServerStatus.Stopped -> ServerModeKind.STOPPED
+        },
+        failureReason = (status as? ServerStatus.Failed)?.reason,
     )
 }
 
@@ -66,21 +80,34 @@ class ExitGesture(private val nowMs: () -> Long) {
 }
 
 /**
- * Opens server mode automatically at most once per server run. The flag lives in memory only and is reset
- * when the server is seen stopped, so leaving server mode does not reopen it immediately.
+ * Opens server mode automatically at most once per server run. The flag lives in memory only. Only a real stop
+ * ([ServerStatus.Stopped] or [ServerStatus.Failed]) starts a new run: a restart passes through Starting and does
+ * not reopen, and leaving server mode does not reopen it either.
  */
 class ServerModeAutoOpen {
     private var opened = false
 
-    /** Call with the current state while the main screen is visible; true means: open server mode now. */
+    /**
+     * Call with the current state while the main screen is visible; true means: open server mode now.
+     * [batteryExempt]: without the battery-optimization exemption nothing opens, so the exemption dialog and the
+     * overview card stay visible; the check is repeated on later calls.
+     */
     @Synchronized
-    fun shouldOpen(serverRunning: Boolean, settingOn: Boolean): Boolean {
-        if (!serverRunning) {
-            opened = false
-            return false
+    fun shouldOpen(status: ServerStatus, settingOn: Boolean, batteryExempt: Boolean): Boolean {
+        when (status) {
+            ServerStatus.Stopped, is ServerStatus.Failed -> opened = false
+            ServerStatus.Starting, ServerStatus.BlockedByOptimization -> Unit
+            is ServerStatus.Running -> {
+                if (!settingOn) {
+                    // Turning the setting on later must not open the current run; it waits for the next real start.
+                    opened = true
+                    return false
+                }
+                if (opened || !batteryExempt) return false
+                opened = true
+                return true
+            }
         }
-        if (!settingOn || opened) return false
-        opened = true
-        return true
+        return false
     }
 }

@@ -23,6 +23,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.double
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -67,6 +68,23 @@ class ModuleTest {
         assertEquals("ok", body.getValue("status").jsonPrimitive.content)
         assertEquals("m1", body.getValue("model").jsonPrimitive.content)
         assertEquals("gpu", body.getValue("accelerator").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `health reports battery temperature and heat action`() {
+        ApiFixture(batteryC = { 46.0 }, heat = { "reject_new" }).run {
+            val body = client.get("/health").json()
+            assertEquals(46.0, body.getValue("battery_c").jsonPrimitive.double)
+            assertEquals("reject_new", body.getValue("heat").jsonPrimitive.content)
+            assertEquals("no_model", body.getValue("status").jsonPrimitive.content)
+        }
+    }
+
+    @Test
+    fun `health defaults to admit and omits an unknown battery`() = ApiFixture().run {
+        val body = client.get("/health").json()
+        assertEquals("admit", body.getValue("heat").jsonPrimitive.content)
+        assertNull(body["battery_c"])
     }
 
     @Test

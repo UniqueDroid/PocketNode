@@ -166,7 +166,7 @@ POCKETNODE_TEST_MODEL=~/pocketnode-models/granite-350m.litertlm ./gradlew :core:
 
 | Endpoint | Auth | Behaviour |
 |---|---|---|
-| `GET /health` | no | Status (`ok`, `loading`, `no_model`, `unavailable`), loaded model, active accelerator, queue length, `profile` (`bundled`, `measured`, `none`, `optimizing`) |
+| `GET /health` | no | Status (`ok`, `loading`, `no_model`, `unavailable`), loaded model, active accelerator, queue length, `thermal` level, `battery_c` (battery temperature in °C, omitted when unknown), `heat` (`admit`, `reject_new`, `abort_running`: what the heat guard currently does with requests), `profile` (`bundled`, `measured`, `none`, `optimizing`) |
 | `GET /v1/models` | Bearer | All installed models |
 | `POST /v1/chat/completions` | Bearer | JSON response, or an SSE stream with `"stream": true` |
 

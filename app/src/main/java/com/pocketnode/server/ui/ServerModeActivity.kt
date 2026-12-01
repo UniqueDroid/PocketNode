@@ -166,7 +166,17 @@ private fun ServerModeScreen(
 @Composable
 private fun ServerModeText(lines: ServerModeLines, hintVisible: Boolean, color: Color) {
     val style = androidx.compose.ui.text.TextStyle(color = color, fontSize = 12.sp)
-    Text(stringResource(if (lines.running) R.string.server_mode_running else R.string.server_mode_stopped), style = style)
+    Text(
+        when (lines.kind) {
+            ServerModeKind.RUNNING -> stringResource(R.string.server_mode_running)
+            ServerModeKind.STARTING -> stringResource(R.string.server_mode_starting)
+            ServerModeKind.BLOCKED -> stringResource(R.string.server_mode_blocked)
+            ServerModeKind.FAILED ->
+                lines.failureReason?.let { stringResource(R.string.server_mode_failed, it) } ?: stringResource(R.string.server_mode_stopped)
+            ServerModeKind.STOPPED -> stringResource(R.string.server_mode_stopped)
+        },
+        style = style,
+    )
     if (lines.running) {
         Text(lines.address ?: stringResource(R.string.server_mode_no_address), style = style)
         Text(

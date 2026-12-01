@@ -35,6 +35,8 @@ class ApiFixture(
     streamWriteTimeoutMs: Long = 30_000,
     availableMemoryBytes: () -> Long? = { null },
     profile: () -> String? = { null },
+    batteryC: () -> Double? = { null },
+    heat: () -> String = { "admit" },
 ) {
     val catalog = InMemoryModelCatalog(
         listOf(ModelFile("m1", "/models/m1.litertlm", 1), ModelFile("m2", "/models/m2.litertlm", 1)),
@@ -49,6 +51,8 @@ class ApiFixture(
         corsEnabled = { cors },
         streamWriteTimeoutMs = streamWriteTimeoutMs,
         profile = profile,
+        batteryC = batteryC,
+        heat = heat,
         log = { level, message, error -> logs += LogEntry(level, message, error) },
     )
 

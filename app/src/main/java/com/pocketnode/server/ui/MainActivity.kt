@@ -53,11 +53,12 @@ class MainActivity : ComponentActivity() {
         // Auto-open server mode only while this activity is visible (STARTED); never from the background or BootReceiver.
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                combine(app.controller.status, app.settingsStore.settings.map { it.serverModeOnStart }) { status, on ->
-                    (status is ServerStatus.Running) to on
-                }.collect { (running, on) ->
-                    if (app.serverModeAutoOpen.shouldOpen(running, on)) startActivity(ServerModeActivity.intent(this@MainActivity))
-                }
+                combine(app.controller.status, app.settingsStore.settings.map { it.serverModeOnStart }) { status, on -> status to on }
+                    .collect { (status, on) ->
+                        // Without the battery exemption the dialog/overview card must stay visible; checked on every emission.
+                        val exempt = BatteryExemption.isExempt(this@MainActivity)
+                        if (app.serverModeAutoOpen.shouldOpen(status, on, exempt)) startActivity(ServerModeActivity.intent(this@MainActivity))
+                    }
             }
         }
         setContent {

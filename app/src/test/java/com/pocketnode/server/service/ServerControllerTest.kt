@@ -443,6 +443,72 @@ class ServerControllerTest {
     }
 
     @Test
+    fun `battery hovering at the abort boundary logs three lines only`() = runBlocking<Unit> {
+        val controller = controller()
+        fun heatLines() = leveledLogs.filter { "too hot" in it.second || "Heat back" in it.second }
+        suspend fun step(batteryC: Double, expected: ThermalAction) {
+            setHeat(ThermalLevel.NONE, batteryC)
+            withTimeout(3_000) { controller.heatAction.first { it == expected } }
+        }
+        step(46.0, ThermalAction.REJECT_NEW)
+        step(50.0, ThermalAction.ABORT_RUNNING)
+        step(49.9, ThermalAction.REJECT_NEW)
+        step(50.0, ThermalAction.ABORT_RUNNING)
+        step(49.9, ThermalAction.REJECT_NEW)
+        step(42.0, ThermalAction.ADMIT)
+        val lines = heatLines()
+        assertEquals(3, lines.size, lines.toString())
+        assertEquals(listOf(ServerLog.Level.WARN, ServerLog.Level.WARN, ServerLog.Level.INFO), lines.map { it.first })
+        assertTrue("rejecting" in lines[0].second && "46.0" in lines[0].second, lines[0].second)
+        assertTrue("aborting" in lines[1].second && "50.0" in lines[1].second, lines[1].second)
+    }
+
+    @Test
+    fun `a new heat period logs its first abort again`() = runBlocking<Unit> {
+        val controller = controller()
+        fun heatLines() = leveledLogs.filter { "too hot" in it.second || "Heat back" in it.second }
+        suspend fun step(batteryC: Double, expected: ThermalAction) {
+            setHeat(ThermalLevel.NONE, batteryC)
+            withTimeout(3_000) { controller.heatAction.first { it == expected } }
+        }
+        step(51.0, ThermalAction.ABORT_RUNNING)
+        step(40.0, ThermalAction.ADMIT)
+        step(46.0, ThermalAction.REJECT_NEW)
+        step(50.5, ThermalAction.ABORT_RUNNING)
+        // abort-from-admit (1), back (2), reject (3), first abort of the second period (4)
+        assertEquals(4, heatLines().size, heatLines().toString())
+    }
+
+    @Test
+    fun `health shows battery temperature and the heat action`() = runBlocking<Unit> {
+        val port = freePort()
+        settings.update { it.copy(port = port) }
+        val controller = controller()
+        controller.start()
+        setHeat(ThermalLevel.NONE, 46.0)
+        withTimeout(3_000) { controller.heatAction.first { it == ThermalAction.REJECT_NEW } }
+        val body = get(port, "/health", key = null).body()
+        assertTrue("\"heat\":\"reject_new\"" in body, body)
+        assertTrue("\"battery_c\":46.0" in body, body)
+        assertTrue("\"thermal\":\"none\"" in body, body)
+    }
+
+    @Test
+    fun `restart never publishes stopped`() = runBlocking<Unit> {
+        val port = freePort()
+        settings.update { it.copy(port = port) }
+        val controller = controller()
+        controller.start()
+        val seen = java.util.concurrent.CopyOnWriteArrayList<ServerStatus>()
+        val watcher = scope.launch(Dispatchers.Unconfined) { controller.status.collect { seen += it } }
+        controller.restart()
+        watcher.cancelAndJoin()
+        assertTrue(seen.none { it == ServerStatus.Stopped }, seen.toString())
+        assertTrue(seen.any { it == ServerStatus.Starting }, seen.toString())
+        assertIs<ServerStatus.Running>(controller.status.value)
+    }
+
+    @Test
     fun `heat action follows heat while the server is stopped`() = runBlocking<Unit> {
         val controller = controller()
         setHeat(ThermalLevel.NONE, 46.0)

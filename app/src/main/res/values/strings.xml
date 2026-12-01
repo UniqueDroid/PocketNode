@@ -90,6 +90,9 @@
     <string name="overview_server_mode">Server mode</string>
     <string name="server_mode_stopped">Server stopped</string>
     <string name="server_mode_running">Server running</string>
+    <string name="server_mode_starting">Server starting</string>
+    <string name="server_mode_blocked">Server start postponed: optimization running</string>
+    <string name="server_mode_failed" formatted="true">Server failed: %1$s</string>
     <string name="server_mode_no_address">No network address</string>
     <string name="server_mode_hint">Double-tap to exit</string>
     <string name="server_mode_model">%1$s · %2$s</string>

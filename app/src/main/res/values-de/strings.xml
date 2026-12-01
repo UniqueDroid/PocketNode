@@ -88,6 +88,9 @@
     <string name="overview_server_mode">Servermodus</string>
     <string name="server_mode_stopped">Server gestoppt</string>
     <string name="server_mode_running">Server läuft</string>
+    <string name="server_mode_starting">Server startet</string>
+    <string name="server_mode_blocked">Serverstart zurückgestellt: Optimierung läuft</string>
+    <string name="server_mode_failed" formatted="true">Server fehlgeschlagen: %1$s</string>
     <string name="server_mode_no_address">Keine Netzwerkadresse</string>
     <string name="server_mode_hint">Zum Beenden doppelt tippen</string>
     <string name="server_mode_model">%1$s · %2$s</string>

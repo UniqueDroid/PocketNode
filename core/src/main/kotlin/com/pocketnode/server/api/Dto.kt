@@ -107,6 +107,10 @@ data class HealthResponse(
     val accelerator: String? = null,
     val queue: Int = 0,
     val thermal: String? = null,
+    /** Battery temperature in °C; omitted when unknown. */
+    @SerialName("battery_c") val batteryC: Double? = null,
+    /** Heat guard action: `admit`, `reject_new` or `abort_running`. Independent of [status]. */
+    val heat: String = "admit",
     val version: String,
     /** Herkunft der Engine-Einstellungen: `bundled`, `measured`, `none` oder `optimizing`. */
     val profile: String? = null,
