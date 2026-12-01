@@ -81,6 +81,9 @@
     <string name="thermal_shutdown">Abschaltung</string>
     <string name="overview_battery">Die Akku-Optimierung ist aktiv. Android kann den Server im Hintergrund drosseln oder beenden.</string>
     <string name="overview_battery_action">Uneingeschränkt erlauben</string>
+    <string name="overview_charge_hint" formatted="false">Für den Dauerbetrieb die Ladung begrenzen: Einstellungen → Akku → Ladeoptimierung → auf 80 % begrenzen.</string>
+    <string name="overview_charge_hint_settings">Akku-Einstellungen</string>
+    <string name="overview_charge_hint_hide">Ausblenden</string>
     <string name="settings_server_mode_on_start">Servermodus öffnen, wenn der Server läuft</string>
     <string name="overview_server_mode">Servermodus</string>
     <string name="server_mode_stopped">Server gestoppt</string>

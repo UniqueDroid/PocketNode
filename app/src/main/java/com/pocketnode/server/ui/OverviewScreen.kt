@@ -1,6 +1,7 @@
 package com.pocketnode.server.ui
 
 import android.content.ClipData
+import android.content.ActivityNotFoundException
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -98,6 +99,22 @@ fun OverviewScreen(viewModel: OverviewViewModel, modifier: Modifier = Modifier, 
                     val context = LocalContext.current
                     OutlinedButton(onClick = { context.startActivity(BatteryExemption.requestIntent(context)) }) {
                         Text(stringResource(R.string.overview_battery_action))
+                    }
+                }
+            }
+        }
+        if (current.chargeHint) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.overview_charge_hint), color = MaterialTheme.colorScheme.onSecondaryContainer)
+                    val context = LocalContext.current
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { openBatterySettings(context) }) {
+                            Text(stringResource(R.string.overview_charge_hint_settings))
+                        }
+                        TextButton(onClick = viewModel::dismissChargeHint) {
+                            Text(stringResource(R.string.overview_charge_hint_hide))
+                        }
                     }
                 }
             }
@@ -212,6 +229,19 @@ private fun QrCode(text: String) {
             row.forEachIndexed { x, dark ->
                 if (dark) drawRect(Color.Black, Offset(x * cell, y * cell), Size(cell + 0.5f, cell + 0.5f))
             }
+        }
+    }
+}
+
+/** Opens the system battery page, or the main settings when the device has no such page. */
+private fun openBatterySettings(context: Context) {
+    try {
+        context.startActivity(Intent(Intent.ACTION_POWER_USAGE_SUMMARY).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    } catch (_: ActivityNotFoundException) {
+        try {
+            context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: ActivityNotFoundException) {
+            // No settings app at all: nothing sensible left to open.
         }
     }
 }

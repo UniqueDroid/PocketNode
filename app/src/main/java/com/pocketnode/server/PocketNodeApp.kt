@@ -20,6 +20,7 @@ import com.pocketnode.server.models.ModelImporter
 import com.pocketnode.server.profile.DeviceIdentityReader
 import com.pocketnode.server.profile.HardwareCapabilities
 import com.pocketnode.server.profile.ProfileCoordinator
+import com.pocketnode.server.ui.SharedChargeHintPrefs
 import com.pocketnode.server.ui.SharedDiagnosisPrefs
 import kotlinx.coroutines.withContext
 import java.util.Collections
@@ -68,6 +69,9 @@ class AppContainer(context: Context) {
 
     /** Kleine Merkzettel der Diagnose (Warnhinweis, NPU-Fingerabdruck der letzten Optimierung). */
     val diagnosisPrefs = SharedDiagnosisPrefs(appContext)
+
+    /** Remembers that the charge-limit hint on the overview was dismissed. */
+    val chargeHintPrefs = SharedChargeHintPrefs(appContext)
 
     val profiles = ProfileCoordinator(
         store = profileStore,

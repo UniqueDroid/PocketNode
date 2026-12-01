@@ -3,7 +3,9 @@ package com.pocketnode.server.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.pocketnode.server.engine.Accelerator
+import com.pocketnode.server.hardware.ChargeState
 import com.pocketnode.server.hardware.DeviceSnapshot
+import com.pocketnode.server.hardware.chargeHintVisible
 import com.pocketnode.server.hardware.ThermalAction
 import com.pocketnode.server.hardware.ThermalLevel
 import com.pocketnode.server.hardware.HeatReading
@@ -76,6 +78,8 @@ data class OverviewUiState(
     /** Android darf die App im Hintergrund drosseln. */
     val batteryOptimized: Boolean = false,
     val profileLine: ProfileLine = ProfileLine.None,
+    /** Show the "limit charging for continuous operation" hint. */
+    val chargeHint: Boolean = false,
 )
 
 fun overviewState(
@@ -88,6 +92,7 @@ fun overviewState(
     heatAction: ThermalAction = ThermalAction.ADMIT,
     batteryOptimized: Boolean = false,
     profile: ProfileStatus? = null,
+    chargeHint: Boolean = false,
 ): OverviewUiState {
     val running = status as? ServerStatus.Running
     val engine = running?.engine
@@ -116,6 +121,7 @@ fun overviewState(
         batteryTempC = batteryTempC,
         batteryOptimized = batteryOptimized,
         profileLine = profile?.let(::profileLine) ?: ProfileLine.None,
+        chargeHint = chargeHint,
     )
 }
 
@@ -136,6 +142,9 @@ class OverviewViewModel(
     heatAction: StateFlow<ThermalAction> = MutableStateFlow(ThermalAction.ADMIT),
     batteryOptimized: () -> Boolean = { false },
     profile: StateFlow<ProfileStatus> = MutableStateFlow(noProfileStatus()),
+    charge: StateFlow<ChargeState> = MutableStateFlow(ChargeState(charging = false, levelPercent = null, limited = null)),
+    chargeHintDismissed: () -> Boolean = { false },
+    private val saveChargeHintDismissed: () -> Unit = {},
     private val startServer: suspend () -> Unit,
     private val stopServer: suspend () -> Unit,
 ) : ViewModel() {
@@ -147,13 +156,25 @@ class OverviewViewModel(
         }
     }.flowOn(Dispatchers.IO)
 
-    val state: StateFlow<OverviewUiState?> = combine(status, settings, device, heat, heatAction, profile) { values ->
+    private val chargeHintDismissedFlow = MutableStateFlow(chargeHintDismissed())
+
+    /** Whether the charge-limit hint is shown; "Hide" removes it at once and for good. */
+    private val chargeHint: Flow<Boolean> = combine(charge, chargeHintDismissedFlow, ::chargeHintVisible)
+
+    val state: StateFlow<OverviewUiState?> = combine(status, settings, device, heat, heatAction, profile, chargeHint) { values ->
         val reading = values[3] as HeatReading
         overviewState(
             values[0] as ServerStatus, values[1] as Settings, (values[2] as DevicePoll).device, (values[2] as DevicePoll).localNetwork,
             reading.level, reading.batteryC, values[4] as ThermalAction, (values[2] as DevicePoll).batteryOptimized, values[5] as ProfileStatus,
+            values[6] as Boolean,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    /** Hides the charge-limit hint permanently (until app data is cleared). */
+    fun dismissChargeHint() {
+        saveChargeHintDismissed()
+        chargeHintDismissedFlow.value = true
+    }
 
     fun start() = viewModelScope.launch { startServer() }
 

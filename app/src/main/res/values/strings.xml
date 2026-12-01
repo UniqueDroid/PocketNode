@@ -83,6 +83,9 @@
     <string name="thermal_shutdown">shutdown</string>
     <string name="overview_battery">Battery optimisation is on. Android may slow down or stop the server in the background.</string>
     <string name="overview_battery_action">Allow unrestricted</string>
+    <string name="overview_charge_hint" formatted="false">For continuous operation, limit charging: Settings → Battery → Charging optimization → Limit to 80 %.</string>
+    <string name="overview_charge_hint_settings">Battery settings</string>
+    <string name="overview_charge_hint_hide">Hide</string>
     <string name="settings_server_mode_on_start">Open server mode when the server runs</string>
     <string name="overview_server_mode">Server mode</string>
     <string name="server_mode_stopped">Server stopped</string>

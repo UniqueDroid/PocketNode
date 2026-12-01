@@ -89,6 +89,9 @@ class MainActivity : ComponentActivity() {
                 heatAction = app.controller.heatAction,
                 batteryOptimized = { !BatteryExemption.isExempt(appContext) },
                 profile = app.profiles.status,
+                charge = app.thermalMonitor.charge,
+                chargeHintDismissed = { app.chargeHintPrefs.dismissed },
+                saveChargeHintDismissed = { app.chargeHintPrefs.dismissed = true },
                 startServer = {
                     app.settingsStore.update { it.copy(serverWanted = true) }
                     PocketNodeService.start(appContext)
