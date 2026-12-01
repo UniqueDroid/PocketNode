@@ -443,6 +443,28 @@ class ServerControllerTest {
     }
 
     @Test
+    fun `heat action follows heat while the server is stopped`() = runBlocking<Unit> {
+        val controller = controller()
+        setHeat(ThermalLevel.NONE, 46.0)
+        withTimeout(3_000) { controller.heatAction.first { it == ThermalAction.REJECT_NEW } }
+        setHeat(ThermalLevel.NONE, 42.0)
+        withTimeout(3_000) { controller.heatAction.first { it == ThermalAction.ADMIT } }
+    }
+
+    @Test
+    fun `heat action recovers after stop`() = runBlocking<Unit> {
+        val port = freePort()
+        settings.update { it.copy(port = port) }
+        val controller = controller()
+        controller.start()
+        setHeat(ThermalLevel.NONE, 46.0)
+        withTimeout(3_000) { controller.heatAction.first { it == ThermalAction.REJECT_NEW } }
+        controller.stop()
+        setHeat(ThermalLevel.NONE, 40.0)
+        withTimeout(3_000) { controller.heatAction.first { it == ThermalAction.ADMIT } }
+    }
+
+    @Test
     fun `unknown battery is logged as unknown`() = runBlocking<Unit> {
         val port = freePort()
         settings.update { it.copy(port = port) }

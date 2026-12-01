@@ -81,11 +81,15 @@ class ServerController(
      * Evaluates [reading] with the guard, publishes the result to [heatAction] and logs transitions once.
      * Called synchronously by the request gate and by the heat-observing job.
      */
-    private fun evaluateHeat(reading: HeatReading): ThermalAction = synchronized(heatLock) {
-        val action = heatGuard.evaluate(reading)
-        val previous = mutableHeatAction.value
-        if (action != previous) {
-            mutableHeatAction.value = action
+    private fun evaluateHeat(reading: HeatReading): ThermalAction {
+        // Decide and publish under the lock, log after releasing it.
+        val (action, changed) = synchronized(heatLock) {
+            val action = heatGuard.evaluate(reading)
+            val changed = action != mutableHeatAction.value
+            if (changed) mutableHeatAction.value = action
+            action to changed
+        }
+        if (changed) {
             val battery = reading.batteryC?.let { "$it °C" } ?: "unknown"
             when (action) {
                 ThermalAction.ADMIT -> log.log(ServerLog.Level.INFO, "Heat back to normal (level ${reading.level}, battery $battery), admitting requests", null)
@@ -93,12 +97,13 @@ class ServerController(
                 ThermalAction.ABORT_RUNNING -> log.log(ServerLog.Level.WARN, "Device too hot (level ${reading.level}, battery $battery), aborting running generation", null)
             }
         }
-        action
+        return action
     }
 
     private val lifecycle = Mutex()
     @Volatile
     private var server: PocketNodeServer? = null
+    @Volatile
     private var engine: EngineManager? = null
 
     /** Bibliotheksstand des Backends von [engine] (beim Serverstart festgelegt). */
@@ -113,6 +118,19 @@ class ServerController(
     /** true, solange eine Optimierung von Hand bei gestopptem Server läuft. Ein Start wird dann abgelehnt. */
     @Volatile
     private var standaloneOptimization = false
+
+    init {
+        // Observe heat for the controller's whole lifetime so [heatAction] is current even while the server is
+        // stopped. Always evaluates the latest value (the gate may already have processed a newer one).
+        // Aborting is harmless when nothing runs or no engine exists.
+        scope.launch {
+            heat.collect {
+                if (evaluateHeat(heat.value) == ThermalAction.ABORT_RUNNING) {
+                    engine?.abortRunning(EngineException.TooHot(THERMAL_RETRY_AFTER_SECONDS))
+                }
+            }
+        }
+    }
 
     /**
      * Liest die gespeicherten Einstellungen und startet. Ohne Wirkung, wenn der Server schon läuft.
@@ -208,15 +226,7 @@ class ServerController(
                 if (mutableStatus.value is ServerStatus.Running) mutableStatus.value = ServerStatus.Running(port, state)
             }
         }
-        // Abort the running generation when the heat guard says so (level EMERGENCY or battery 50 deg C).
-        val thermalJob = scope.launch {
-            heat.collect { reading ->
-                if (evaluateHeat(reading) == ThermalAction.ABORT_RUNNING) {
-                    newEngine.abortRunning(EngineException.TooHot(THERMAL_RETRY_AFTER_SECONDS))
-                }
-            }
-        }
-        jobs = listOf(settingsJob, mirrorJob, thermalJob)
+        jobs = listOf(settingsJob, mirrorJob)
         if (settings.idleUnloadMinutes > 0) {
             jobs = jobs + IdleUnloader(newEngine, settings.idleUnloadMinutes * 60_000L, scope).start()
         }
