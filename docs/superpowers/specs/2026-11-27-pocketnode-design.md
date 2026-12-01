@@ -233,6 +233,8 @@ Die Vorlage wollte `max_tokens` bei Hitze kürzen. Das kühlt kaum und verfälsc
 
 Die Akkutemperatur wird mit angezeigt. Umgesetzt in Stufe 3 mit 503 `too_hot` und `Retry-After: 30`.
 
+**Stage 5:** The limits in the table above are superseded. Since stage 5 the system level and the battery temperature are evaluated together (reject from `CRITICAL` or 45 °C, abort from `EMERGENCY` or 50 °C, admit again below `CRITICAL` and at 42 °C or less). See [section 3 of the stage 5 design](2026-12-01-pocketnode-server-betrieb-design.md) (English).
+
 ### Leerlauf
 
 Optional entlädt die App das Modell nach einer einstellbaren Zeit ohne Anfragen und lädt es bei der nächsten Anfrage neu. Standardmäßig aus. Umgesetzt in Stufe 3 mit den Stufen 15, 30, 60 und 120 Minuten; solange eine Anfrage läuft oder wartet, wird nie entladen.
