@@ -122,7 +122,7 @@
     <string name="profile_none">Profile: none</string>
     <string name="profile_optimizing">Profile: optimization running (%1$d/%2$d)</string>
     <string name="opt_title">Engine optimization</string>
-    <string name="opt_hint">Measures GPU, NPU and CPU thread counts with the installed model and picks the fastest setting.</string>
+    <string name="opt_hint">Measures GPU, NPU and CPU thread counts with the installed model and picks the setting that answers a typical request (1500 tokens in, 300 out) fastest.</string>
     <string name="opt_running">Candidate %1$d of %2$d: %3$s</string>
     <string name="opt_start">Start optimization</string>
     <string name="opt_export">Export profile</string>
@@ -133,16 +133,7 @@
     <string name="opt_no_result">No measurement yet.</string>
     <string name="opt_winner_cpu">Winner: CPU, threads: %1$d, memory factor %2$s</string>
     <string name="opt_winner_other">Winner: %1$s, memory factor %2$s</string>
-    <string name="opt_col_candidate">Candidate</string>
-    <string name="opt_col_load">Load</string>
-    <string name="opt_col_prefill">Prefill</string>
-    <string name="opt_col_decode">Decode</string>
-    <string name="opt_col_memory">Memory</string>
-    <string name="opt_col_result">Result</string>
     <string name="opt_candidate_cpu">CPU · threads: %1$d</string>
-    <string name="opt_cell_ms">%1$d ms</string>
-    <string name="opt_cell_tps">%1$s tok/s</string>
-    <string name="opt_cell_mb">%1$d MB</string>
     <string name="opt_outcome_ok">OK</string>
     <string name="opt_outcome_failed">failed</string>
     <string name="opt_outcome_oom">not enough memory</string>
@@ -174,4 +165,10 @@
     <string name="npu_warning_text">NPU libraries run with all permissions of this app, including access to the API key. Only use files from the chip vendor\'s SDK.</string>
     <string name="npu_warning_continue">Understood, choose files</string>
     <string name="npu_msg_failed">The libraries could not be read or changed. Details are in the log.</string>
+    <string name="opt_row_title">%1$s · %2$s</string>
+    <string name="opt_metric_load">loading %1$s s</string>
+    <string name="opt_metric_prefill">read %1$s tok/s</string>
+    <string name="opt_metric_decode">write %1$s tok/s</string>
+    <string name="opt_metric_memory">%1$d MB</string>
+    <string name="opt_metric_typical">typical request %1$s s</string>
 </resources>

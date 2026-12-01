@@ -32,13 +32,13 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.pocketnode.server.R
 import com.pocketnode.server.profile.CandidateResult
 import com.pocketnode.server.profile.EngineChoice
 import com.pocketnode.server.profile.ProfileSource
+import com.pocketnode.server.profile.typicalRequestSeconds
 import java.io.File
 
 /** Karte „Engine-Optimierung“: Fortschritt, Ergebnistabelle mit Gewinner, Starten, Abbrechen und Exportieren. */
@@ -92,45 +92,32 @@ fun OptimizationCard(viewModel: DiagnosisViewModel) {
     }
 }
 
-private val ColumnWeights = listOf(2.4f, 1.3f, 1.5f, 1.5f, 1.3f, 2f)
-
+/**
+ * Ein Block je Kandidat statt einer breiten Tabelle: Auf dem Handy brachen sechs Spalten mitten im Wort um.
+ * Zeile 1: Kandidat und Ergebnis (Gewinner fett), Zeile 2: Messwerte oder der Grund des Scheiterns.
+ */
 @Composable
 private fun ResultTable(candidates: List<CandidateResult>, choice: EngineChoice?) {
-    val dash = "–"
-    val headers = listOf(
-        R.string.opt_col_candidate, R.string.opt_col_load, R.string.opt_col_prefill,
-        R.string.opt_col_decode, R.string.opt_col_memory, R.string.opt_col_result,
-    )
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        TableRow(headers.map { stringResource(it) }, bold = true)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         candidates.forEach { c ->
+            val winner = isWinner(c, choice)
             val detail = candidateErrorDetail(c.error)?.let { candidateErrorText(it) }
-            val outcome = stringResource(candidateOutcomeText(c.outcome)) + (detail?.let { ": $it" } ?: "")
-            TableRow(
-                listOf(
-                    candidateLabel(c),
-                    c.loadMs?.let { stringResource(R.string.opt_cell_ms, it) } ?: dash,
-                    c.prefillTps?.let { stringResource(R.string.opt_cell_tps, oneDecimal(it)) } ?: dash,
-                    c.decodeTps?.let { stringResource(R.string.opt_cell_tps, oneDecimal(it)) } ?: dash,
-                    c.memoryMb?.let { stringResource(R.string.opt_cell_mb, it) } ?: dash,
-                    outcome,
-                ),
-                bold = isWinner(c, choice),
-            )
-        }
-    }
-}
-
-@Composable
-private fun TableRow(cells: List<String>, bold: Boolean) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        cells.forEachIndexed { i, text ->
-            Text(
-                text,
-                modifier = Modifier.weight(ColumnWeights[i]),
-                fontSize = 11.sp,
-                fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
-            )
+            Column {
+                Text(
+                    stringResource(R.string.opt_row_title, candidateLabel(c), stringResource(candidateOutcomeText(c.outcome))),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (winner) FontWeight.Bold else FontWeight.Normal,
+                )
+                val metrics = listOfNotNull(
+                    c.loadMs?.let { stringResource(R.string.opt_metric_load, oneDecimal(it / 1000.0)) },
+                    c.prefillTps?.let { stringResource(R.string.opt_metric_prefill, oneDecimal(it)) },
+                    c.decodeTps?.let { stringResource(R.string.opt_metric_decode, oneDecimal(it)) },
+                    c.memoryMb?.let { stringResource(R.string.opt_metric_memory, it) },
+                    typicalRequestSeconds(c)?.let { stringResource(R.string.opt_metric_typical, oneDecimal(it)) },
+                )
+                if (metrics.isNotEmpty()) Text(metrics.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+                detail?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            }
         }
     }
 }

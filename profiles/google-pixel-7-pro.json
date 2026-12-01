@@ -1,0 +1,69 @@
+{
+    "schemaVersion": 1,
+    "device": {
+        "manufacturer": "Google",
+        "model": "Pixel 7 Pro",
+        "device": "cheetah",
+        "socManufacturer": "Google",
+        "socModel": "GS201"
+    },
+    "ramMb": 11468,
+    "androidApi": 37,
+    "appVersion": "0.1.0",
+    "litertlmVersion": "0.20.0",
+    "measuredOn": "2026-12-01",
+    "tasks": {
+        "chat": {
+            "default": {
+                "accelerator": "GPU",
+                "cpuThreads": 4,
+                "memoryFactor": 1.0
+            },
+            "models": [
+                {
+                    "modelName": "gemma-4-E2B-it.litertlm",
+                    "sizeBytes": 2588147712,
+                    "measuredOn": "2026-12-01",
+                    "litertlmVersion": "0.20.0",
+                    "choice": {
+                        "accelerator": "GPU",
+                        "cpuThreads": 4,
+                        "memoryFactor": 1.0
+                    },
+                    "candidates": [
+                        {
+                            "accelerator": "CPU",
+                            "cpuThreads": 4,
+                            "outcome": "OK",
+                            "loadMs": 5217,
+                            "prefillTps": 183.11068336827512,
+                            "decodeTps": 18.108889539242668,
+                            "memoryMb": 317,
+                            "error": null
+                        },
+                        {
+                            "accelerator": "GPU",
+                            "cpuThreads": null,
+                            "outcome": "OK",
+                            "loadMs": 30465,
+                            "prefillTps": 376.3238499146125,
+                            "decodeTps": 16.172626500258414,
+                            "memoryMb": 1766,
+                            "error": null
+                        },
+                        {
+                            "accelerator": "NPU",
+                            "cpuThreads": null,
+                            "outcome": "UNAVAILABLE",
+                            "loadMs": null,
+                            "prefillTps": null,
+                            "decodeTps": null,
+                            "memoryMb": null,
+                            "error": "npu_libraries_missing"
+                        }
+                    ]
+                }
+            ]
+        }
+    }
+}

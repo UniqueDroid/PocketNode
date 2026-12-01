@@ -11,23 +11,45 @@ private const val GPU_OVER_CPU_TOLERANCE = 0.97
 private const val DEFAULT_THREADS = 4
 private const val MAX_THREAD_OPTION = 8
 
-private fun List<CandidateResult>.okWithDecode(accelerator: Accelerator) =
-    filter { it.accelerator == accelerator && it.outcome == CandidateOutcome.OK && it.decodeTps != null }
+/** Typische Anfrage eines Agenten (Systemprompt, Verlauf, Tools): so viele Token rein … */
+const val REFERENCE_PROMPT_TOKENS = 1500
+
+/** … und so viele Token Antwort. */
+const val REFERENCE_ANSWER_TOKENS = 300
+
+/** Sekunden für die typische Anfrage, oder null ohne gelungene Prefill- und Decode-Messung. Für die Anzeige. */
+fun typicalRequestSeconds(r: CandidateResult): Double? {
+    if (r.outcome != CandidateOutcome.OK) return null
+    val prefill = r.prefillTps?.takeIf { it > 0 } ?: return null
+    val decode = r.decodeTps?.takeIf { it > 0 } ?: return null
+    return REFERENCE_PROMPT_TOKENS / prefill + REFERENCE_ANSWER_TOKENS / decode
+}
 
 /**
- * Wählt aus den Messergebnissen eines Modells die beste Einstellung. Nur gelungene Ergebnisse mit
- * Decode-Rate zählen. Die NPU gewinnt, wenn sie höchstens 10 % unter dem Schnellsten liegt; die GPU
- * schlägt die CPU schon ab 97 % deren Decode-Rate. Ohne gelungenes Ergebnis gibt es keinen Gewinner.
+ * Wählt aus den Messergebnissen eines Modells die beste Einstellung. Maßstab ist die Gesamtzeit einer
+ * typischen Anfrage ([REFERENCE_PROMPT_TOKENS] lesen, [REFERENCE_ANSWER_TOKENS] schreiben). Fehlt bei einem
+ * gelungenen Ergebnis die Prefill-Rate, zählt für alle nur die Schreibzeit. Die NPU gewinnt, wenn ihr Tempo
+ * höchstens 10 % unter dem Schnellsten liegt; die GPU schlägt die CPU schon ab 97 % deren Tempo.
+ * Ohne gelungenes Ergebnis gibt es keinen Gewinner.
  */
 fun pickWinner(results: List<CandidateResult>, memoryFactor: Double): EngineChoice? {
-    val cpu = results.okWithDecode(Accelerator.CPU).maxByOrNull { it.decodeTps!! }
-    val gpu = results.okWithDecode(Accelerator.GPU).maxByOrNull { it.decodeTps!! }
-    val npu = results.okWithDecode(Accelerator.NPU).maxByOrNull { it.decodeTps!! }
-    val best = listOfNotNull(cpu, gpu, npu).maxOfOrNull { it.decodeTps!! } ?: return null
+    val ok = results.filter { it.outcome == CandidateOutcome.OK && it.decodeTps != null && it.decodeTps > 0 }
+    val withPrefill = ok.all { it.prefillTps != null && it.prefillTps > 0 }
+    // Tempo = 1 / Zeit der Referenzanfrage; größer ist besser.
+    fun speed(r: CandidateResult): Double {
+        val write = REFERENCE_ANSWER_TOKENS / r.decodeTps!!
+        val read = if (withPrefill) REFERENCE_PROMPT_TOKENS / r.prefillTps!! else 0.0
+        return 1.0 / (read + write)
+    }
+    fun best(a: Accelerator) = ok.filter { it.accelerator == a }.maxByOrNull { speed(it) }
+    val cpu = best(Accelerator.CPU)
+    val gpu = best(Accelerator.GPU)
+    val npu = best(Accelerator.NPU)
+    val top = listOfNotNull(cpu, gpu, npu).maxOfOrNull { speed(it) } ?: return null
     val threads = cpu?.cpuThreads ?: DEFAULT_THREADS
     return when {
-        npu != null && npu.decodeTps!! >= NPU_TOLERANCE * best -> EngineChoice(Accelerator.NPU, threads, memoryFactor)
-        gpu != null && (cpu == null || gpu.decodeTps!! >= GPU_OVER_CPU_TOLERANCE * cpu.decodeTps!!) ->
+        npu != null && speed(npu) >= NPU_TOLERANCE * top -> EngineChoice(Accelerator.NPU, threads, memoryFactor)
+        gpu != null && (cpu == null || speed(gpu) >= GPU_OVER_CPU_TOLERANCE * speed(cpu)) ->
             EngineChoice(Accelerator.GPU, threads, memoryFactor)
         cpu != null -> EngineChoice(Accelerator.CPU, cpu.cpuThreads ?: DEFAULT_THREADS, memoryFactor)
         else -> null

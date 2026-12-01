@@ -122,7 +122,8 @@ Für jeden Kandidaten, nacheinander, mit demselben Modell: **[Vorschlag]**
 
 ### Gewinner
 
-- Höchste Decode-Token/s gewinnt, weil der Chat davon lebt.
+- Es gewinnt die kürzeste Gesamtzeit einer typischen Anfrage: 1500 Token lesen (Prefill) und 300 Token schreiben (Decode). **[Jan, nach Gerätetest 2026-12-01]** Begründung: Als Agent hinter Open WebUI sind Systemprompt, Verlauf und Tool-Beschreibungen lang; auf dem Pixel 7 Pro schreibt die CPU zwar 10 % schneller (18,1 gegen 16,2 tok/s), die GPU liest aber doppelt so schnell (376 gegen 183 tok/s) und beantwortet die typische Anfrage in 22,5 statt 24,8 s. Fehlt bei einem Kandidaten die Prefill-Rate, zählt für alle nur die Schreibzeit. Die Diagnose zeigt die Zeit der typischen Anfrage je Kandidat.
+- Die Toleranzen unten gelten für das Tempo der typischen Anfrage.
 - Liegt die NPU höchstens 10 % hinter dem Besten, gewinnt sie trotzdem: sie braucht weniger Strom und wird weniger warm, das zählt im Dauerbetrieb. **[Vorschlag]**
 - Bei sonst Gleichstand (unter 3 %) gewinnt die GPU vor der CPU, um CPU-Kerne für den Server frei zu halten.
 - Scheitern alle Kandidaten, wird kein Profil gespeichert und die Meldung im Protokoll und in der Diagnose gezeigt.

@@ -22,6 +22,45 @@ class OptimizationRulesTest {
 
     private fun choice(a: Accelerator, threads: Int = 4, factor: Double = 1.0) = EngineChoice(a, threads, factor)
 
+    private fun measured(a: Accelerator, prefill: Double, decode: Double, threads: Int? = if (a == CPU) 4 else null) =
+        CandidateResult(a, threads, CandidateOutcome.OK, prefillTps = prefill, decodeTps = decode)
+
+    @Test
+    fun `typical request decides when prefill is known`() {
+        // Pixel 7 Pro, gemma-4-E2B: CPU schreibt schneller, die GPU liest doppelt so schnell.
+        // 1500 Token rein, 300 raus: CPU ≈ 24,8 s, GPU ≈ 22,5 s.
+        val pixel = listOf(measured(CPU, 183.1, 18.1), measured(GPU, 376.3, 16.2))
+        assertEquals(choice(GPU, 4), pickWinner(pixel, 1.0))
+    }
+
+    @Test
+    fun `short prompts would not flip a clear decode lead`() {
+        // GPU liest kaum schneller: die Decode-Stärke der CPU entscheidet weiterhin.
+        val results = listOf(measured(CPU, 200.0, 20.0), measured(GPU, 220.0, 12.0))
+        assertEquals(CPU, pickWinner(results, 1.0)?.accelerator)
+    }
+
+    @Test
+    fun `missing prefill falls back to decode only for everyone`() {
+        val results = listOf(measured(CPU, 183.1, 18.1), ok(GPU, 16.2))
+        assertEquals(CPU, pickWinner(results, 1.0)?.accelerator)
+    }
+
+    @Test
+    fun `npu tolerance applies to the typical request time`() {
+        // NPU braucht für die Referenzanfrage höchstens 1/0,9 der besten Zeit → gewinnt.
+        val results = listOf(measured(GPU, 400.0, 16.0), measured(NPU, 360.0, 14.5))
+        assertEquals(NPU, pickWinner(results, 1.0)?.accelerator)
+    }
+
+    @Test
+    fun `typical request time is shown per candidate`() {
+        assertEquals(24.8, typicalRequestSeconds(measured(CPU, 183.1, 18.1))!!, 0.05)
+        assertEquals(22.5, typicalRequestSeconds(measured(GPU, 376.3, 16.2))!!, 0.05)
+        assertNull(typicalRequestSeconds(ok(GPU, 16.2)))
+        assertNull(typicalRequestSeconds(CandidateResult(NPU, null, CandidateOutcome.UNAVAILABLE)))
+    }
+
     @Test
     fun `fastest decode wins`() {
         assertEquals(choice(GPU, 4, 1.2), pickWinner(listOf(ok(GPU, 15.0), ok(CPU, 9.0)), 1.2))

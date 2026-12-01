@@ -120,7 +120,7 @@
     <string name="profile_none">Profil: keins</string>
     <string name="profile_optimizing">Profil: Optimierung läuft (%1$d/%2$d)</string>
     <string name="opt_title">Engine-Optimierung</string>
-    <string name="opt_hint">Misst GPU, NPU und CPU-Threads mit dem installierten Modell und wählt die schnellste Einstellung.</string>
+    <string name="opt_hint">Misst GPU, NPU und CPU-Threads mit dem installierten Modell und wählt die Einstellung, die eine typische Anfrage (1500 Token rein, 300 raus) am schnellsten beantwortet.</string>
     <string name="opt_running">Kandidat %1$d von %2$d: %3$s</string>
     <string name="opt_start">Optimierung starten</string>
     <string name="opt_export">Profil exportieren</string>
@@ -131,16 +131,7 @@
     <string name="opt_no_result">Noch keine Messung.</string>
     <string name="opt_winner_cpu">Gewinner: CPU, Threads: %1$d, Speicherfaktor %2$s</string>
     <string name="opt_winner_other">Gewinner: %1$s, Speicherfaktor %2$s</string>
-    <string name="opt_col_candidate">Kandidat</string>
-    <string name="opt_col_load">Laden</string>
-    <string name="opt_col_prefill">Prefill</string>
-    <string name="opt_col_decode">Decode</string>
-    <string name="opt_col_memory">Speicher</string>
-    <string name="opt_col_result">Ergebnis</string>
     <string name="opt_candidate_cpu">CPU · Threads: %1$d</string>
-    <string name="opt_cell_ms">%1$d ms</string>
-    <string name="opt_cell_tps">%1$s tok/s</string>
-    <string name="opt_cell_mb">%1$d MB</string>
     <string name="opt_outcome_ok">OK</string>
     <string name="opt_outcome_failed">fehlgeschlagen</string>
     <string name="opt_outcome_oom">zu wenig Speicher</string>
@@ -172,4 +163,10 @@
     <string name="npu_warning_text">NPU-Bibliotheken laufen mit allen Rechten dieser App, auch mit Zugriff auf den API-Key. Verwende nur Dateien aus dem SDK des Chipherstellers.</string>
     <string name="npu_warning_continue">Verstanden, Dateien wählen</string>
     <string name="npu_msg_failed">Die Bibliotheken konnten nicht gelesen oder geändert werden. Einzelheiten stehen im Protokoll.</string>
+    <string name="opt_row_title">%1$s · %2$s</string>
+    <string name="opt_metric_load">Laden %1$s s</string>
+    <string name="opt_metric_prefill">Lesen %1$s tok/s</string>
+    <string name="opt_metric_decode">Schreiben %1$s tok/s</string>
+    <string name="opt_metric_memory">%1$d MB</string>
+    <string name="opt_metric_typical">typische Anfrage %1$s s</string>
 </resources>
