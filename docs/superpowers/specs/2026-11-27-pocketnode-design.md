@@ -288,7 +288,7 @@ Vier Bildschirme, Texte auf Deutsch und Englisch **[Vorschlag]**:
 | 2 Engine | `LiteRtLmBackend` (GPU, CPU), Modellordner und Import, Service, Übersicht | Erster echter Chat vom Pixel |
 | 3 Robustheit | RAM-Prüfung, Thermik, Akku-Ausnahme, Autostart, Download, Protokoll | Dauerbetrieb |
 | 4 Geräteprofile | Mitgelieferte und gemessene Profile, Engine-Optimierung, Export, NPU-Bibliotheken (siehe [Design](2026-11-30-pocketnode-geraeteprofile-design.md)) | Beste Einstellung je Gerät |
-| 5 Server-Betrieb | Server-Modus mit Bildschirm an, Hitzegrenzen für Dauerbetrieb, mehr CPU-Varianten, Hinweis zur Ladegrenze (siehe [Design](2026-12-01-pocketnode-server-betrieb-design.md)) | Volle Leistung auf einem reinen Server-Handy |
+| 5 Server operation | Server mode with the screen on, heat limits for continuous operation, more CPU variants, charge-limit hint (see [design](2026-12-01-pocketnode-server-betrieb-design.md)) | Full performance on a dedicated server phone |
 | 6 nach Ergebnis | `/v1/embeddings` | Nebenaufgaben auf der NPU |
 
 Stufe 4 baut auf der Engine (Stufe 2) und der Thermik- und Speicherprüfung (Stufe 3) auf.

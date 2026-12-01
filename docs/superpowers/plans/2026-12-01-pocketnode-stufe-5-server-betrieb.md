@@ -1,40 +1,41 @@
-# Stufe 5 – Dedizierter Server-Betrieb – Implementation Plan
+# Stage 5 – Dedicated server operation – Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** PocketNode nutzt ein reines Server-Handy bis an die vertretbare Grenze: Hitzegrenzen nach Thermik-Stufe und Akkutemperatur, alle CPU-Kerne als Messvariante, ein Server-Modus mit Bildschirm an, ein Hinweis zur Ladegrenze.
+**Goal:** PocketNode uses a dedicated server phone up to a reasonable limit: heat limits by thermal level and battery temperature, all CPU cores as a measured variant, a server mode with the screen on, a charge-limit hint.
 
-**Architecture:** Die Hitzeregeln (Grenzen, Pendelschutz) und die Thread-Varianten sind reine Funktionen bzw. ein kleiner Zustandshalter in `:core`. `ThermalMonitor` liefert zusätzlich die Akkutemperatur als Fluss; der `ServerController` bewertet Stufe und Akku zusammen. Server-Modus und Ladehinweis sind App-Oberfläche mit testbaren reinen Funktionen.
+**Architecture:** The heat rules (limits, anti-flapping) and the thread variants are pure functions or a small state holder in `:core`. `ThermalMonitor` additionally provides the battery temperature as a flow; the `ServerController` evaluates level and battery together. Server mode and charge hint are app UI backed by testable pure functions.
 
 **Tech Stack:** Kotlin, Coroutines, Compose, JUnit 5.
 
-**Spec:** `docs/superpowers/specs/2026-12-01-pocketnode-server-betrieb-design.md` (Grundlage `docs/superpowers/specs/2026-11-27-pocketnode-design.md`)
+**Spec:** `docs/superpowers/specs/2026-12-01-pocketnode-server-betrieb-design.md` (based on `docs/superpowers/specs/2026-11-27-pocketnode-design.md`)
 
 ## Global Constraints
 
-- Neue Anfragen ablehnen (503 `too_hot`, `Retry-After: 30`): Stufe ≥ `CRITICAL` **oder** Akku ≥ 45,0 °C.
-- Laufende Antwort abbrechen: Stufe ≥ `EMERGENCY` **oder** Akku ≥ 50,0 °C.
-- Wieder annehmen, nachdem abgelehnt wurde: Stufe < `CRITICAL` **und** (Akku ≤ 42,0 °C oder unbekannt).
-- Unbekannte Akkutemperatur (`null`): nur die Stufe zählt.
-- Die Optimierung wartet weiter, bis die Stufe < `MODERATE` ist (unverändert).
-- CPU-Varianten: empfohlene Threads, schnelle Kerne, alle Kerne; je höchstens 8; ohne Doppelte, aufsteigend.
-- Server-Modus: Helligkeit des Fensters 0,01, `FLAG_KEEP_SCREEN_ON`, Systemleisten aus, Statuszeilen wandern alle 60 s, Beenden per Doppeltippen oder Zurück, Server läuft weiter.
-- Ladehinweis: am Ladegerät **und** Akku ≥ 90 %, nicht ausgeblendet, nicht als begrenzt bekannt.
-- Grenzwerte als Konstanten an einer Stelle in `:core`.
-- Texte deutsch und englisch. Jeder Test gibt `Unit` zurück (JUnit 5 überspringt Tests mit Rückgabewert still).
-- Keine neue Bibliothek. Verifikation: `.superpowers/runall.sh :app:lintDebug :app:assembleDebug` → `tests N failed 0`, `exit=0`, Lint `0 errors`.
+- Reject new requests (503 `too_hot`, `Retry-After: 30`): level ≥ `CRITICAL` **or** battery ≥ 45.0 °C.
+- Abort the running answer: level ≥ `EMERGENCY` **or** battery ≥ 50.0 °C.
+- Admit again after rejecting: level < `CRITICAL` **and** (battery ≤ 42.0 °C or unknown).
+- Unknown battery temperature (`null`): only the level counts.
+- The optimization still waits until the level is < `MODERATE` (unchanged).
+- CPU variants: recommended threads, fast cores, all cores; each at most 8; no duplicates, ascending.
+- Server mode: window brightness 0.01, `FLAG_KEEP_SCREEN_ON`, system bars hidden, status lines move every 60 s, exit by double tap or back, the server keeps running.
+- Charge hint: charging **and** battery ≥ 90 %, not dismissed, not known to be limited.
+- Limits as constants in one place in `:core`.
+- UI texts in German and English. Code comments, KDoc, log lines, commit messages and docs in English (Jan's rule for everything on GitHub; only the device-test checklists `docs/geraetetest-*.md` stay German).
+- Every test returns `Unit` (JUnit 5 silently skips test methods that return a value).
+- No new library. Verification: `.superpowers/runall.sh :app:lintDebug :app:assembleDebug` → `tests N failed 0`, `exit=0`, lint `0 errors`.
 
 ## Review Focus
 
-1. Akkutemperatur pendelt um 45 °C: Server schaltet nicht im Sekundentakt zwischen Ablehnen und Annehmen.
-2. Akku-Broadcast liefert keinen Wert oder Unsinn (z. B. −273 °C, Int.MIN_VALUE): kein Absturz, nur die Stufe zählt.
-3. Server-Modus, während der Server stoppt oder abstürzt: Anzeige zeigt das, Zurück führt heraus, keine hängende Bildschirmsperre.
-4. Server-Modus beim Start, aber App ist nach dem Booten nicht sichtbar (Autostart): kein Absturz, kein Start einer Activity aus dem Hintergrund.
-5. Laufende Antwort, wenn der Akku 50 °C erreicht: Abbruch mit `too_hot` an den Client, Server bleibt bereit.
+1. Battery temperature hovers around 45 °C: the server does not flip between rejecting and admitting every second.
+2. The battery broadcast delivers no value or nonsense (e.g. −273 °C, `Int.MIN_VALUE`): no crash, only the level counts.
+3. Server mode while the server stops or crashes: the display shows it, back leads out, no stuck keep-screen-on.
+4. Server mode on start, but the app is not visible after boot (autostart): no crash, no activity start from the background.
+5. Running answer when the battery reaches 50 °C: abort with `too_hot` to the client, the server stays ready.
 
 ---
 
-### Task 1: Hitzeregeln und CPU-Varianten (`:core`)
+### Task 1: Heat rules and CPU variants (`:core`)
 
 **Files:**
 - Create: `core/src/main/kotlin/com/pocketnode/server/hardware/HeatGuard.kt`
@@ -48,32 +49,33 @@
   const val BATTERY_ABORT_C = 50.0
   const val BATTERY_READMIT_C = 42.0
   data class HeatReading(val level: ThermalLevel, val batteryC: Double?)
-  /** Plausible Akkutemperatur oder null (außerhalb −20..90 °C gilt als unbekannt). */
+  /** Plausible battery temperature or null (outside −20..90 °C counts as unknown). */
   fun plausibleBatteryC(value: Double?): Double?
-  /** Zustandshalter mit Pendelschutz; threadsicher. */
+  /** State holder with anti-flapping; thread-safe. */
   class HeatGuard {
       val rejecting: Boolean
       fun evaluate(reading: HeatReading): ThermalAction    // ADMIT, REJECT_NEW, ABORT_RUNNING
   }
   ```
-  `thermalAction(level)` aus `ThermalPolicy.kt` bleibt für bestehende Aufrufer, wird aber vom Server nicht mehr benutzt.
+  `thermalAction(level)` in `ThermalPolicy.kt` stays for existing callers but is no longer used by the server.
+
 - [ ] **Step 1: Write the failing tests**
   - `severe alone is admitted now` (SEVERE, 30 °C → ADMIT); `critical rejects` (CRITICAL, null → REJECT_NEW); `emergency aborts`.
   - `battery 45 rejects` (NONE, 45.0 → REJECT_NEW); `battery 44.9 admits`; `battery 50 aborts` (NONE, 50.0 → ABORT_RUNNING).
   - `hysteresis keeps rejecting until 42` (45 → REJECT; 43 → REJECT; 42 → ADMIT; 44 → ADMIT; 45 → REJECT).
   - `level drop alone readmits when battery is cool` (CRITICAL, 30 → REJECT; SEVERE, 30 → ADMIT).
-  - `unknown battery counts only the level` (NONE, null → ADMIT; nach REJECT durch Akku 46 und dann null → ADMIT).
+  - `unknown battery counts only the level` (NONE, null → ADMIT; after REJECT by battery 46 and then null → ADMIT).
   - `implausible battery values are ignored` (`plausibleBatteryC(-273.0)`, `(Int.MIN_VALUE / 10.0)`, `(150.0)` → null; `(31.5)` → 31.5).
-  - `OptimizationRulesTest`: `thread options` anpassen und erweitern: Pixel-7-Pro-Frequenzen `[1803000×4, 2348000×2, 2850000×2]` → `[4, 8]`; 10 Kerne → `[4, 8]` (Deckel 8); 4 gleiche Kerne → `[4]`; leer → `[1]`.
-- [ ] **Step 2: Run** `.superpowers/runall.sh` — Expected: Compile-Fehler bzw. FAIL.
+  - `OptimizationRulesTest`: adapt and extend `thread options`: Pixel 7 Pro frequencies `[1803000×4, 2348000×2, 2850000×2]` → `[4, 8]`; 10 cores → `[4, 8]` (cap 8); 4 equal cores → `[4]`; empty → `[1]`.
+- [ ] **Step 2: Run** `.superpowers/runall.sh` — Expected: compile error or FAIL.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** — Expected: grün.
-- [ ] **Step 5: Commit** `feat: Hitzegrenzen mit Akkutemperatur und Pendelschutz, alle Kerne als CPU-Variante`
+- [ ] **Step 4: Run** — Expected: green.
+- [ ] **Step 5: Commit** `feat: heat limits with battery temperature and anti-flapping, all cores as CPU variant`
 
-### Task 2: Akkutemperatur im Server
+### Task 2: Battery temperature in the server
 
 **Files:**
-- Modify: `app/src/main/java/com/pocketnode/server/hardware/ThermalMonitor.kt`, `app/src/main/java/com/pocketnode/server/service/ServerController.kt`, `app/src/main/java/com/pocketnode/server/PocketNodeApp.kt`, `app/src/main/java/com/pocketnode/server/ui/OverviewViewModel.kt`, `app/src/main/java/com/pocketnode/server/ui/OverviewScreen.kt`, Strings
+- Modify: `app/src/main/java/com/pocketnode/server/hardware/ThermalMonitor.kt`, `app/src/main/java/com/pocketnode/server/service/ServerController.kt`, `app/src/main/java/com/pocketnode/server/PocketNodeApp.kt`, `app/src/main/java/com/pocketnode/server/ui/OverviewViewModel.kt`, `app/src/main/java/com/pocketnode/server/ui/OverviewScreen.kt`, strings
 - Test: `app/src/test/java/com/pocketnode/server/service/ServerControllerTest.kt`, `app/src/test/java/com/pocketnode/server/ui/OverviewViewModelTest.kt`
 
 **Interfaces:**
@@ -81,29 +83,29 @@
 - Produces:
   ```kotlin
   // ThermalMonitor
-  val battery: StateFlow<Double?>         // aus ACTION_BATTERY_CHANGED (registrierter Empfänger), plausibleBatteryC
-  val heat: StateFlow<HeatReading>        // Stufe + Akku zusammengeführt
-  // ServerController: Parameter thermal: StateFlow<ThermalLevel> → heat: StateFlow<HeatReading>
-  val heatAction: StateFlow<ThermalAction>  // aktueller Zustand des HeatGuard, für die Übersicht
+  val battery: StateFlow<Double?>         // from ACTION_BATTERY_CHANGED (registered receiver), plausibleBatteryC
+  val heat: StateFlow<HeatReading>        // level + battery combined
+  // ServerController: parameter thermal: StateFlow<ThermalLevel> → heat: StateFlow<HeatReading>
+  val heatAction: StateFlow<ThermalAction>  // current HeatGuard state, for the overview
   ```
-- [ ] **Step 1: Write the failing tests** (ServerControllerTest mit `MutableStateFlow<HeatReading>`):
+- [ ] **Step 1: Write the failing tests** (ServerControllerTest with `MutableStateFlow<HeatReading>`):
   - `severe level no longer rejects` (SEVERE, null → 200).
   - `hot battery rejects with too_hot` (NONE, 46.0 → 503 `too_hot`, `Retry-After: 30`).
   - `battery must cool to 42 before requests are admitted again` (46 → 503; 43 → 503; 42 → 200).
-  - `battery at 50 aborts a running answer` (laufende Antwort mit `tokenDelayMs`, dann 50.0 → Antwort endet mit `too_hot`; danach Akku 30 → nächste Anfrage 200).
-  - `heat transitions are logged once` (ablehnen → 1 WARN-Zeile mit Stufe und °C; wieder annehmen → 1 INFO-Zeile; gleicher Zustand erneut → keine weitere Zeile).
-  - `optimizer still waits below moderate` (bestehendes Verhalten über `heat.value.level`).
-  - `OverviewViewModelTest`: `thermal warning follows the heat guard` (Warnung bei REJECT_NEW/ABORT_RUNNING, nicht bei SEVERE allein).
-- [ ] **Step 2: Run** — Expected: Compile-Fehler.
-- [ ] **Step 3: Implement.** Empfänger für `ACTION_BATTERY_CHANGED` einmal in `ThermalMonitor` registrieren (lebt mit der App). Im Controller ersetzt ein `HeatGuard` die bisherige `thermalAction`-Prüfung im Gate und im Abbruch-Job; der Job beobachtet `heat` statt `thermal`. Text der Übersicht bei Hitze: „Gerät zu heiß (Stufe x, Akku y °C) …“ (de/en).
-- [ ] **Step 4: Run** `.superpowers/runall.sh :app:lintDebug :app:assembleDebug` — Expected: grün.
-- [ ] **Step 5: Commit** `feat: Server bewertet Thermik-Stufe und Akkutemperatur zusammen`
+  - `battery at 50 aborts a running answer` (running answer with `tokenDelayMs`, then 50.0 → answer ends with `too_hot`; then battery 30 → next request 200).
+  - `heat transitions are logged once` (reject → 1 WARN line with level and °C; admit again → 1 INFO line; same state again → no further line).
+  - `optimizer still waits below moderate` (existing behaviour via `heat.value.level`).
+  - `OverviewViewModelTest`: `thermal warning follows the heat guard` (warning on REJECT_NEW/ABORT_RUNNING, not on SEVERE alone).
+- [ ] **Step 2: Run** — Expected: compile error.
+- [ ] **Step 3: Implement.** Register the receiver for `ACTION_BATTERY_CHANGED` once in `ThermalMonitor` (lives with the app). In the controller a `HeatGuard` replaces the old `thermalAction` check in the gate and in the abort job; the job observes `heat` instead of `thermal`. Overview text when hot: "Device too hot (level x, battery y °C) …" (de/en).
+- [ ] **Step 4: Run** `.superpowers/runall.sh :app:lintDebug :app:assembleDebug` — Expected: green.
+- [ ] **Step 5: Commit** `feat: server evaluates thermal level and battery temperature together`
 
-### Task 3: Server-Modus
+### Task 3: Server mode
 
 **Files:**
 - Create: `app/src/main/java/com/pocketnode/server/ui/ServerModeActivity.kt`, `app/src/main/java/com/pocketnode/server/ui/ServerModeState.kt`
-- Modify: `app/src/main/AndroidManifest.xml`, `OverviewScreen.kt`, `OverviewViewModel.kt`, `settings/Settings.kt`, `settings/SettingsStore.kt`, `ui/SettingsScreen.kt`, `ui/SettingsViewModel.kt`, `ui/MainActivity.kt`, Strings
+- Modify: `app/src/main/AndroidManifest.xml`, `OverviewScreen.kt`, `OverviewViewModel.kt`, `settings/Settings.kt`, `settings/SettingsStore.kt`, `ui/SettingsScreen.kt`, `ui/SettingsViewModel.kt`, `ui/MainActivity.kt`, strings
 - Test: `app/src/test/java/com/pocketnode/server/ui/ServerModeStateTest.kt`, `app/src/test/java/com/pocketnode/server/settings/SettingsStoreTest.kt`, `app/src/test/java/com/pocketnode/server/ManifestTest.kt`
 
 **Interfaces:**
@@ -111,27 +113,27 @@
   ```kotlin
   // Settings
   val serverModeOnStart: Boolean = false
-  // ServerModeState.kt (rein, testbar)
+  // ServerModeState.kt (pure, testable)
   data class ServerModeLines(val address: String?, val model: String?, val accelerator: String?, val queue: Int, val thermal: ThermalLevel, val batteryC: Double?, val lastTokensPerSecond: Double?, val running: Boolean)
   fun serverModeLines(status: ServerStatus, address: String?, heat: HeatReading): ServerModeLines
-  /** Zufällige Lage des Textblocks, ganz im Bildschirm: (x, y) in px. */
+  /** Random position of the text block, fully on screen: (x, y) in px. */
   fun nextPosition(screenW: Int, screenH: Int, blockW: Int, blockH: Int, random: Random): Pair<Int, Int>
-  class ExitGesture(nowMs: () -> Long) { fun tap(): Boolean }   // true beim zweiten Tippen innerhalb von 5 000 ms; erster Tap zeigt den Hinweis
+  class ExitGesture(nowMs: () -> Long) { fun tap(): Boolean }   // true on the second tap within 5 000 ms; the first tap shows the hint
   ```
 - [ ] **Step 1: Write the failing tests**
-  - `ServerModeStateTest`: `lines show address model queue and heat` (Running mit Modell auf GPU, 2 wartend, 12.3 tok/s, MODERATE, 38.5 °C); `stopped server is shown as stopped` (`running == false`, Adresse null); `position always keeps the block on screen` (1000 Zufallsläufe, Block 400×200 auf 1080×2400 → 0 ≤ x ≤ 680, 0 ≤ y ≤ 2200; Block größer als Bildschirm → (0, 0)); `second tap within five seconds exits` (Tap → false, +4 999 ms Tap → true; Tap, +5 001 ms Tap → false).
+  - `ServerModeStateTest`: `lines show address model queue and heat` (Running with model on GPU, 2 waiting, 12.3 tok/s, MODERATE, 38.5 °C); `stopped server is shown as stopped` (`running == false`, address null); `position always keeps the block on screen` (1000 random runs, block 400×200 on 1080×2400 → 0 ≤ x ≤ 680, 0 ≤ y ≤ 2200; block larger than the screen → (0, 0)); `second tap within five seconds exits` (tap → false, +4 999 ms tap → true; tap, +5 001 ms tap → false).
   - `SettingsStoreTest`: `server mode on start defaults to off and is saved`.
   - `ManifestTest`: `server mode activity is not exported`.
-- [ ] **Step 2: Run** — Expected: Compile-Fehler.
-- [ ] **Step 3: Implement.** Eigene Activity (`exported="false"`, Vollbild, `FLAG_KEEP_SCREEN_ON`, `screenBrightness = 0.01f`, Systemleisten über `WindowInsetsControllerCompat` aus, schwarzer Hintergrund, graue Schrift ~12 sp). Inhalt aus `ServerController.status`, Adresse aus `DeviceInfo` (IO), Hitze aus `ThermalMonitor.heat`. Alle 60 s neue Position. Tippen → Hinweis 5 s „Zum Beenden doppelt tippen“; zweites Tippen oder Zurück → `finish()`. Übersicht: Knopf „Server-Modus“ nur bei laufendem Server. Einstellung „Server-Modus beim Start“: `MainActivity` öffnet den Server-Modus, wenn der Server läuft (oder nach dem Start in den Laufen-Zustand wechselt) und die Einstellung an ist, nur während die `MainActivity` selbst sichtbar ist (nie aus dem Hintergrund oder vom `BootReceiver`).
-- [ ] **Step 4: Run** `.superpowers/runall.sh :app:lintDebug :app:assembleDebug` — Expected: grün.
-- [ ] **Step 5: Commit** `feat: Server-Modus mit dunklem Dauerbildschirm`
+- [ ] **Step 2: Run** — Expected: compile error.
+- [ ] **Step 3: Implement.** Own activity (`exported="false"`, full screen, `FLAG_KEEP_SCREEN_ON`, `screenBrightness = 0.01f`, system bars hidden via `WindowInsetsControllerCompat`, black background, grey text ~12 sp). Content from `ServerController.status`, address from `DeviceInfo` (IO), heat from `ThermalMonitor.heat`. New position every 60 s. Tap → hint for 5 s "Double-tap to exit"; second tap or back → `finish()`. Overview: "Server mode" button only while the server runs. Setting "Server mode on start": `MainActivity` opens the server mode when the server runs (or switches to running after start) and the setting is on, only while `MainActivity` itself is visible (never from the background or from the `BootReceiver`).
+- [ ] **Step 4: Run** `.superpowers/runall.sh :app:lintDebug :app:assembleDebug` — Expected: green.
+- [ ] **Step 5: Commit** `feat: server mode with a dark always-on screen`
 
-### Task 4: Hinweis zur Ladegrenze
+### Task 4: Charge-limit hint
 
 **Files:**
 - Create: `app/src/main/java/com/pocketnode/server/hardware/ChargeState.kt`
-- Modify: `app/src/main/java/com/pocketnode/server/hardware/ThermalMonitor.kt` (Ladezustand aus demselben Akku-Empfänger), `OverviewViewModel.kt`, `OverviewScreen.kt`, `PocketNodeApp.kt`, Strings
+- Modify: `app/src/main/java/com/pocketnode/server/hardware/ThermalMonitor.kt` (charge state from the same battery receiver), `OverviewViewModel.kt`, `OverviewScreen.kt`, `PocketNodeApp.kt`, strings
 - Test: `app/src/test/java/com/pocketnode/server/hardware/ChargeStateTest.kt`, `app/src/test/java/com/pocketnode/server/ui/OverviewViewModelTest.kt`
 
 **Interfaces:**
@@ -147,18 +149,18 @@
 - [ ] **Step 1: Write the failing tests**
   - `hint shows when charging at ninety percent or more` (true, 90, null → true; true, 89 → false; false, 100 → false).
   - `hint stays hidden after dismiss`; `hint hidden when the system reports a limit` (`limited == true` → false); `unknown level hides the hint`.
-  - `OverviewViewModelTest`: `charge hint reaches the overview state` und `dismiss is remembered` (injiziertes Speichern/Lesen).
-- [ ] **Step 2: Run** — Expected: Compile-Fehler.
-- [ ] **Step 3: Implement.** Ladezustand aus `ACTION_BATTERY_CHANGED` (`EXTRA_STATUS` CHARGING/FULL, `EXTRA_LEVEL`/`EXTRA_SCALE`). `limited`: nur setzen, wenn ohne Sonderrecht lesbar (z. B. `BatteryManager.BATTERY_PROPERTY_CHARGING_POLICY` ab API 34; bei `SecurityException` oder unbekanntem Wert `null`). Karte in der Übersicht mit Text (de/en: „Für den Dauerbetrieb die Ladung begrenzen: Einstellungen → Akku → Ladeoptimierung → auf 80 % begrenzen.“), Knopf „Akku-Einstellungen“ (`Intent.ACTION_POWER_USAGE_SUMMARY`, Fallback `Settings.ACTION_SETTINGS`, `ActivityNotFoundException` abfangen) und „Ausblenden“ (SharedPreferences).
-- [ ] **Step 4: Run** `.superpowers/runall.sh :app:lintDebug :app:assembleDebug` — Expected: grün.
-- [ ] **Step 5: Commit** `feat: Hinweis zur Ladegrenze im Dauerbetrieb`
+  - `OverviewViewModelTest`: `charge hint reaches the overview state` and `dismiss is remembered` (injected save/read).
+- [ ] **Step 2: Run** — Expected: compile error.
+- [ ] **Step 3: Implement.** Charge state from `ACTION_BATTERY_CHANGED` (`EXTRA_STATUS` CHARGING/FULL, `EXTRA_LEVEL`/`EXTRA_SCALE`). `limited`: only set when readable without special permissions (e.g. `BatteryManager.BATTERY_PROPERTY_CHARGING_POLICY` from API 34; `null` on `SecurityException` or an unknown value). Card on the overview with the text (de: „Für den Dauerbetrieb die Ladung begrenzen: Einstellungen → Akku → Ladeoptimierung → auf 80 % begrenzen.“ / en: "For continuous operation, limit charging: Settings → Battery → Charging optimization → Limit to 80 %."), button "Battery settings" (`Intent.ACTION_POWER_USAGE_SUMMARY`, fallback `Settings.ACTION_SETTINGS`, catch `ActivityNotFoundException`) and "Hide" (SharedPreferences).
+- [ ] **Step 4: Run** `.superpowers/runall.sh :app:lintDebug :app:assembleDebug` — Expected: green.
+- [ ] **Step 5: Commit** `feat: charge-limit hint for continuous operation`
 
-### Task 5: Doku und Gerätetest
+### Task 5: Docs and device test
 
 **Files:**
-- Modify: `README.md` (Status Stufe 5, Abschnitt „Continuous operation“: neue Hitzegrenzen, Server-Modus, Ladegrenze, CPU-Varianten), `docs/superpowers/specs/2026-11-27-pocketnode-design.md` (Abschnitt 8 Thermik: Verweis auf die neuen Grenzen)
-- Create: `docs/geraetetest-stufe-5.md` (deutsch, Format wie Stufe 4)
+- Modify: `README.md` (status stage 5, section "Continuous operation": new heat limits, server mode, charge limit, CPU variants), `docs/superpowers/specs/2026-11-27-pocketnode-design.md` (section 8 thermal: pointer to the new limits)
+- Create: `docs/geraetetest-stufe-5.md` (German — Jan's test instructions stay German; same format as stage 4)
 
-- [ ] **Step 1:** README und Haupt-Design anpassen. Checkliste mit: Server-Modus starten/beenden (Doppeltippen, Zurück), Helligkeit und Wandern der Anzeige, Antwortzeit mit Server-Modus gegen Bildschirm aus (Ping und `curl`-Zeit), Dauerlast 30 min mit `scripts/dauerlast.sh` im Server-Modus (höchste Stufe, höchste Akkutemperatur, Token/s Anfang/Ende, ob und wann 503 `too_hot` kam), Optimierung neu starten → CPU 4 und 8 Threads erscheinen, Ladehinweis bei ≥ 90 % am Ladegerät, „Server-Modus beim Start“ mit Neustart der App.
-- [ ] **Step 2: Run** `.superpowers/runall.sh :app:lintDebug :app:assembleDebug` — Expected: grün.
-- [ ] **Step 3: Commit** `docs: Stufe 5 – Server-Betrieb, Gerätetest`
+- [ ] **Step 1:** Update README and main design. Checklist with: start/exit server mode (double tap, back), brightness and moving display, response time with server mode vs. screen off (ping and `curl` time), 30 min sustained load with `scripts/dauerlast.sh` in server mode (highest level, highest battery temperature, tokens/s start/end, whether and when 503 `too_hot` came), restart the optimization → CPU 4 and 8 threads appear, charge hint at ≥ 90 % on the charger, "Server mode on start" with an app restart.
+- [ ] **Step 2: Run** `.superpowers/runall.sh :app:lintDebug :app:assembleDebug` — Expected: green.
+- [ ] **Step 3: Commit** `docs: stage 5 – server operation, device test`
