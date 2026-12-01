@@ -37,15 +37,32 @@ import com.pocketnode.server.hardware.BatteryExemption
 import com.pocketnode.server.R
 import com.pocketnode.server.container
 import com.pocketnode.server.service.PocketNodeService
+import com.pocketnode.server.service.ServerStatus
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val app = container
         val factory = viewModelFactory(app, applicationContext)
+        // Auto-open server mode only while this activity is visible (STARTED); never from the background or BootReceiver.
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                combine(app.controller.status, app.settingsStore.settings.map { it.serverModeOnStart }) { status, on ->
+                    (status is ServerStatus.Running) to on
+                }.collect { (running, on) ->
+                    if (app.serverModeAutoOpen.shouldOpen(running, on)) startActivity(ServerModeActivity.intent(this@MainActivity))
+                }
+            }
+        }
         setContent {
             MaterialTheme(colorScheme = pocketNodeColors(isSystemInDarkTheme())) {
-                PocketNodeUi(factory)
+                PocketNodeUi(factory) { startActivity(ServerModeActivity.intent(this)) }
             }
         }
     }
@@ -122,7 +139,7 @@ private enum class Tab(val label: Int, val icon: Int) {
 }
 
 @Composable
-private fun PocketNodeUi(factory: ViewModelProvider.Factory) {
+private fun PocketNodeUi(factory: ViewModelProvider.Factory, openServerMode: () -> Unit) {
     var tab by remember { mutableStateOf(Tab.Overview) }
     val context = LocalContext.current
     val askPermissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {}
@@ -151,7 +168,7 @@ private fun PocketNodeUi(factory: ViewModelProvider.Factory) {
     ) { padding ->
         val modifier = Modifier.padding(padding)
         when (tab) {
-            Tab.Overview -> OverviewScreen(viewModel(factory = factory), modifier)
+            Tab.Overview -> OverviewScreen(viewModel(factory = factory), modifier, openServerMode)
             Tab.Models -> ModelsScreen(viewModel(factory = factory), modifier)
             Tab.Settings -> SettingsScreen(viewModel(factory = factory), modifier)
             Tab.Diagnosis -> DiagnosisScreen(viewModel(factory = factory), modifier)

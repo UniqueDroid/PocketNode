@@ -83,6 +83,16 @@
     <string name="thermal_shutdown">shutdown</string>
     <string name="overview_battery">Battery optimisation is on. Android may slow down or stop the server in the background.</string>
     <string name="overview_battery_action">Allow unrestricted</string>
+    <string name="settings_server_mode_on_start">Open server mode when the server runs</string>
+    <string name="overview_server_mode">Server mode</string>
+    <string name="server_mode_stopped">Server stopped</string>
+    <string name="server_mode_running">Server running</string>
+    <string name="server_mode_no_address">No network address</string>
+    <string name="server_mode_hint">Double-tap to exit</string>
+    <string name="server_mode_model">%1$s · %2$s</string>
+    <string name="server_mode_no_model">No model loaded</string>
+    <string name="server_mode_speed" formatted="true">%1$.1f tokens/s · queue %2$d</string>
+    <string name="server_mode_queue">Queue %1$d</string>
     <string name="settings_autostart">Start after reboot (if it was running)</string>
     <string name="settings_idle_unload">Unload model when idle</string>
     <string name="settings_idle_off">Never</string>

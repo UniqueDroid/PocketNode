@@ -43,6 +43,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Dark always-on screen for a phone that only serves; opened from the app, never exported. -->
+        <activity
+            android:name=".ui.ServerModeActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
         <service
             android:name=".service.PocketNodeService"
             android:exported="false"

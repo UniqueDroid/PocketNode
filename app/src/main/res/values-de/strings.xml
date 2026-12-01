@@ -81,6 +81,16 @@
     <string name="thermal_shutdown">Abschaltung</string>
     <string name="overview_battery">Die Akku-Optimierung ist aktiv. Android kann den Server im Hintergrund drosseln oder beenden.</string>
     <string name="overview_battery_action">Uneingeschränkt erlauben</string>
+    <string name="settings_server_mode_on_start">Servermodus öffnen, wenn der Server läuft</string>
+    <string name="overview_server_mode">Servermodus</string>
+    <string name="server_mode_stopped">Server gestoppt</string>
+    <string name="server_mode_running">Server läuft</string>
+    <string name="server_mode_no_address">Keine Netzwerkadresse</string>
+    <string name="server_mode_hint">Zum Beenden doppelt tippen</string>
+    <string name="server_mode_model">%1$s · %2$s</string>
+    <string name="server_mode_no_model">Kein Modell geladen</string>
+    <string name="server_mode_speed" formatted="true">%1$.1f Tokens/s · Warteschlange %2$d</string>
+    <string name="server_mode_queue">Warteschlange %1$d</string>
     <string name="settings_autostart">Nach Neustart starten (wenn er lief)</string>
     <string name="settings_idle_unload">Modell im Leerlauf entladen</string>
     <string name="settings_idle_off">Nie</string>

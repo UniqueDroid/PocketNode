@@ -51,7 +51,7 @@ import com.pocketnode.server.hardware.ThermalLevel
 import com.pocketnode.server.service.ServerStatus
 
 @Composable
-fun OverviewScreen(viewModel: OverviewViewModel, modifier: Modifier = Modifier) {
+fun OverviewScreen(viewModel: OverviewViewModel, modifier: Modifier = Modifier, onOpenServerMode: () -> Unit = {}) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val current = state ?: return
     var showKey by remember { mutableStateOf(false) }
@@ -146,6 +146,9 @@ fun OverviewScreen(viewModel: OverviewViewModel, modifier: Modifier = Modifier) 
                 else -> Button(onClick = { viewModel.stop() }) { Text(stringResource(R.string.action_stop)) }
             }
             OutlinedButton(onClick = { showKey = true }) { Text(stringResource(R.string.action_show_key)) }
+            if (current.status is ServerStatus.Running) {
+                OutlinedButton(onClick = onOpenServerMode) { Text(stringResource(R.string.overview_server_mode)) }
+            }
         }
     }
 

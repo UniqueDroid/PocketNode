@@ -52,6 +52,8 @@ class SettingsViewModel(
 
     fun setAutostart(value: Boolean): Job = viewModelScope.launch { store.update { it.copy(autostart = value) } }
 
+    fun setServerModeOnStart(value: Boolean): Job = viewModelScope.launch { store.update { it.copy(serverModeOnStart = value) } }
+
     fun setAuthDisabled(value: Boolean): Job = viewModelScope.launch { store.update { it.copy(authDisabled = value) } }
 
     fun regenerateApiKey(): Job = viewModelScope.launch { store.regenerateApiKey() }

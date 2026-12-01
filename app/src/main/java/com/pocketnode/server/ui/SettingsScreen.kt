@@ -86,6 +86,7 @@ fun SettingsScreen(viewModel: SettingsViewModel, modifier: Modifier = Modifier) 
         SwitchRow(stringResource(R.string.settings_auto_switch), current.autoSwitch) { viewModel.setAutoSwitch(it) }
         SwitchRow(stringResource(R.string.settings_cors), current.corsEnabled) { viewModel.setCors(it) }
         SwitchRow(stringResource(R.string.settings_autostart), current.autostart) { viewModel.setAutostart(it) }
+        SwitchRow(stringResource(R.string.settings_server_mode_on_start), current.serverModeOnStart) { viewModel.setServerModeOnStart(it) }
         Text(stringResource(R.string.settings_idle_unload))
         // Umbrechen statt Quetschen: In einer Zeile passen die fünf Chips nicht auf jedes Display.
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

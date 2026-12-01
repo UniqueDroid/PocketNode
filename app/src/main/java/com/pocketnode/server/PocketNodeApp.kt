@@ -55,6 +55,9 @@ class AppContainer(context: Context) {
     val eventLog = EventLog()
     val thermalMonitor = ThermalMonitor(appContext)
 
+    /** Remembers whether server mode was already opened automatically for the current server run. */
+    val serverModeAutoOpen = com.pocketnode.server.ui.ServerModeAutoOpen()
+
     /** NPU-Bibliotheken des Herstellers, vom Nutzer hinzugefügt (intern, `files/npu`). */
     val npuDir: File = File(appContext.filesDir, "npu")
 

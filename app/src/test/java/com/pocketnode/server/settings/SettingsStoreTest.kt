@@ -98,6 +98,14 @@ class SettingsStoreTest {
     }
 
     @Test
+    fun `server mode on start defaults to off and is saved`() = runTest {
+        val store = store()
+        assertFalse(store.current().serverModeOnStart)
+        store.update { it.copy(serverModeOnStart = true) }
+        assertTrue(store.current().serverModeOnStart)
+    }
+
+    @Test
     fun `autostart and idle unload default to off`() = runTest {
         val s = store().current()
         assertFalse(s.autostart)
