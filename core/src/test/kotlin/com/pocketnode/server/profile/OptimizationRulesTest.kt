@@ -156,8 +156,12 @@ class OptimizationRulesTest {
 
     @Test
     fun `thread options`() {
-        assertEquals(listOf(4), cpuThreadOptions(listOf(1800, 1800, 1800, 1800, 2350, 2350, 2850, 2850)))
-        assertEquals(listOf(4, 8), cpuThreadOptions(listOf(1000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000)))
+        // Pixel 7 Pro: 4 little, 2 mid, 2 big cores.
+        val pixel = List(4) { 1_803_000L } + List(2) { 2_348_000L } + List(2) { 2_850_000L }
+        assertEquals(listOf(4, 8), cpuThreadOptions(pixel))
+        // 10 cores: capped at 8.
+        assertEquals(listOf(4, 8), cpuThreadOptions(listOf(1000L) + List(9) { 2000L }))
+        assertEquals(listOf(4), cpuThreadOptions(List(4) { 2000L }))
         assertEquals(listOf(1), cpuThreadOptions(emptyList()))
     }
 
