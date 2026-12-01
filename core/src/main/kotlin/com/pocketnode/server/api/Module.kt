@@ -45,6 +45,10 @@ class ApiDeps(
     val log: ServerLog = ServerLog.Stderr,
     /** Herkunft der Engine-Einstellungen für `/health`. Während einer Messung meldet `/health` `optimizing`. */
     val profile: () -> String? = { null },
+    /** Battery temperature in °C for `/health`; `null` when unknown. */
+    val batteryC: () -> Double? = { null },
+    /** Current heat guard action for `/health`: `admit`, `reject_new` or `abort_running`. */
+    val heat: () -> String = { "admit" },
 )
 
 /** Größte erlaubte Anfrage in Bytes. */
@@ -101,6 +105,8 @@ fun Application.pocketNodeModule(deps: ApiDeps) {
                         accelerator = state.loaded?.accelerator?.name?.lowercase(),
                         queue = state.waiting,
                         thermal = deps.thermal(),
+                        batteryC = deps.batteryC(),
+                        heat = deps.heat(),
                         version = deps.version,
                         profile = if (state.optimizing) "optimizing" else deps.profile(),
                     ),

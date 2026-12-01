@@ -8,10 +8,11 @@ import com.pocketnode.server.engine.EngineConfig
 import com.pocketnode.server.engine.EngineException
 import com.pocketnode.server.engine.EngineManager
 import com.pocketnode.server.engine.IdleUnloader
+import com.pocketnode.server.hardware.HeatGuard
+import com.pocketnode.server.hardware.HeatReading
 import com.pocketnode.server.hardware.THERMAL_RETRY_AFTER_SECONDS
 import com.pocketnode.server.hardware.ThermalAction
 import com.pocketnode.server.hardware.ThermalLevel
-import com.pocketnode.server.hardware.thermalAction
 import com.pocketnode.server.engine.EngineState
 import com.pocketnode.server.engine.InferenceBackend
 import com.pocketnode.server.engine.ModelCatalog
@@ -56,7 +57,7 @@ class ServerController(
     private val log: ServerLog,
     private val scope: CoroutineScope,
     private val host: String = "0.0.0.0",
-    private val thermal: StateFlow<ThermalLevel> = MutableStateFlow(ThermalLevel.NONE),
+    private val heat: StateFlow<HeatReading> = MutableStateFlow(HeatReading(ThermalLevel.NONE, null)),
     private val availableMemoryBytes: () -> Long? = { null },
     /** Geräteprofile und Engine-Optimierung. `null`: keine Profile, keine Optimierung (Verhalten vor Stufe 4). */
     private val profiles: ProfileCoordinator? = null,
@@ -69,9 +70,60 @@ class ServerController(
     private val mutableStatus = MutableStateFlow<ServerStatus>(ServerStatus.Stopped)
     val status: StateFlow<ServerStatus> = mutableStatus.asStateFlow()
 
+    private val heatGuard = HeatGuard()
+    private val mutableHeatAction = MutableStateFlow(ThermalAction.ADMIT)
+
+    /** Current state of the heat guard (for the overview). */
+    val heatAction: StateFlow<ThermalAction> = mutableHeatAction.asStateFlow()
+    private val heatLock = Any()
+
+    /** true once the current not-ADMIT period has logged its abort line (guarded by [heatLock]). */
+    private var abortLogged = false
+
+    /**
+     * Evaluates [reading] with the guard and publishes the exact action to [heatAction]. Logs only the edges that
+     * matter, so a battery hovering at the abort boundary cannot flood the log: ADMIT to not-ADMIT (WARN), the first
+     * ABORT_RUNNING within one not-ADMIT period (WARN) and not-ADMIT to ADMIT (INFO). Switching between
+     * REJECT_NEW and ABORT_RUNNING inside a period logs nothing further.
+     * Called synchronously by the request gate and by the heat-observing job.
+     */
+    private fun evaluateHeat(reading: HeatReading): ThermalAction {
+        // Decide and publish under the lock, log after releasing it.
+        val (action, entry) = synchronized(heatLock) {
+            val action = heatGuard.evaluate(reading)
+            val previous = mutableHeatAction.value
+            if (action != previous) mutableHeatAction.value = action
+            val battery = reading.batteryC?.let { "$it °C" } ?: "unknown"
+            val entry: Pair<ServerLog.Level, String>? = when {
+                action == ThermalAction.ADMIT && previous == ThermalAction.ADMIT -> null
+                action == ThermalAction.ADMIT -> {
+                    abortLogged = false
+                    ServerLog.Level.INFO to "Heat back to normal (level ${reading.level}, battery $battery), admitting requests"
+                }
+                previous == ThermalAction.ADMIT -> {
+                    abortLogged = action == ThermalAction.ABORT_RUNNING
+                    ServerLog.Level.WARN to if (abortLogged) {
+                        "Device too hot (level ${reading.level}, battery $battery), aborting running generation"
+                    } else {
+                        "Device too hot (level ${reading.level}, battery $battery), rejecting new requests"
+                    }
+                }
+                action == ThermalAction.ABORT_RUNNING && !abortLogged -> {
+                    abortLogged = true
+                    ServerLog.Level.WARN to "Device too hot (level ${reading.level}, battery $battery), aborting running generation"
+                }
+                else -> null
+            }
+            action to entry
+        }
+        entry?.let { log.log(it.first, it.second, null) }
+        return action
+    }
+
     private val lifecycle = Mutex()
     @Volatile
     private var server: PocketNodeServer? = null
+    @Volatile
     private var engine: EngineManager? = null
 
     /** Bibliotheksstand des Backends von [engine] (beim Serverstart festgelegt). */
@@ -87,6 +139,19 @@ class ServerController(
     @Volatile
     private var standaloneOptimization = false
 
+    init {
+        // Observe heat for the controller's whole lifetime so [heatAction] is current even while the server is
+        // stopped. Always evaluates the latest value (the gate may already have processed a newer one).
+        // Aborting is harmless when nothing runs or no engine exists.
+        scope.launch {
+            heat.collect {
+                if (evaluateHeat(heat.value) == ThermalAction.ABORT_RUNNING) {
+                    engine?.abortRunning(EngineException.TooHot(THERMAL_RETRY_AFTER_SECONDS))
+                }
+            }
+        }
+    }
+
     /**
      * Liest die gespeicherten Einstellungen und startet. Ohne Wirkung, wenn der Server schon läuft.
      * Läuft im eigenen Scope des Controllers: Wird der Aufrufer abgebrochen, endet der Start trotzdem
@@ -97,8 +162,9 @@ class ServerController(
     /** Stoppt den Server und entlädt das Modell. Läuft wie [start] im Scope des Controllers. */
     suspend fun stop() = scope.async { stopLocked() }.await()
 
+    /** Publishes [ServerStatus.Starting] instead of [ServerStatus.Stopped] in between, so observers see no real stop. */
     suspend fun restart() = scope.async {
-        stopLocked()
+        stopLocked(ServerStatus.Starting)
         startLocked()
     }.await()
 
@@ -124,9 +190,9 @@ class ServerController(
                 preferred = settings.accelerator.toAccelerator(),
                 cpuThreads = cpuThreads(),
             ),
-            // Spec 8: ab SEVERE keine neuen Anfragen.
+            // Reject new requests while the heat guard is not admitting.
             gate = {
-                if (thermalAction(thermal.value) == ThermalAction.ADMIT) null
+                if (evaluateHeat(heat.value) == ThermalAction.ADMIT) null
                 else EngineException.TooHot(THERMAL_RETRY_AFTER_SECONDS)
             },
             availableMemoryBytes = availableMemoryBytes,
@@ -141,9 +207,11 @@ class ServerController(
                 catalog = catalog,
                 apiKey = { current.get().let { if (it.authDisabled) null else it.apiKey } },
                 corsEnabled = { settings.corsEnabled },
-                thermal = { thermal.value.name.lowercase() },
+                thermal = { heat.value.level.name.lowercase() },
                 log = log,
                 profile = { profiles?.status?.value?.source?.healthName },
+                batteryC = { heat.value.batteryC },
+                heat = { heatAction.value.name.lowercase() },
             ),
             host = host,
             port = settings.port,
@@ -181,16 +249,7 @@ class ServerController(
                 if (mutableStatus.value is ServerStatus.Running) mutableStatus.value = ServerStatus.Running(port, state)
             }
         }
-        // Spec 8: ab CRITICAL auch die laufende Generierung abbrechen.
-        val thermalJob = scope.launch {
-            thermal.collect { level ->
-                if (thermalAction(level) == ThermalAction.ABORT_RUNNING) {
-                    log.log(ServerLog.Level.WARN, "Gerät zu heiß ($level), laufende Generierung wird abgebrochen", null)
-                    newEngine.abortRunning(EngineException.TooHot(THERMAL_RETRY_AFTER_SECONDS))
-                }
-            }
-        }
-        jobs = listOf(settingsJob, mirrorJob, thermalJob)
+        jobs = listOf(settingsJob, mirrorJob)
         if (settings.idleUnloadMinutes > 0) {
             jobs = jobs + IdleUnloader(newEngine, settings.idleUnloadMinutes * 60_000L, scope).start()
         }
@@ -205,7 +264,7 @@ class ServerController(
         }
     }
 
-    private suspend fun stopLocked() = lifecycle.withLock {
+    private suspend fun stopLocked(finalStatus: ServerStatus = ServerStatus.Stopped) = lifecycle.withLock {
         // Eine Optimierung auf der Engine des Servers endet mit ihm. Sie gilt nicht als Nutzerabbruch.
         if (!standaloneOptimization) optimization?.cancelAndJoin()
         jobs.forEach { it.cancel() }
@@ -214,7 +273,7 @@ class ServerController(
         engine?.let { runCatching { it.unload() } }
         server = null
         engine = null
-        mutableStatus.value = ServerStatus.Stopped
+        mutableStatus.value = finalStatus
     }
 
     /**
@@ -343,7 +402,7 @@ class ServerController(
         libraries: String,
     ) {
         val result = try {
-            coordinator.optimize(coordinator.optimizer(target, { thermal.value }, availableMemoryBytes), file, automatic, libraries)
+            coordinator.optimize(coordinator.optimizer(target, { heat.value.level }, availableMemoryBytes), file, automatic, libraries)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

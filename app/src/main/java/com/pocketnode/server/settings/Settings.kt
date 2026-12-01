@@ -18,6 +18,8 @@ data class Settings(
     val autostart: Boolean = false,
     /** Modell nach so vielen Minuten ohne Anfrage entladen; 0 = nie. */
     val idleUnloadMinutes: Int = 0,
+    /** Open the dark server mode screen when the server runs and the app is in the foreground. */
+    val serverModeOnStart: Boolean = false,
 ) {
     companion object {
         const val DEFAULT_PORT = 8080

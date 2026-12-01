@@ -233,6 +233,8 @@ Die Vorlage wollte `max_tokens` bei Hitze kürzen. Das kühlt kaum und verfälsc
 
 Die Akkutemperatur wird mit angezeigt. Umgesetzt in Stufe 3 mit 503 `too_hot` und `Retry-After: 30`.
 
+**Stage 5:** The limits in the table above are superseded. Since stage 5 the system level and the battery temperature are evaluated together (reject from `CRITICAL` or 45 °C, abort from `EMERGENCY` or 50 °C, admit again below `CRITICAL` and at 42 °C or less). See [section 3 of the stage 5 design](2026-12-01-pocketnode-server-betrieb-design.md) (English).
+
 ### Leerlauf
 
 Optional entlädt die App das Modell nach einer einstellbaren Zeit ohne Anfragen und lädt es bei der nächsten Anfrage neu. Standardmäßig aus. Umgesetzt in Stufe 3 mit den Stufen 15, 30, 60 und 120 Minuten; solange eine Anfrage läuft oder wartet, wird nie entladen.
@@ -288,7 +290,8 @@ Vier Bildschirme, Texte auf Deutsch und Englisch **[Vorschlag]**:
 | 2 Engine | `LiteRtLmBackend` (GPU, CPU), Modellordner und Import, Service, Übersicht | Erster echter Chat vom Pixel |
 | 3 Robustheit | RAM-Prüfung, Thermik, Akku-Ausnahme, Autostart, Download, Protokoll | Dauerbetrieb |
 | 4 Geräteprofile | Mitgelieferte und gemessene Profile, Engine-Optimierung, Export, NPU-Bibliotheken (siehe [Design](2026-11-30-pocketnode-geraeteprofile-design.md)) | Beste Einstellung je Gerät |
-| 5 nach Ergebnis | `/v1/embeddings` | Nebenaufgaben auf der NPU |
+| 5 Server operation | Server mode with the screen on, heat limits for continuous operation, more CPU variants, charge-limit hint (see [design](2026-12-01-pocketnode-server-betrieb-design.md)) | Full performance on a dedicated server phone |
+| 6 nach Ergebnis | `/v1/embeddings` | Nebenaufgaben auf der NPU |
 
 Stufe 4 baut auf der Engine (Stufe 2) und der Thermik- und Speicherprüfung (Stufe 3) auf.
 

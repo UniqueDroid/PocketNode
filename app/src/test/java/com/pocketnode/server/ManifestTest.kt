@@ -40,6 +40,12 @@ class ManifestTest {
     }
 
     @Test
+    fun `server mode activity is not exported`() {
+        val activity = manifest.substringAfter("android:name=\".ui.ServerModeActivity\"").substringBefore("/>")
+        assertTrue("android:exported=\"false\"" in activity, activity)
+    }
+
+    @Test
     fun `file provider exports only the profile folder`() {
         assertTrue("androidx.core.content.FileProvider" in manifest)
         assertTrue("android:authorities=\"\${applicationId}.profiles\"" in manifest, manifest)

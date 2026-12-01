@@ -15,9 +15,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.async
+import com.pocketnode.server.hardware.HeatReading
+import com.pocketnode.server.hardware.ThermalAction
 import com.pocketnode.server.hardware.ThermalLevel
 import kotlinx.coroutines.launch
 import com.pocketnode.server.engine.InferenceBackend
@@ -69,10 +72,11 @@ class ServerControllerTest {
 
     private fun freePort(): Int = ServerSocket(0).use { it.localPort }
 
-    private val thermal = MutableStateFlow(ThermalLevel.NONE)
+    private val heat = MutableStateFlow(HeatReading(ThermalLevel.NONE, null))
     private var freeMemory: Long? = null
 
     private val logs = java.util.concurrent.CopyOnWriteArrayList<String>()
+    private val leveledLogs = java.util.concurrent.CopyOnWriteArrayList<Pair<ServerLog.Level, String>>()
 
     private fun controller(
         profiles: ProfileCoordinator? = null,
@@ -81,9 +85,9 @@ class ServerControllerTest {
         backendFactory: () -> InferenceBackend = { backend },
     ): ServerController =
         ServerController(
-            settings, catalog, backendFactory, { 2 }, ServerLog { _, message, _ -> logs += message }, scope,
+            settings, catalog, backendFactory, { 2 }, ServerLog { level, message, _ -> logs += message; leveledLogs += level to message }, scope,
             host = "127.0.0.1",
-            thermal = thermal,
+            heat = heat,
             availableMemoryBytes = { freeMemory },
             profiles = profiles,
             usedLibraries = usedLibraries,
@@ -330,30 +334,57 @@ class ServerControllerTest {
 
     private fun chatStatus(port: Int): Pair<Int, String> = chat(port).let { it.statusCode() to it.body() }
 
-    @Test
-    fun `severe thermal level rejects requests with 503 too_hot`() = runBlocking {
-        val port = freePort()
-        settings.update { it.copy(port = port) }
-        controller().start()
-        thermal.value = ThermalLevel.SEVERE
-        val (code, body) = chatStatus(port)
-        assertEquals(503, code)
-        assertTrue("too_hot" in body, body)
+    private fun setHeat(level: ThermalLevel = ThermalLevel.NONE, batteryC: Double? = null) {
+        heat.value = HeatReading(level, batteryC)
     }
 
     @Test
-    fun `requests are admitted again when the level drops`() = runBlocking {
+    fun `severe level no longer rejects`() = runBlocking<Unit> {
         val port = freePort()
         settings.update { it.copy(port = port) }
         controller().start()
-        thermal.value = ThermalLevel.SEVERE
-        assertEquals(503, chat(port).statusCode())
-        thermal.value = ThermalLevel.MODERATE
+        setHeat(ThermalLevel.SEVERE, null)
         assertEquals(200, chat(port).statusCode())
     }
 
     @Test
-    fun `critical level aborts a running generation`() = runBlocking {
+    fun `critical level rejects with too_hot and Retry-After`() = runBlocking<Unit> {
+        val port = freePort()
+        settings.update { it.copy(port = port) }
+        controller().start()
+        setHeat(ThermalLevel.CRITICAL, null)
+        val response = chat(port)
+        assertEquals(503, response.statusCode())
+        assertTrue("too_hot" in response.body(), response.body())
+    }
+
+    @Test
+    fun `hot battery rejects with too_hot`() = runBlocking<Unit> {
+        val port = freePort()
+        settings.update { it.copy(port = port) }
+        controller().start()
+        setHeat(ThermalLevel.NONE, 46.0)
+        val response = chat(port)
+        assertEquals(503, response.statusCode())
+        assertTrue("too_hot" in response.body(), response.body())
+        assertEquals("30", response.headers().firstValue("Retry-After").orElse(null))
+    }
+
+    @Test
+    fun `battery must cool to 42 before requests are admitted again`() = runBlocking<Unit> {
+        val port = freePort()
+        settings.update { it.copy(port = port) }
+        controller().start()
+        setHeat(ThermalLevel.NONE, 46.0)
+        assertEquals(503, chat(port).statusCode())
+        setHeat(ThermalLevel.NONE, 43.0)
+        assertEquals(503, chat(port).statusCode())
+        setHeat(ThermalLevel.NONE, 42.0)
+        assertEquals(200, chat(port).statusCode())
+    }
+
+    @Test
+    fun `battery at 50 aborts a running answer`() = runBlocking<Unit> {
         backend = FakeBackend(tokens = List(50) { "x" }, tokenDelayMs = 100)
         val port = freePort()
         settings.update { it.copy(port = port) }
@@ -361,10 +392,166 @@ class ServerControllerTest {
         controller.start()
         val response = async(Dispatchers.IO) { chatStatus(port) }
         controller.awaitStatus { (it as? ServerStatus.Running)?.engine?.running == true }
-        thermal.value = ThermalLevel.CRITICAL
+        setHeat(ThermalLevel.NONE, 50.0)
         val (code, body) = withTimeout(3_000) { response.await() }
         assertEquals(503, code)
         assertTrue("too_hot" in body, body)
+        setHeat(ThermalLevel.NONE, 30.0)
+        assertEquals(200, chat(port).statusCode())
+    }
+
+    @Test
+    fun `emergency level aborts a running generation`() = runBlocking<Unit> {
+        backend = FakeBackend(tokens = List(50) { "x" }, tokenDelayMs = 100)
+        val port = freePort()
+        settings.update { it.copy(port = port) }
+        val controller = controller()
+        controller.start()
+        val response = async(Dispatchers.IO) { chatStatus(port) }
+        controller.awaitStatus { (it as? ServerStatus.Running)?.engine?.running == true }
+        setHeat(ThermalLevel.EMERGENCY, null)
+        val (code, body) = withTimeout(3_000) { response.await() }
+        assertEquals(503, code)
+        assertTrue("too_hot" in body, body)
+        assertEquals(ThermalAction.ABORT_RUNNING, controller.heatAction.value)
+    }
+
+    @Test
+    fun `heat transitions are logged once`() = runBlocking<Unit> {
+        val port = freePort()
+        settings.update { it.copy(port = port) }
+        val controller = controller()
+        controller.start()
+        fun heatLines() = leveledLogs.filter { "too hot" in it.second || "Heat back" in it.second }
+        setHeat(ThermalLevel.LIGHT, 46.0)
+        assertEquals(503, chat(port).statusCode())
+        assertEquals(503, chat(port).statusCode())
+        withTimeout(3_000) { controller.heatAction.first { it == ThermalAction.REJECT_NEW } }
+        val rejected = heatLines()
+        assertEquals(1, rejected.size, rejected.toString())
+        assertEquals(ServerLog.Level.WARN, rejected[0].first)
+        assertTrue("LIGHT" in rejected[0].second && "46.0" in rejected[0].second, rejected[0].second)
+
+        setHeat(ThermalLevel.NONE, 40.0)
+        assertEquals(200, chat(port).statusCode())
+        assertEquals(200, chat(port).statusCode())
+        withTimeout(3_000) { controller.heatAction.first { it == ThermalAction.ADMIT } }
+        val admitted = heatLines()
+        assertEquals(2, admitted.size, admitted.toString())
+        assertEquals(ServerLog.Level.INFO, admitted[1].first)
+        assertEquals(ThermalAction.ADMIT, controller.heatAction.value)
+    }
+
+    @Test
+    fun `battery hovering at the abort boundary logs three lines only`() = runBlocking<Unit> {
+        val controller = controller()
+        fun heatLines() = leveledLogs.filter { "too hot" in it.second || "Heat back" in it.second }
+        suspend fun step(batteryC: Double, expected: ThermalAction) {
+            setHeat(ThermalLevel.NONE, batteryC)
+            withTimeout(3_000) { controller.heatAction.first { it == expected } }
+        }
+        step(46.0, ThermalAction.REJECT_NEW)
+        step(50.0, ThermalAction.ABORT_RUNNING)
+        step(49.9, ThermalAction.REJECT_NEW)
+        step(50.0, ThermalAction.ABORT_RUNNING)
+        step(49.9, ThermalAction.REJECT_NEW)
+        step(42.0, ThermalAction.ADMIT)
+        val lines = heatLines()
+        assertEquals(3, lines.size, lines.toString())
+        assertEquals(listOf(ServerLog.Level.WARN, ServerLog.Level.WARN, ServerLog.Level.INFO), lines.map { it.first })
+        assertTrue("rejecting" in lines[0].second && "46.0" in lines[0].second, lines[0].second)
+        assertTrue("aborting" in lines[1].second && "50.0" in lines[1].second, lines[1].second)
+    }
+
+    @Test
+    fun `a new heat period logs its first abort again`() = runBlocking<Unit> {
+        val controller = controller()
+        fun heatLines() = leveledLogs.filter { "too hot" in it.second || "Heat back" in it.second }
+        suspend fun step(batteryC: Double, expected: ThermalAction) {
+            setHeat(ThermalLevel.NONE, batteryC)
+            withTimeout(3_000) { controller.heatAction.first { it == expected } }
+        }
+        step(51.0, ThermalAction.ABORT_RUNNING)
+        step(40.0, ThermalAction.ADMIT)
+        step(46.0, ThermalAction.REJECT_NEW)
+        step(50.5, ThermalAction.ABORT_RUNNING)
+        // abort-from-admit (1), back (2), reject (3), first abort of the second period (4)
+        assertEquals(4, heatLines().size, heatLines().toString())
+    }
+
+    @Test
+    fun `health shows battery temperature and the heat action`() = runBlocking<Unit> {
+        val port = freePort()
+        settings.update { it.copy(port = port) }
+        val controller = controller()
+        controller.start()
+        setHeat(ThermalLevel.NONE, 46.0)
+        withTimeout(3_000) { controller.heatAction.first { it == ThermalAction.REJECT_NEW } }
+        val body = get(port, "/health", key = null).body()
+        assertTrue("\"heat\":\"reject_new\"" in body, body)
+        assertTrue("\"battery_c\":46.0" in body, body)
+        assertTrue("\"thermal\":\"none\"" in body, body)
+    }
+
+    @Test
+    fun `restart never publishes stopped`() = runBlocking<Unit> {
+        val port = freePort()
+        settings.update { it.copy(port = port) }
+        val controller = controller()
+        controller.start()
+        val seen = java.util.concurrent.CopyOnWriteArrayList<ServerStatus>()
+        val watcher = scope.launch(Dispatchers.Unconfined) { controller.status.collect { seen += it } }
+        controller.restart()
+        watcher.cancelAndJoin()
+        assertTrue(seen.none { it == ServerStatus.Stopped }, seen.toString())
+        assertTrue(seen.any { it == ServerStatus.Starting }, seen.toString())
+        assertIs<ServerStatus.Running>(controller.status.value)
+    }
+
+    @Test
+    fun `heat action follows heat while the server is stopped`() = runBlocking<Unit> {
+        val controller = controller()
+        setHeat(ThermalLevel.NONE, 46.0)
+        withTimeout(3_000) { controller.heatAction.first { it == ThermalAction.REJECT_NEW } }
+        setHeat(ThermalLevel.NONE, 42.0)
+        withTimeout(3_000) { controller.heatAction.first { it == ThermalAction.ADMIT } }
+    }
+
+    @Test
+    fun `heat action recovers after stop`() = runBlocking<Unit> {
+        val port = freePort()
+        settings.update { it.copy(port = port) }
+        val controller = controller()
+        controller.start()
+        setHeat(ThermalLevel.NONE, 46.0)
+        withTimeout(3_000) { controller.heatAction.first { it == ThermalAction.REJECT_NEW } }
+        controller.stop()
+        setHeat(ThermalLevel.NONE, 40.0)
+        withTimeout(3_000) { controller.heatAction.first { it == ThermalAction.ADMIT } }
+    }
+
+    @Test
+    fun `unknown battery is logged as unknown`() = runBlocking<Unit> {
+        val port = freePort()
+        settings.update { it.copy(port = port) }
+        controller().start()
+        setHeat(ThermalLevel.CRITICAL, null)
+        assertEquals(503, chat(port).statusCode())
+        assertTrue(leveledLogs.any { it.first == ServerLog.Level.WARN && "unknown" in it.second }, leveledLogs.toString())
+    }
+
+    @Test
+    fun `optimizer still waits below moderate`() = runBlocking<Unit> {
+        val port = freePort()
+        settings.update { it.copy(port = port) }
+        val profiles = coordinator()
+        setHeat(ThermalLevel.MODERATE, 30.0)
+        val controller = controller(profiles = profiles)
+        controller.start()
+        withTimeout(5_000) { profiles.status.first { it.optimizing != null } }
+        delay(500)
+        assertTrue(backend.loadCalls.isEmpty(), "the measurement must wait while the level is MODERATE or above")
+        controller.cancelOptimization()
     }
 
     @Test
@@ -372,7 +559,7 @@ class ServerControllerTest {
         val port = freePort()
         settings.update { it.copy(port = port) }
         controller().start()
-        thermal.value = ThermalLevel.MODERATE
+        setHeat(ThermalLevel.MODERATE)
         assertTrue("\"thermal\":\"moderate\"" in get(port, "/health", key = null).body())
     }
 

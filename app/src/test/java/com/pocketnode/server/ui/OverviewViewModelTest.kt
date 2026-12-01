@@ -4,6 +4,7 @@ import com.pocketnode.server.engine.Accelerator
 import com.pocketnode.server.engine.EngineState
 import com.pocketnode.server.engine.LoadedModel
 import com.pocketnode.server.hardware.DeviceSnapshot
+import com.pocketnode.server.hardware.ThermalAction
 import com.pocketnode.server.hardware.ThermalLevel
 import com.pocketnode.server.hardware.NetworkAddress
 import com.pocketnode.server.service.ServerStatus
@@ -13,12 +14,32 @@ import com.pocketnode.server.profile.Candidate
 import com.pocketnode.server.profile.OptimizationProgress
 import com.pocketnode.server.profile.ProfileSource
 import com.pocketnode.server.profile.ProfileStatus
+import com.pocketnode.server.hardware.ChargeState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class OverviewViewModelTest {
+    @BeforeTest
+    fun setUp() = Dispatchers.setMain(UnconfinedTestDispatcher())
+
+    @AfterTest
+    fun tearDown() = Dispatchers.resetMain()
+
     private val settings = Settings(apiKey = "pn-key")
     private val device = DeviceSnapshot(
         socModel = "Tensor G2", cpuCores = 8, recommendedThreads = 4, totalRamMb = 11_500, availableRamMb = 5_100,
@@ -96,11 +117,16 @@ class OverviewViewModelTest {
     }
 
     @Test
-    fun `severe thermal level is flagged`() {
-        val hot = overviewState(running(Accelerator.GPU), settings, device, thermalLevel = ThermalLevel.SEVERE, batteryTempC = 41.5)
-        assertTrue(hot.thermalWarning)
-        assertEquals(41.5, hot.batteryTempC)
-        assertFalse(overviewState(running(Accelerator.GPU), settings, device, thermalLevel = ThermalLevel.MODERATE).thermalWarning)
+    fun `thermal warning follows the heat guard`() {
+        val running = running(Accelerator.GPU)
+        val severe = overviewState(running, settings, device, thermalLevel = ThermalLevel.SEVERE, batteryTempC = 41.5)
+        assertFalse(severe.thermalWarning, "SEVERE alone no longer warns")
+        assertEquals(41.5, severe.batteryTempC)
+        assertEquals(ThermalLevel.SEVERE, severe.thermalLevel)
+        assertTrue(overviewState(running, settings, device, batteryTempC = 46.0, heatAction = ThermalAction.REJECT_NEW).thermalWarning)
+        assertTrue(overviewState(running, settings, device, batteryTempC = 51.0, heatAction = ThermalAction.ABORT_RUNNING).thermalWarning)
+        assertFalse(overviewState(running, settings, device, heatAction = ThermalAction.ADMIT).thermalWarning)
+        assertNull(overviewState(running, settings, device, thermalLevel = ThermalLevel.CRITICAL, heatAction = ThermalAction.REJECT_NEW).batteryTempC)
     }
 
     private fun profileStatus(
@@ -135,5 +161,43 @@ class OverviewViewModelTest {
     fun `profile line is none without a profile`() {
         assertEquals(ProfileLine.None, overviewState(running(Accelerator.GPU), settings, device, profile = profileStatus(ProfileSource.NONE)).profileLine)
         assertEquals(ProfileLine.None, overviewState(running(Accelerator.GPU), settings, device).profileLine)
+    }
+
+    private fun chargeViewModel(
+        charge: ChargeState,
+        dismissed: () -> Boolean = { false },
+        save: () -> Unit = {},
+    ) = OverviewViewModel(
+        status = MutableStateFlow(ServerStatus.Stopped),
+        settings = MutableStateFlow(settings),
+        snapshot = { device },
+        charge = MutableStateFlow(charge),
+        chargeHintDismissed = dismissed,
+        saveChargeHintDismissed = save,
+        startServer = {},
+        stopServer = {},
+    )
+
+    @Test
+    fun `charge hint reaches the overview state`() = runBlocking<Unit> {
+        val shown = chargeViewModel(ChargeState(true, 95, null)).state
+        assertTrue(withTimeout(5_000) { shown.first { it != null } }!!.chargeHint)
+        val hidden = chargeViewModel(ChargeState(false, 95, null)).state
+        assertFalse(withTimeout(5_000) { hidden.first { it != null } }!!.chargeHint)
+        assertFalse(overviewState(running(Accelerator.GPU), settings, device).chargeHint)
+        assertTrue(overviewState(running(Accelerator.GPU), settings, device, chargeHint = true).chargeHint)
+    }
+
+    @Test
+    fun `dismiss is remembered`() = runBlocking<Unit> {
+        var stored = false
+        val vm = chargeViewModel(ChargeState(true, 100, null), dismissed = { stored }, save = { stored = true })
+        assertTrue(withTimeout(5_000) { vm.state.first { it != null } }!!.chargeHint)
+        vm.dismissChargeHint()
+        assertTrue(stored)
+        assertFalse(withTimeout(5_000) { vm.state.first { it?.chargeHint == false } }!!.chargeHint)
+        // A fresh view model (e.g. after a process restart) reads the stored flag.
+        val again = chargeViewModel(ChargeState(true, 100, null), dismissed = { stored })
+        assertFalse(withTimeout(5_000) { again.state.first { it != null } }!!.chargeHint)
     }
 }

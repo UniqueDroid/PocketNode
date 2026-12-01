@@ -73,7 +73,7 @@
     <string name="tagline" translatable="false">Your AI server, running locally on Android.</string>
     <string name="overview_thermal">Thermal: %1$s</string>
     <string name="overview_thermal_battery" formatted="true">Thermal: %1$s · Battery %2$.0f °C</string>
-    <string name="overview_thermal_paused">Device too hot. New requests are rejected until it cools down.</string>
+    <string name="overview_thermal_paused" formatted="true">Device too hot (level %1$s, battery %2$s °C). New requests are rejected until it cools down.</string>
     <string name="thermal_none">normal</string>
     <string name="thermal_light">light</string>
     <string name="thermal_moderate">moderate</string>
@@ -83,6 +83,22 @@
     <string name="thermal_shutdown">shutdown</string>
     <string name="overview_battery">Battery optimisation is on. Android may slow down or stop the server in the background.</string>
     <string name="overview_battery_action">Allow unrestricted</string>
+    <string name="overview_charge_hint" formatted="false">For continuous operation, limit charging: Settings → Battery → Charging optimization → Limit to 80 %.</string>
+    <string name="overview_charge_hint_settings">Battery settings</string>
+    <string name="overview_charge_hint_hide">Hide</string>
+    <string name="settings_server_mode_on_start">Open server mode when the server runs</string>
+    <string name="overview_server_mode">Server mode</string>
+    <string name="server_mode_stopped">Server stopped</string>
+    <string name="server_mode_running">Server running</string>
+    <string name="server_mode_starting">Server starting</string>
+    <string name="server_mode_blocked">Server start postponed: optimization running</string>
+    <string name="server_mode_failed" formatted="true">Server failed: %1$s</string>
+    <string name="server_mode_no_address">No network address</string>
+    <string name="server_mode_hint">Double-tap to exit</string>
+    <string name="server_mode_model">%1$s · %2$s</string>
+    <string name="server_mode_no_model">No model loaded</string>
+    <string name="server_mode_speed" formatted="true">%1$.1f tokens/s · queue %2$d</string>
+    <string name="server_mode_queue">Queue %1$d</string>
     <string name="settings_autostart">Start after reboot (if it was running)</string>
     <string name="settings_idle_unload">Unload model when idle</string>
     <string name="settings_idle_off">Never</string>

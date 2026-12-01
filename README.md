@@ -13,9 +13,9 @@ Reference device: Pixel 7 Pro (Tensor G2, Mali-G710, 12 GB RAM).
 
 ## Status
 
-**Stage 4 of 5: device profiles and engine optimization (bundled profiles per device, automatic measurement on unknown devices, export, NPU libraries).**
+**Stage 5 of 6: dedicated server operation (server mode screen, heat limits for continuous operation, more CPU variants, charge-limit hint).**
 
-GPU inference on the Pixel 7 Pro works (about 10–12 tokens/s with `gemma-4-E2B-it`). The remaining device checks are in [docs/geraetetest-stufe-2.md](docs/geraetetest-stufe-2.md), [docs/geraetetest-stufe-3.md](docs/geraetetest-stufe-3.md) and [docs/geraetetest-stufe-4.md](docs/geraetetest-stufe-4.md).
+GPU inference on the Pixel 7 Pro works (about 10–12 tokens/s with `gemma-4-E2B-it`). The remaining device checks are in [docs/geraetetest-stufe-2.md](docs/geraetetest-stufe-2.md), [docs/geraetetest-stufe-3.md](docs/geraetetest-stufe-3.md), [docs/geraetetest-stufe-4.md](docs/geraetetest-stufe-4.md) and [docs/geraetetest-stufe-5.md](docs/geraetetest-stufe-5.md).
 
 | Stage | Content | State |
 |---|---|---|
@@ -23,7 +23,8 @@ GPU inference on the Pixel 7 Pro works (about 10–12 tokens/s with `gemma-4-E2B
 | 2 Engine | LiteRT-LM backend (GPU / CPU), model folder, foreground service, dashboard | done, GPU verified on device |
 | 3 Robustness | RAM guard, thermal handling, autostart, idle unload, model download, diagnostics | done, device test open |
 | 4 Device profiles | Device profiles, engine optimization (GPU / CPU threads / NPU), export, NPU libraries | done, device test open |
-| 5 Embeddings | `/v1/embeddings` on the NPU, only if the probe succeeds | open |
+| 5 Server operation | Server mode screen, heat limits with battery temperature, CPU variant with all cores, charge-limit hint | done, device test open |
+| 6 Embeddings | `/v1/embeddings` on the NPU, only if the probe succeeds | open |
 
 Design and plan (German):
 
@@ -32,6 +33,7 @@ Design and plan (German):
 - [Plan for stage 2](docs/superpowers/plans/2026-11-27-pocketnode-stufe-2-engine.md)
 - [Plan for stage 3](docs/superpowers/plans/2026-11-29-pocketnode-stufe-3-robustheit.md)
 - [Design for stage 4: device profiles](docs/superpowers/specs/2026-11-30-pocketnode-geraeteprofile-design.md)
+- [Design for stage 5: dedicated server operation](docs/superpowers/specs/2026-12-01-pocketnode-server-betrieb-design.md) (English)
 
 ## Modules
 
@@ -55,13 +57,15 @@ The debug APK is signed with a fixed key that is checked into this repository (`
 
 ### Continuous operation
 
-- **Thermal:** From the Android thermal status `SEVERE` on, new requests get `503 too_hot` with `Retry-After: 30`; a running generation finishes. From `CRITICAL` on, the running generation is aborted as well. The overview shows the thermal status and the battery temperature.
+- **Heat limits:** The system thermal status and the battery temperature are evaluated together. New requests get `503 too_hot` with `Retry-After: 30` from thermal status `CRITICAL` **or** a battery at 45 °C or more; a running generation finishes. The running generation is aborted from `EMERGENCY` **or** 50 °C. After rejecting, requests are admitted again only when the status is below `CRITICAL` **and** the battery is at 42 °C or less (3 °C gap against flapping); if the battery temperature is unknown, only the status counts. The overview shows the thermal status, the battery temperature and a warning while requests are rejected, also when the server is stopped. The engine optimization still waits for a status below `MODERATE`. The limits are constants in `core/.../hardware/HeatGuard.kt`.
+- **Server mode:** For a phone that only serves, the overview has a "Servermodus" button (or the setting "Servermodus öffnen, wenn der Server läuft" opens it once per server run while the app is visible; the boot start itself never opens it, but bringing the app to the foreground while the server runs can open it once). The screen stays on at minimal brightness, shows only a few grey status lines (address, model and accelerator, queue, speed, thermal status and battery temperature) on black, hides the system bars and moves the lines every minute against burn-in. A tap shows "Zum Beenden doppelt tippen" for 5 s; a double tap or back leaves it, and the server keeps running. Because the app is in the foreground with the screen on, the low-latency Wi-Fi lock applies.
+- **Charge limit:** While charging at 90 % or more, the overview suggests limiting the charge to 80 % in the system battery settings (button "Akku-Einstellungen", "Ausblenden" hides the hint for good). Android normally does not let apps read whether a charge limit is already active, so the hint may show even if it is.
 - **Memory:** Before loading, the app checks that free RAM covers 1.2 × the model file plus 512 MB. Otherwise the request fails with `503 insufficient_memory`, naming both numbers.
 - **Autostart:** In **Settings**, "Start after reboot" restarts the server after the phone booted, but only if it was running before. It starts once the phone has been unlocked for the first time.
 - **Idle unload:** Optionally frees the model's memory after 15 to 120 minutes without requests. The next request loads it again, which takes a few seconds.
 - **Diagnosis:** The fourth tab shows the device profile and the last 200 log entries, with a button to copy both into a bug report. Its "Test model" card sends a question through the app's own API on `127.0.0.1` (API key, streaming) and shows the answer live with time to first token and tokens/s. If it works there but not from another device, the problem is the network, not the server.
 - **GPU fallback:** The overview shows a clear notice when the GPU was requested but the model runs on the CPU. The reason is in logcat under the tag `PocketNode`.
-- **Wi-Fi with the screen off:** The app holds a low-latency Wi-Fi lock, but Android only honours it while the screen is on and the app is in the foreground. With the screen off, Wi-Fi power saving adds a few hundred milliseconds to the first response. For the lowest latency, run the phone with the screen on.
+- **Wi-Fi with the screen off:** The app holds a low-latency Wi-Fi lock, but Android only honours it while the screen is on and the app is in the foreground. With the screen off, Wi-Fi power saving adds a few hundred milliseconds to the first response. For the lowest latency, run the phone with the screen on, ideally in server mode.
 
 ### Troubleshooting: clients on the same network time out
 
@@ -87,7 +91,7 @@ A device profile tells PocketNode which compute unit (CPU, GPU or NPU), how many
 
 The setting **Accelerator** in the settings keeps working: "Automatic" follows the profile, "GPU" and "CPU" override the compute unit but keep the profile's threads and memory factor.
 
-**Engine optimization** measures what is possible on the device (CPU thread variants, GPU if an OpenCL library exists, NPU if its libraries were added), one candidate after the other, with a fixed benchmark prompt of about 256 tokens. The winner is the setting that answers a typical agent request fastest: reading 1500 prompt tokens plus writing 300 answer tokens (prefill and decode both count; Open WebUI sends long system prompts, history and tool descriptions). An NPU within 10 % of the best wins anyway because it draws less power and stays cooler. The Diagnose tab shows the typical-request time per candidate. The result is stored as the measured profile and applied on every later start.
+**Engine optimization** measures what is possible on the device (CPU thread variants: the recommended count, the fast cores and all cores, each at most 8 and without duplicates, so 4 and 8 on the Pixel 7 Pro; GPU if an OpenCL library exists, NPU if its libraries were added), one candidate after the other, with a fixed benchmark prompt of about 256 tokens. The winner is the setting that answers a typical agent request fastest: reading 1500 prompt tokens plus writing 300 answer tokens (prefill and decode both count; Open WebUI sends long system prompts, history and tool descriptions). An NPU within 10 % of the best wins anyway because it draws less power and stays cooler. The Diagnose tab shows the typical-request time per candidate. The result is stored as the measured profile and applied on every later start.
 
 - **Automatic:** On a device without any profile, the optimization runs the first time the server starts with a model installed (for the selected or first model), or the first time you tap "Laden" on a model in the app. A model loaded implicitly by an API request does not start it. Until it finishes, the API answers `503 optimizing` with `Retry-After: 30`, and `/health` reports `status: unavailable`. Afterwards the winner is loaded.
 - **Retries:** If the device got too warm or the app was killed mid-measurement, the next start tries again, at most 3 attempts in total. After a cancel by the user or when every candidate failed, nothing runs automatically any more; start it by hand. A restart or stop caused by the app itself does not count.
@@ -162,7 +166,7 @@ POCKETNODE_TEST_MODEL=~/pocketnode-models/granite-350m.litertlm ./gradlew :core:
 
 | Endpoint | Auth | Behaviour |
 |---|---|---|
-| `GET /health` | no | Status (`ok`, `loading`, `no_model`, `unavailable`), loaded model, active accelerator, queue length, `profile` (`bundled`, `measured`, `none`, `optimizing`) |
+| `GET /health` | no | Status (`ok`, `loading`, `no_model`, `unavailable`), loaded model, active accelerator, queue length, `thermal` level, `battery_c` (battery temperature in °C, omitted when unknown), `heat` (`admit`, `reject_new`, `abort_running`: what the heat guard currently does with requests), `profile` (`bundled`, `measured`, `none`, `optimizing`) |
 | `GET /v1/models` | Bearer | All installed models |
 | `POST /v1/chat/completions` | Bearer | JSON response, or an SSE stream with `"stream": true` |
 

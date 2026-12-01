@@ -1,6 +1,7 @@
 package com.pocketnode.server.ui
 
 import android.content.ClipData
+import android.content.ActivityNotFoundException
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -51,7 +52,7 @@ import com.pocketnode.server.hardware.ThermalLevel
 import com.pocketnode.server.service.ServerStatus
 
 @Composable
-fun OverviewScreen(viewModel: OverviewViewModel, modifier: Modifier = Modifier) {
+fun OverviewScreen(viewModel: OverviewViewModel, modifier: Modifier = Modifier, onOpenServerMode: () -> Unit = {}) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val current = state ?: return
     var showKey by remember { mutableStateOf(false) }
@@ -102,6 +103,22 @@ fun OverviewScreen(viewModel: OverviewViewModel, modifier: Modifier = Modifier) 
                 }
             }
         }
+        if (current.chargeHint) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.overview_charge_hint), color = MaterialTheme.colorScheme.onSecondaryContainer)
+                    val context = LocalContext.current
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { openBatterySettings(context) }) {
+                            Text(stringResource(R.string.overview_charge_hint_settings))
+                        }
+                        TextButton(onClick = viewModel::dismissChargeHint) {
+                            Text(stringResource(R.string.overview_charge_hint_hide))
+                        }
+                    }
+                }
+            }
+        }
         if (current.authDisabled) {
             Text(stringResource(R.string.overview_auth_off), color = MaterialTheme.colorScheme.error)
         }
@@ -146,6 +163,9 @@ fun OverviewScreen(viewModel: OverviewViewModel, modifier: Modifier = Modifier) 
                 else -> Button(onClick = { viewModel.stop() }) { Text(stringResource(R.string.action_stop)) }
             }
             OutlinedButton(onClick = { showKey = true }) { Text(stringResource(R.string.action_show_key)) }
+            if (current.status is ServerStatus.Running) {
+                OutlinedButton(onClick = onOpenServerMode) { Text(stringResource(R.string.overview_server_mode)) }
+            }
         }
     }
 
@@ -159,7 +179,8 @@ private fun ThermalLine(state: OverviewUiState) {
         ?: stringResource(R.string.overview_thermal, level)
     Text(text, color = if (state.thermalWarning) MaterialTheme.colorScheme.error else LocalContentColor.current)
     if (state.thermalWarning) {
-        Text(stringResource(R.string.overview_thermal_paused), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        val battery = state.batteryTempC?.let { "%.1f".format(it) } ?: "–"
+        Text(stringResource(R.string.overview_thermal_paused, level, battery), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -208,6 +229,19 @@ private fun QrCode(text: String) {
             row.forEachIndexed { x, dark ->
                 if (dark) drawRect(Color.Black, Offset(x * cell, y * cell), Size(cell + 0.5f, cell + 0.5f))
             }
+        }
+    }
+}
+
+/** Opens the system battery page, or the main settings when the device has no such page. */
+private fun openBatterySettings(context: Context) {
+    try {
+        context.startActivity(Intent(Intent.ACTION_POWER_USAGE_SUMMARY).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    } catch (_: ActivityNotFoundException) {
+        try {
+            context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: ActivityNotFoundException) {
+            // No settings app at all: nothing sensible left to open.
         }
     }
 }

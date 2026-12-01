@@ -100,15 +100,18 @@ fun memoryFactor(growthBytes: Long, sizeBytes: Long): Double {
 }
 
 /**
- * Thread-Zahlen, die gemessen werden: die empfohlene und die Zahl aller Kerne oberhalb der
- * langsamsten Frequenz (höchstens 8), ohne Doppelte, aufsteigend.
+ * Thread counts to measure, distinct and ascending, each within 1..8: the recommended count, the number of
+ * cores above the slowest frequency (all cores if they are equal) and all cores (at most 8).
  */
 fun cpuThreadOptions(maxFreqKhz: List<Long>): List<Int> {
     if (maxFreqKhz.isEmpty()) return listOf(1)
     val slowest = maxFreqKhz.min()
     val fast = maxFreqKhz.count { it > slowest }
-    val all = (if (fast == 0) maxFreqKhz.size else fast).coerceIn(1, MAX_THREAD_OPTION)
-    return setOf(recommendedThreads(maxFreqKhz), all).sorted()
+    val fastOrAll = if (fast == 0) maxFreqKhz.size else fast
+    return setOf(recommendedThreads(maxFreqKhz), fastOrAll, maxFreqKhz.size)
+        .map { it.coerceIn(1, MAX_THREAD_OPTION) }
+        .distinct()
+        .sorted()
 }
 
 /** Alle zu messenden Kandidaten: je Thread-Option eine CPU, dazu GPU und NPU, falls vorhanden. */

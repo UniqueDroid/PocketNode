@@ -71,7 +71,7 @@
     <string name="overview_local_network_action">App-Einstellungen öffnen</string>
     <string name="overview_thermal">Thermik: %1$s</string>
     <string name="overview_thermal_battery" formatted="true">Thermik: %1$s · Akku %2$.0f °C</string>
-    <string name="overview_thermal_paused">Gerät zu heiß. Neue Anfragen werden abgelehnt, bis es abgekühlt ist.</string>
+    <string name="overview_thermal_paused" formatted="true">Gerät zu heiß (Stufe %1$s, Akku %2$s °C). Neue Anfragen werden abgelehnt, bis es abgekühlt ist.</string>
     <string name="thermal_none">normal</string>
     <string name="thermal_light">leicht</string>
     <string name="thermal_moderate">mäßig</string>
@@ -81,6 +81,22 @@
     <string name="thermal_shutdown">Abschaltung</string>
     <string name="overview_battery">Die Akku-Optimierung ist aktiv. Android kann den Server im Hintergrund drosseln oder beenden.</string>
     <string name="overview_battery_action">Uneingeschränkt erlauben</string>
+    <string name="overview_charge_hint" formatted="false">Für den Dauerbetrieb die Ladung begrenzen: Einstellungen → Akku → Ladeoptimierung → auf 80 % begrenzen.</string>
+    <string name="overview_charge_hint_settings">Akku-Einstellungen</string>
+    <string name="overview_charge_hint_hide">Ausblenden</string>
+    <string name="settings_server_mode_on_start">Servermodus öffnen, wenn der Server läuft</string>
+    <string name="overview_server_mode">Servermodus</string>
+    <string name="server_mode_stopped">Server gestoppt</string>
+    <string name="server_mode_running">Server läuft</string>
+    <string name="server_mode_starting">Server startet</string>
+    <string name="server_mode_blocked">Serverstart zurückgestellt: Optimierung läuft</string>
+    <string name="server_mode_failed" formatted="true">Server fehlgeschlagen: %1$s</string>
+    <string name="server_mode_no_address">Keine Netzwerkadresse</string>
+    <string name="server_mode_hint">Zum Beenden doppelt tippen</string>
+    <string name="server_mode_model">%1$s · %2$s</string>
+    <string name="server_mode_no_model">Kein Modell geladen</string>
+    <string name="server_mode_speed" formatted="true">%1$.1f Tokens/s · Warteschlange %2$d</string>
+    <string name="server_mode_queue">Warteschlange %1$d</string>
     <string name="settings_autostart">Nach Neustart starten (wenn er lief)</string>
     <string name="settings_idle_unload">Modell im Leerlauf entladen</string>
     <string name="settings_idle_off">Nie</string>
