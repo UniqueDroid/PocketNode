@@ -10,7 +10,9 @@ import com.pocketnode.server.engine.ModelFile
 import com.pocketnode.server.engine.Role
 import com.pocketnode.server.engine.Sampling
 import com.pocketnode.server.engine.withLimits
+import com.pocketnode.server.hardware.BATTERY_REJECT_C
 import com.pocketnode.server.hardware.DEFAULT_MEMORY_FACTOR
+import com.pocketnode.server.hardware.HeatReading
 import com.pocketnode.server.hardware.ThermalLevel
 import com.pocketnode.server.hardware.requiredMemoryBytes
 import kotlinx.coroutines.CancellationException
@@ -80,7 +82,8 @@ sealed interface OptimizationResult {
  */
 class EngineOptimizer(
     private val engine: EngineManager,
-    private val thermal: () -> ThermalLevel,
+    /** Current heat sample; read on every poll while waiting for the device to cool down. */
+    private val heat: () -> HeatReading,
     /** Free memory in bytes; `null` turns off the memory check and measurement. */
     private val availableMemoryBytes: () -> Long?,
     private val litertlmVersion: String,
@@ -129,16 +132,23 @@ class EngineOptimizer(
         if (measurement.choice != null) OptimizationResult.Done(measurement) else OptimizationResult.AllFailed(measurement)
     }
 
-    /** Waits until the thermal level is below [ThermalLevel.MODERATE]. `false` if that does not happen in time. */
+    /**
+     * Waits until the device is cool enough to measure: the thermal level is below [ThermalLevel.MODERATE]
+     * and the battery is below [BATTERY_REJECT_C] (an unknown battery temperature counts as cool, so only the
+     * level decides). Polls every `thermalPollMs`. `false` if that does not happen within `thermalMaxWaitMs`.
+     */
     private suspend fun awaitCoolDown(): Boolean {
         var waited = 0L
-        while (thermal() >= ThermalLevel.MODERATE) {
+        while (!coolEnough(heat())) {
             if (waited >= thermalMaxWaitMs) return false
             delay(thermalPollMs)
             waited += thermalPollMs
         }
         return true
     }
+
+    private fun coolEnough(reading: HeatReading): Boolean =
+        reading.level < ThermalLevel.MODERATE && (reading.batteryC == null || reading.batteryC < BATTERY_REJECT_C)
 
     private suspend fun measure(backend: InferenceBackend, model: ModelFile, candidate: Candidate): Measured {
         // The thread count is only a measurement dimension for the CPU.

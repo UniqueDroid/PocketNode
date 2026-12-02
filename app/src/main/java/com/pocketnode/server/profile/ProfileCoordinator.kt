@@ -5,7 +5,7 @@ import com.pocketnode.server.engine.Accelerator
 import com.pocketnode.server.engine.EngineManager
 import com.pocketnode.server.engine.ModelFile
 import com.pocketnode.server.hardware.DEFAULT_MEMORY_FACTOR
-import com.pocketnode.server.hardware.ThermalLevel
+import com.pocketnode.server.hardware.HeatReading
 import com.pocketnode.server.settings.AcceleratorPreference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -150,8 +150,8 @@ class ProfileCoordinator(
             autoOptimizationDue(store.attempt(identity, file.fileName, file.sizeBytes))
 
     /** Optimizer for [engine] with the version and date of this coordinator. */
-    fun optimizer(engine: EngineManager, thermal: () -> ThermalLevel, availableMemoryBytes: () -> Long?): EngineOptimizer =
-        EngineOptimizer(engine, thermal, availableMemoryBytes, litertlmVersion, today)
+    fun optimizer(engine: EngineManager, heat: () -> HeatReading, availableMemoryBytes: () -> Long?): EngineOptimizer =
+        EngineOptimizer(engine, heat, availableMemoryBytes, litertlmVersion, today)
 
     /**
      * Measures [file] with all possible candidates. A winner is saved in the local profile.
