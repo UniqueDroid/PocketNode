@@ -97,7 +97,7 @@ class EngineOptimizer(
     private class Measured(val result: CandidateResult, val growthBytes: Long?)
 
     /** Rates of a measurement run; `null` if they could not be determined. */
-    private class Rates(val prefillTps: Double?, val decodeTps: Double?, val tokens: Int = 0)
+    private class Rates(val prefillTps: Double?, val decodeTps: Double?, val tokens: Int)
 
     /**
      * Measures [candidates] in this order. [unavailable] is carried into the result unchanged.

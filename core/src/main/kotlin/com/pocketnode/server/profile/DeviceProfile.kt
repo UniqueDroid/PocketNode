@@ -66,7 +66,7 @@ object CandidateErrors {
      */
     const val TOO_FEW_TOKENS = "too_few_tokens"
 
-    /** e.g. "too_few_tokens: 1 tokens" (0 or 1 tokens in the measured run). */
+    /** e.g. "too_few_tokens: 1 tokens": [tokens] is the number of tokens the measured run produced. */
     fun tooFewTokens(tokens: Int): String = "$TOO_FEW_TOKENS: $tokens tokens"
 
     /** Prefix for insufficient free memory, see [insufficientMemory]. */

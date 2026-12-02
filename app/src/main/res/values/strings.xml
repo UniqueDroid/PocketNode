@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources xmlns:tools="http://schemas.android.com/tools">
+<resources>
     <string name="app_name" translatable="false">PocketNode</string>
     <string name="notification_channel">PocketNode server</string>
     <string name="notification_title">PocketNode AI server</string>
@@ -176,7 +176,7 @@
     <string name="opt_error_gpu_unavailable">no OpenCL library found</string>
     <string name="opt_error_npu_libraries_missing">no NPU libraries added</string>
     <string name="opt_error_too_few_tokens">too few tokens for a measurement</string>
-    <string name="opt_error_too_few_tokens_count" tools:ignore="PluralsCandidate">too few tokens for a measurement (%1$d tokens)</string>
+    <string name="opt_error_too_few_tokens_count">too few tokens for a measurement (produced: %1$d)</string>
     <string name="opt_error_insufficient_memory">%1$d MiB required, %2$d MiB free</string>
     <string name="opt_problem_too_warm">Stopped: the device did not cool down in time. Let it cool down and try again.</string>
     <string name="opt_problem_all_failed">No candidate gave a usable result. No profile was saved.</string>

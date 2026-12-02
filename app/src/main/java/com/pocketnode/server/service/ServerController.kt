@@ -22,6 +22,7 @@ import com.pocketnode.server.profile.ProfileCoordinator
 import com.pocketnode.server.profile.healthName
 import com.pocketnode.server.settings.AcceleratorPreference
 import com.pocketnode.server.settings.SettingsStore
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -152,7 +153,7 @@ class ServerController(
     private val optimizationLock = Any()
 
     /** Set by [cancelOptimization]: this cancel comes from the user, the server keeps running and needs a model again. */
-    private val userCancelledOptimization = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val userCancelledOptimization = AtomicBoolean(false)
 
     /** true while a manual optimization runs with the server stopped. A start is then rejected. */
     @Volatile

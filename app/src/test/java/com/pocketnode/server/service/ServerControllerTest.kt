@@ -649,10 +649,12 @@ class ServerControllerTest {
         backend = FakeBackend()
         val failing = StrictFailingBackend(backend)
         settings.update { it.copy(port = freePort(), selectedModel = "m2") }
-        val controller = controller(profiles = coordinator(), backendFactory = { failing })
+        val profiles = coordinator()
+        val controller = controller(profiles = profiles, backendFactory = { failing })
         controller.start()
         controller.awaitLoaded("m2")
         assertNotNull(controller.startOptimization("m1")).join()
+        assertEquals(OptimizationProblem.ALL_FAILED, profiles.status.value.lastProblem)
         val running = controller.awaitLoaded("m1") as ServerStatus.Running
         assertEquals("m1", running.engine.loaded?.id)
     }
@@ -661,10 +663,12 @@ class ServerControllerTest {
     fun `a too warm optimization loads the model again`() = runBlocking<Unit> {
         settings.update { it.copy(port = freePort(), selectedModel = "m2") }
         setHeat(ThermalLevel.MODERATE, 30.0)
-        val controller = controller(profiles = coordinator(thermalPollMs = 10, thermalMaxWaitMs = 30))
+        val profiles = coordinator(thermalPollMs = 10, thermalMaxWaitMs = 30)
+        val controller = controller(profiles = profiles)
         controller.start()
         val running = controller.awaitLoaded("m2") as ServerStatus.Running
         assertEquals("m2", running.engine.loaded?.id)
+        assertEquals(OptimizationProblem.TOO_WARM, profiles.status.value.lastProblem)
     }
 
     @Test
