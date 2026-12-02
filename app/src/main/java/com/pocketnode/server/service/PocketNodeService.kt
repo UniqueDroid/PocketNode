@@ -25,6 +25,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -35,43 +37,34 @@ class PocketNodeService : LifecycleService() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var statusJob: Job? = null
+    private val commandLock = Mutex()
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
         val controller = container.controller
         if (intent?.action == ACTION_STOP) {
             lifecycleScope.launch {
-                container.settingsStore.update { it.copy(serverWanted = false) }
-                controller.stop()
-                ServiceCompat.stopForeground(this@PocketNodeService, ServiceCompat.STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                // Commands run one after another, so a quick stop/start pair cannot interleave.
+                commandLock.withLock {
+                    val job = statusJob
+                    statusJob = null
+                    runStopSequence(
+                        statusJob = job,
+                        markNotWanted = { container.settingsStore.update { it.copy(serverWanted = false) } },
+                        stopController = { controller.stop() },
+                        // DETACH keeps the final notification; REMOVE would delete it.
+                        detachForeground = { ServiceCompat.stopForeground(this@PocketNodeService, ServiceCompat.STOP_FOREGROUND_DETACH) },
+                        postFinal = { post(getString(R.string.notification_stopped), NotificationAction.START, ongoing = false) },
+                    )
+                    // Only stops when no newer start command arrived meanwhile.
+                    stopSelf(startId)
+                }
             }
             return START_NOT_STICKY
         }
         createChannel()
-        ServiceCompat.startForeground(
-            this,
-            NOTIFICATION_ID,
-            buildNotification(getString(R.string.notification_starting)),
-            // The specialUse type exists only from Android 14.
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0,
-        )
+        promoteToForeground(getString(R.string.notification_starting), NotificationAction.STOP)
         acquireLocks()
-        if (statusJob == null) {
-            statusJob = lifecycleScope.launch {
-                val texts = texts()
-                controller.status
-                    .map { status ->
-                        // Addresses come from NetworkInterface: not on the main thread.
-                        val address = withContext(Dispatchers.IO) { container.deviceInfo.primaryAddress() }
-                        notificationText(status, address, texts)
-                    }
-                    .distinctUntilChanged()
-                    .collect { text ->
-                        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification(text))
-                    }
-            }
-        }
         if (!LocalNetworkAccess.isGranted(this)) {
             container.eventLog.log(
                 com.pocketnode.server.api.ServerLog.Level.WARN,
@@ -79,8 +72,47 @@ class PocketNodeService : LifecycleService() {
                 null,
             )
         }
-        lifecycleScope.launch { controller.start() }
+        val explicitStart = intent?.action == ACTION_START
+        lifecycleScope.launch {
+            commandLock.withLock {
+                // A preceding stop may have detached the service: become foreground again and replace its notification.
+                promoteToForeground(getString(R.string.notification_starting), NotificationAction.STOP)
+                // Same as the app's start; a system restart (null intent) keeps the saved setting.
+                if (explicitStart) container.settingsStore.update { it.copy(serverWanted = true) }
+                if (statusJob?.isActive != true) statusJob = launchStatusCollector(controller)
+                controller.start()
+            }
+        }
         return START_STICKY
+    }
+
+    private fun launchStatusCollector(controller: ServerController): Job = lifecycleScope.launch {
+        val texts = texts()
+        controller.status
+            .map { status ->
+                // Addresses come from NetworkInterface: not on the main thread.
+                val address = withContext(Dispatchers.IO) { container.deviceInfo.primaryAddress() }
+                notificationText(status, address, texts) to notificationAction(status)
+            }
+            .distinctUntilChanged()
+            .collect { (text, action) -> post(text, action, ongoing = true) }
+    }
+
+    private fun promoteToForeground(text: String, action: NotificationAction) {
+        ServiceCompat.startForeground(
+            this,
+            NOTIFICATION_ID,
+            buildNotification(text, action, ongoing = true),
+            // The specialUse type exists only from Android 14.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0,
+        )
+    }
+
+    /** Without the notification permission the system drops the notification; a failure must never crash the service. */
+    private fun post(text: String, action: NotificationAction, ongoing: Boolean) {
+        runCatching {
+            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification(text, action, ongoing))
+        }
     }
 
     override fun onDestroy() {
@@ -127,24 +159,34 @@ class PocketNodeService : LifecycleService() {
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
     }
 
-    private fun buildNotification(text: String): Notification {
+    private fun buildNotification(text: String, action: NotificationAction, ongoing: Boolean): Notification {
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
         )
-        val stop = PendingIntent.getService(
-            this, 1, Intent(this, PocketNodeService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE,
-        )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(getString(R.string.notification_title))
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setSmallIcon(R.drawable.ic_stat_pocketnode)
             .setColor(getColor(R.color.pocketnode_green_dark))
-            .setOngoing(true)
+            .setOngoing(ongoing)
             .setOnlyAlertOnce(true)
             .setContentIntent(open)
-            .addAction(0, getString(R.string.action_stop), stop)
-            .build()
+        when (action) {
+            NotificationAction.STOP -> builder.addAction(
+                0, getString(R.string.action_stop),
+                PendingIntent.getService(
+                    this, 1, Intent(this, PocketNodeService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE,
+                ),
+            )
+            NotificationAction.START -> builder.addAction(
+                0, getString(R.string.action_start_short),
+                PendingIntent.getForegroundService(
+                    this, 2, Intent(this, PocketNodeService::class.java).setAction(ACTION_START), PendingIntent.FLAG_IMMUTABLE,
+                ),
+            )
+        }
+        return builder.build()
     }
 
     companion object {

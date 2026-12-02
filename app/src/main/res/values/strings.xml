@@ -20,6 +20,7 @@
     <string name="status_failed">Error: %1$s</string>
     <string name="status_blocked_by_optimization">Server waiting: an optimization is running. It starts by itself afterwards.</string>
     <string name="action_start">Start server</string>
+    <string name="action_start_short">Start</string>
     <string name="action_show_key">Show API key</string>
     <string name="action_copy">Copy</string>
     <string name="action_close">Close</string>

@@ -23,3 +23,12 @@ fun notificationText(status: ServerStatus, address: String?, texts: Notification
         texts.running("${address.orEmpty()}:${status.port}", model, accelerator)
     }
 }
+
+/** The single action the notification offers. */
+enum class NotificationAction { START, STOP }
+
+/** Stopped and failed offer "Start" (retry); everything that is on its way up or serving offers "Stop". */
+fun notificationAction(status: ServerStatus): NotificationAction = when (status) {
+    ServerStatus.Stopped, is ServerStatus.Failed -> NotificationAction.START
+    ServerStatus.Starting, is ServerStatus.Running, ServerStatus.BlockedByOptimization -> NotificationAction.STOP
+}

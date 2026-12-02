@@ -19,6 +19,7 @@
     <string name="status_failed">Fehler: %1$s</string>
     <string name="status_blocked_by_optimization">Server wartet: Eine Optimierung läuft. Er startet danach von selbst.</string>
     <string name="action_start">Server starten</string>
+    <string name="action_start_short">Starten</string>
     <string name="action_show_key">API-Key zeigen</string>
     <string name="action_copy">Kopieren</string>
     <string name="action_close">Schließen</string>

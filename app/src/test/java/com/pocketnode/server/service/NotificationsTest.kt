@@ -46,3 +46,18 @@ class NotificationsTest {
         )
     }
 }
+
+class NotificationActionTest {
+    @Test
+    fun `stopped and failed offer start`() {
+        assertEquals(NotificationAction.START, notificationAction(ServerStatus.Stopped))
+        assertEquals(NotificationAction.START, notificationAction(ServerStatus.Failed(FailureCause.PortInUse(8080))))
+    }
+
+    @Test
+    fun `starting running and blocked offer stop`() {
+        assertEquals(NotificationAction.STOP, notificationAction(ServerStatus.Starting))
+        assertEquals(NotificationAction.STOP, notificationAction(ServerStatus.Running(8080, EngineState())))
+        assertEquals(NotificationAction.STOP, notificationAction(ServerStatus.BlockedByOptimization))
+    }
+}
