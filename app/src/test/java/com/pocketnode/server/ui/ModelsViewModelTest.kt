@@ -2,6 +2,8 @@ package com.pocketnode.server.ui
 
 import com.pocketnode.server.engine.Accelerator
 import com.pocketnode.server.engine.DirectoryModelCatalog
+import com.pocketnode.server.engine.EngineError
+import com.pocketnode.server.engine.EngineException
 import com.pocketnode.server.engine.EngineState
 import com.pocketnode.server.engine.LoadedModel
 import com.pocketnode.server.engine.ModelFile
@@ -43,11 +45,14 @@ class ModelsViewModelTest {
 
     private fun file(name: String, bytes: Int = 3 * 1024 * 1024) = File(dir, name).writeBytes(ByteArray(bytes))
 
-    private fun viewModel(io: CoroutineDispatcher = Dispatchers.Unconfined) = ModelsViewModel(
+    private fun viewModel(
+        io: CoroutineDispatcher = Dispatchers.Unconfined,
+        load: suspend (String) -> Unit = { loaded += it },
+    ) = ModelsViewModel(
         catalog = DirectoryModelCatalog(dir),
         importer = ModelImporter(dir),
         status = status,
-        loadModel = { loaded += it },
+        loadModel = load,
         io = io,
         startDownload = { url, _ -> startedDownloads += url; DownloadResult.Started("x") },
         cancelDownload = { cancelled += it },
@@ -131,6 +136,27 @@ class ModelsViewModelTest {
         status.value = ServerStatus.Running(8080, EngineState())
         vm.load("eins")
         assertEquals(listOf("eins"), loaded)
+    }
+
+    @Test
+    fun `engine failures on load carry their error code and values`() {
+        file("eins.litertlm")
+        status.value = ServerStatus.Running(8080, EngineState())
+        val vm = viewModel(load = { throw EngineException.InsufficientMemory("eins", 2600, 900) })
+        vm.load("eins")
+        assertEquals(
+            ModelsMessage.LoadFailed("eins", EngineError("insufficient_memory", "Not enough free memory for 'eins': 2600 MB needed, 900 MB free", modelId = "eins", requiredMb = 2600, availableMb = 900)),
+            vm.state.value.message,
+        )
+    }
+
+    @Test
+    fun `other failures on load keep the raw message`() {
+        file("eins.litertlm")
+        status.value = ServerStatus.Running(8080, EngineState())
+        val vm = viewModel(load = { throw IllegalStateException("boom") })
+        vm.load("eins")
+        assertEquals(ModelsMessage.LoadFailed("eins", EngineError("load_failed", "boom")), vm.state.value.message)
     }
 
     @Test

@@ -151,7 +151,7 @@ fun OverviewScreen(viewModel: OverviewViewModel, modifier: Modifier = Modifier, 
                 Text(profileLineText(current.profileLine))
                 Text(stringResource(R.string.overview_soc, current.socModel), style = MaterialTheme.typography.bodySmall)
                 current.lastError?.let {
-                    Text(stringResource(R.string.overview_last_error, it), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    Text(stringResource(R.string.overview_last_error, engineErrorString(it)), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
             }
         }

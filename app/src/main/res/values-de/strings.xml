@@ -50,6 +50,16 @@
     <string name="msg_import_failed">Import fehlgeschlagen: %1$s</string>
     <string name="msg_delete_loaded">%1$s ist geladen und kann nicht gelöscht werden</string>
     <string name="msg_load_failed" formatted="true">%1$s ließ sich nicht laden: %2$s</string>
+    <string name="engine_error_queue_full">Die Warteschlange ist voll</string>
+    <string name="engine_error_model_not_found" formatted="true">Das Modell „%1$s“ ist nicht installiert</string>
+    <string name="engine_error_model_not_loaded" formatted="true">Das Modell „%1$s“ ist nicht geladen und das automatische Umschalten ist ausgeschaltet</string>
+    <string name="engine_error_no_model">Es ist kein Modell geladen und keines installiert</string>
+    <string name="engine_error_model_load_failed" formatted="true">Das Modell „%1$s“ ließ sich nicht laden</string>
+    <string name="engine_error_model_load_failed_cause" formatted="true">Das Modell „%1$s“ ließ sich nicht laden: %2$s</string>
+    <string name="engine_error_insufficient_memory" formatted="true">Nicht genug freier Speicher für „%1$s“: %2$d MB nötig, %3$d MB frei</string>
+    <string name="engine_error_too_hot">Das Gerät ist zu heiß</string>
+    <string name="engine_error_optimizing">Die Engine wird gerade für dieses Gerät optimiert</string>
+    <string name="engine_error_context_length_exceeded" formatted="true">Die Eingabe ist länger als das Kontextfenster von %1$s Token</string>
     <string name="msg_server_stopped">Starte zuerst den Server</string>
     <string name="settings_port">Port</string>
     <string name="settings_port_save">Speichern</string>

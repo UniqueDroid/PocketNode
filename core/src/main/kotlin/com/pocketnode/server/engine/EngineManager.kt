@@ -42,7 +42,8 @@ data class EngineState(
     val loading: String? = null,
     val running: Boolean = false,
     val waiting: Int = 0,
-    val lastError: String? = null,
+    /** Last failed load, as a typed error so a UI can localize it. */
+    val lastError: EngineError? = null,
     /** Tokens per second of the last completed generation, measured from the first token. */
     val lastTokensPerSecond: Double? = null,
     /** Counts finished generations. Lets observers detect activity even if they miss intermediate states. */
@@ -270,7 +271,7 @@ class EngineManager(
             runCatching { backend.unload() }
             val error = EngineException.ModelLoadFailed(file.id, e)
             mutableState.update {
-                it.copy(loaded = null, loading = null, lastError = "${error.message}: ${e.message ?: e::class.simpleName}")
+                it.copy(loaded = null, loading = null, lastError = error.toEngineError())
             }
             throw error
         }

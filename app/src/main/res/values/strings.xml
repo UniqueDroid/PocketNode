@@ -51,6 +51,16 @@
     <string name="msg_import_failed">Import failed: %1$s</string>
     <string name="msg_delete_loaded">%1$s is loaded and cannot be deleted</string>
     <string name="msg_load_failed" formatted="true">%1$s could not be loaded: %2$s</string>
+    <string name="engine_error_queue_full">The queue is full</string>
+    <string name="engine_error_model_not_found" formatted="true">Model \'%1$s\' is not installed</string>
+    <string name="engine_error_model_not_loaded" formatted="true">Model \'%1$s\' is not loaded and automatic model switching is turned off</string>
+    <string name="engine_error_no_model">No model is loaded and none is installed</string>
+    <string name="engine_error_model_load_failed" formatted="true">Model \'%1$s\' could not be loaded</string>
+    <string name="engine_error_model_load_failed_cause" formatted="true">Model \'%1$s\' could not be loaded: %2$s</string>
+    <string name="engine_error_insufficient_memory" formatted="true">Not enough free memory for \'%1$s\': %2$d MB needed, %3$d MB free</string>
+    <string name="engine_error_too_hot">The device is too hot</string>
+    <string name="engine_error_optimizing">The engine is currently being optimized for this device</string>
+    <string name="engine_error_context_length_exceeded" formatted="true">The input is longer than the context window of %1$s tokens</string>
     <string name="msg_server_stopped">Start the server first</string>
     <string name="settings_port">Port</string>
     <string name="settings_port_save">Save</string>

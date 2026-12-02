@@ -1,6 +1,7 @@
 package com.pocketnode.server.ui
 
 import com.pocketnode.server.engine.Accelerator
+import com.pocketnode.server.engine.EngineError
 import com.pocketnode.server.engine.EngineState
 import com.pocketnode.server.engine.LoadedModel
 import com.pocketnode.server.hardware.DeviceSnapshot
@@ -60,6 +61,13 @@ class OverviewViewModelTest {
         assertEquals(2, state.queue)
         assertEquals(5_100, state.ramAvailableMb)
         assertEquals("pn-key", state.apiKey)
+    }
+
+    @Test
+    fun `the typed last error is passed through`() {
+        val error = EngineError("model_load_failed", "Model 'gemma' could not be loaded", modelId = "gemma", causeMessage = "x")
+        val state = overviewState(ServerStatus.Running(8080, EngineState(lastError = error)), settings, device)
+        assertEquals(error, state.lastError)
     }
 
     private fun running(loaded: Accelerator, requested: Accelerator) = ServerStatus.Running(

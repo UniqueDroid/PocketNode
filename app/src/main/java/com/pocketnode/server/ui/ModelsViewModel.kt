@@ -2,9 +2,12 @@ package com.pocketnode.server.ui
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.pocketnode.server.engine.EngineError
+import com.pocketnode.server.engine.EngineException
 import com.pocketnode.server.engine.EngineState
 import com.pocketnode.server.engine.ModelCatalog
 import com.pocketnode.server.engine.ModelFile
+import com.pocketnode.server.engine.toEngineError
 import com.pocketnode.server.models.DownloadProgress
 import com.pocketnode.server.models.DownloadResult
 import com.pocketnode.server.models.DownloadStatus
@@ -32,7 +35,8 @@ sealed interface ModelsMessage {
     data class NameTaken(val id: String) : ModelsMessage
     data class ImportFailed(val reason: FailureReason) : ModelsMessage
     data class DeleteLoaded(val id: String) : ModelsMessage
-    data class LoadFailed(val id: String, val reason: String) : ModelsMessage
+    /** [error] is typed so the screen can localize it; other failures carry code `load_failed` and the raw message. */
+    data class LoadFailed(val id: String, val error: EngineError) : ModelsMessage
     data object ServerStopped : ModelsMessage
     data class DownloadStarted(val id: String) : ModelsMessage
     data class DownloadRejected(val reason: FailureReason) : ModelsMessage
@@ -157,7 +161,10 @@ class ModelsViewModel(
         }
         viewModelScope.launch {
             runCatching { loadModel(id) }
-                .onFailure { e -> mutableState.update { it.copy(message = ModelsMessage.LoadFailed(id, e.message.orEmpty())) } }
+                .onFailure { e ->
+                    val error = (e as? EngineException)?.toEngineError() ?: EngineError("load_failed", e.message.orEmpty())
+                    mutableState.update { it.copy(message = ModelsMessage.LoadFailed(id, error)) }
+                }
         }
     }
 

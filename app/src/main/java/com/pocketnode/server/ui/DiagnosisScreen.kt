@@ -141,7 +141,7 @@ private fun TestChatCard(viewModel: DiagnosisViewModel) {
             }
             state.error?.let { e ->
                 val text = if (e.code == "server_not_running") stringResource(R.string.diag_test_not_running)
-                else stringResource(R.string.diag_test_error, e.httpStatus?.toString() ?: "–", e.code, e.message)
+                else stringResource(R.string.diag_test_error, e.httpStatus?.toString() ?: "–", e.code, engineErrorString(engineErrorFromApi(e.code, e.message)))
                 Text(text, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
         }

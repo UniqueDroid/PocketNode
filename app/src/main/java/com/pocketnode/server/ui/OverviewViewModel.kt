@@ -3,6 +3,7 @@ package com.pocketnode.server.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.pocketnode.server.engine.Accelerator
+import com.pocketnode.server.engine.EngineError
 import com.pocketnode.server.hardware.ChargeState
 import com.pocketnode.server.hardware.DeviceSnapshot
 import com.pocketnode.server.hardware.chargeHintVisible
@@ -63,7 +64,7 @@ data class OverviewUiState(
     val tokensPerSecond: Double?,
     val queue: Int,
     val loading: String?,
-    val lastError: String?,
+    val lastError: EngineError?,
     val ramAvailableMb: Long,
     val ramTotalMb: Long,
     val socModel: String,
