@@ -1,11 +1,11 @@
 package com.pocketnode.server.hardware
 
-/** Entspricht PowerManager.THERMAL_STATUS_* (0 bis 6). */
+/** Mirrors PowerManager.THERMAL_STATUS_* (0 to 6). */
 enum class ThermalLevel {
     NONE, LIGHT, MODERATE, SEVERE, CRITICAL, EMERGENCY, SHUTDOWN;
 
     companion object {
-        /** Unbekannte negative Werte gelten als NONE, Werte über 6 als SHUTDOWN. */
+        /** Unknown negative values count as NONE, values above 6 as SHUTDOWN. */
         fun fromAndroid(status: Int): ThermalLevel = when {
             status < 0 -> NONE
             status >= entries.size -> SHUTDOWN
@@ -16,12 +16,5 @@ enum class ThermalLevel {
 
 enum class ThermalAction { ADMIT, REJECT_NEW, ABORT_RUNNING }
 
-/** So lange sollen Clients bei Überhitzung warten. */
+/** How long clients should wait when the device is overheated. */
 const val THERMAL_RETRY_AFTER_SECONDS = 30
-
-/** Spec Abschnitt 8: bis MODERATE normal, SEVERE keine neuen Anfragen, ab CRITICAL auch laufende abbrechen. */
-fun thermalAction(level: ThermalLevel): ThermalAction = when {
-    level >= ThermalLevel.CRITICAL -> ThermalAction.ABORT_RUNNING
-    level >= ThermalLevel.SEVERE -> ThermalAction.REJECT_NEW
-    else -> ThermalAction.ADMIT
-}

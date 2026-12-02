@@ -32,9 +32,9 @@ dependencies {
     implementation(libs.ktor.server.cio)
     implementation(libs.ktor.server.status.pages)
     implementation(libs.ktor.server.cors)
-    // Nur zum Kompilieren: Die App bringt litertlm-android mit (gleiche öffentliche API), der Desktop-Lauf litertlm-jvm.
+    // Compile-time only: the app bundles litertlm-android (same public API), the desktop run uses litertlm-jvm.
     compileOnly(libs.litertlm.jvm)
-    // Für den Desktop-Lauf (:core:run), nicht für die App.
+    // For the desktop run (:core:run), not for the app.
     "runtimeOnlyForRun"(libs.litertlm.jvm)
 
     testImplementation(kotlin("test"))
@@ -48,7 +48,7 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
-    // Tests mit echtem Modell laufen nur, wenn die Variable gesetzt ist.
+    // Tests with a real model only run when the variable is set.
     System.getenv("POCKETNODE_TEST_MODEL")?.let { environment("POCKETNODE_TEST_MODEL", it) }
     maxHeapSize = "2g"
 }

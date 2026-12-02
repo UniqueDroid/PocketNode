@@ -18,6 +18,8 @@ import com.pocketnode.server.LocalNetworkAccess
 import com.pocketnode.server.R
 import com.pocketnode.server.container
 import com.pocketnode.server.ui.MainActivity
+import com.pocketnode.server.ui.causeText
+import com.pocketnode.server.ui.format
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -26,8 +28,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Hält den Server im Vordergrund am Leben. Startet das System den Dienst neu (`intent == null`),
- * liest der [ServerController] die gespeicherten Einstellungen.
+ * Keeps the server alive in the foreground. If the system restarts the service (`intent == null`),
+ * the [ServerController] reads the saved settings.
  */
 class PocketNodeService : LifecycleService() {
     private var wakeLock: PowerManager.WakeLock? = null
@@ -51,7 +53,7 @@ class PocketNodeService : LifecycleService() {
             this,
             NOTIFICATION_ID,
             buildNotification(getString(R.string.notification_starting)),
-            // Den Typ specialUse gibt es erst ab Android 14.
+            // The specialUse type exists only from Android 14.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0,
         )
         acquireLocks()
@@ -60,7 +62,7 @@ class PocketNodeService : LifecycleService() {
                 val texts = texts()
                 controller.status
                     .map { status ->
-                        // Adressen kommen aus NetworkInterface: kein Main-Thread.
+                        // Addresses come from NetworkInterface: not on the main thread.
                         val address = withContext(Dispatchers.IO) { container.deviceInfo.primaryAddress() }
                         notificationText(status, address, texts)
                     }
@@ -73,7 +75,7 @@ class PocketNodeService : LifecycleService() {
         if (!LocalNetworkAccess.isGranted(this)) {
             container.eventLog.log(
                 com.pocketnode.server.api.ServerLog.Level.WARN,
-                "Berechtigung 'Lokales Netzwerk' fehlt: Geräte im selben Netz erreichen den Server nicht",
+                "Permission 'Local network' missing: devices on the same network cannot reach the server",
                 null,
             )
         }
@@ -92,7 +94,7 @@ class PocketNodeService : LifecycleService() {
         running = { address, model, accelerator -> getString(R.string.notification_running, address, model, accelerator) },
         noModel = getString(R.string.notification_no_model),
         loading = { model -> getString(R.string.notification_loading, model) },
-        failed = { reason -> getString(R.string.notification_failed, reason) },
+        failed = { cause -> getString(R.string.notification_failed, causeText(cause).format { id, args -> getString(id, *args) }) },
         blockedByOptimization = getString(R.string.notification_blocked_by_optimization),
     )
 
@@ -100,13 +102,13 @@ class PocketNodeService : LifecycleService() {
         if (wakeLock == null) {
             wakeLock = getSystemService(PowerManager::class.java)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PocketNode:Wake")
-                // Ohne Zeitlimit: Der Server soll laufen, bis der Nutzer ihn stoppt. Freigabe in onDestroy.
+                // Without a time limit: the server should run until the user stops it. Released in onDestroy.
                 .apply { setReferenceCounted(false); @Suppress("WakelockTimeout") acquire() }
         }
         if (wifiLock == null) {
-            // HIGH_PERF ist seit Android 14 veraltet und wirkungslos. LOW_LATENCY wirkt nur, solange der
-            // Bildschirm an ist und die App im Vordergrund läuft; bei Bildschirm aus greift wieder das
-            // normale WLAN-Energiesparen. Für Dauerbetrieb mit kurzen Antwortzeiten: Gerät mit Bildschirm an betreiben.
+            // HIGH_PERF is deprecated since Android 14 and has no effect. LOW_LATENCY only works while the
+            // screen is on and the app is in the foreground; with the screen off, normal Wi-Fi
+            // power saving applies again. For continuous operation with short response times: run the device with the screen on.
             wifiLock = applicationContext.getSystemService(WifiManager::class.java)
                 .createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "PocketNode:Wifi")
                 .apply { setReferenceCounted(false); acquire() }

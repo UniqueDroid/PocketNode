@@ -13,7 +13,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 
-/** Einstellungen der App im Preferences-DataStore. Der API-Key entsteht beim ersten Lesen. */
+/** App settings in the Preferences DataStore. The API key is generated on first read. */
 class SettingsStore(
     private val dataStore: DataStore<Preferences>,
     private val newKey: () -> String = ::generateApiKey,
@@ -39,14 +39,14 @@ class SettingsStore(
 
     suspend fun current(): Settings = settings.first()
 
-    /** Wirft [IllegalArgumentException] bei einem Port außerhalb von 1024 bis 65535 oder Leerlauf-Minuten außerhalb 0 bis 240. Dann wird nichts gespeichert. */
+    /** Throws [IllegalArgumentException] for a port outside 1024 to 65535 or idle minutes outside 0 to 240. Nothing is saved then. */
     suspend fun update(transform: (Settings) -> Settings) {
         ensureApiKey()
         dataStore.edit { prefs ->
             val next = transform(prefs.toSettings())
-            require(next.port in Settings.PORT_RANGE) { "Der Port muss zwischen 1024 und 65535 liegen" }
-            require(next.apiKey.isNotBlank()) { "Der API-Key darf nicht leer sein" }
-            require(next.idleUnloadMinutes in Settings.IDLE_UNLOAD_RANGE) { "Leerlauf-Entladen: 0 bis 240 Minuten" }
+            require(next.port in Settings.PORT_RANGE) { "The port must be between 1024 and 65535" }
+            require(next.apiKey.isNotBlank()) { "The API key must not be empty" }
+            require(next.idleUnloadMinutes in Settings.IDLE_UNLOAD_RANGE) { "Idle unload: 0 to 240 minutes" }
             prefs[Keys.port] = next.port
             prefs[Keys.apiKey] = next.apiKey
             prefs[Keys.authDisabled] = next.authDisabled

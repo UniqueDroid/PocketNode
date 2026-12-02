@@ -33,7 +33,7 @@ class EngineManagerTest {
         listOf(ModelFile("m1", "/models/m1.litertlm", 1), ModelFile("m2", "/models/m2.litertlm", 1)),
     )
     private val request = GenerationRequest(listOf(ChatMessage(Role.USER, "hi")))
-    private val fullText = "Hallo von PocketNode."
+    private val fullText = "Hello from PocketNode."
     private val m1Loaded = LoadedModel("m1", Accelerator.GPU, 4096)
 
     private suspend fun Flow<GenerationEvent>.text(): String =
@@ -60,8 +60,8 @@ class EngineManagerTest {
     @Test
     fun `unknown model throws ModelNotFound`() = runTest {
         val manager = EngineManager(FakeBackend(), catalog)
-        val error = assertFailsWith<EngineException.ModelNotFound> { manager.generate("gibt-es-nicht", request).toList() }
-        assertEquals("gibt-es-nicht", error.modelId)
+        val error = assertFailsWith<EngineException.ModelNotFound> { manager.generate("does-not-exist", request).toList() }
+        assertEquals("does-not-exist", error.modelId)
     }
 
     @Test
@@ -164,7 +164,7 @@ class EngineManagerTest {
         val manager = EngineManager(backend, catalog)
         val seen = mutableListOf<GenerationEvent>()
         assertFailsWith<IllegalStateException> { manager.generate(null, request).collect { seen += it } }
-        assertEquals(listOf(Started(m1Loaded), Token("Hallo")), seen)
+        assertEquals(listOf(Started(m1Loaded), Token("Hello")), seen)
         assertFalse(manager.state.value.running)
         backend.failAfterTokens = null
         assertEquals(fullText, manager.generate(null, request).text())
@@ -179,7 +179,10 @@ class EngineManagerTest {
         assertEquals("m2", error.modelId)
         assertNull(manager.state.value.loaded)
         assertNull(manager.state.value.loading)
-        assertNotNull(manager.state.value.lastError)
+        val lastError = assertNotNull(manager.state.value.lastError)
+        assertEquals("model_load_failed", lastError.code)
+        assertEquals("m2", lastError.modelId)
+        assertNotNull(lastError.causeMessage)
         assertFalse(manager.state.value.running)
         assertEquals(fullText, manager.generate("m1", request).text())
         assertEquals(listOf("m1", "m2", "m1"), backend.loadCalls)
@@ -189,7 +192,7 @@ class EngineManagerTest {
     @Test
     fun `gate rejection throws Unavailable before queueing`() = runTest {
         val backend = FakeBackend()
-        val manager = EngineManager(backend, catalog, gate = { EngineException.Unavailable("Gerät zu heiß", 30) })
+        val manager = EngineManager(backend, catalog, gate = { EngineException.Unavailable("Device too hot", 30) })
         val error = assertFailsWith<EngineException.Unavailable> { manager.generate(null, request).toList() }
         assertEquals(30, error.retryAfterSeconds)
         assertEquals(0, manager.state.value.waiting)
@@ -216,9 +219,9 @@ class EngineManagerTest {
     fun `applies maxTokens and stop from request`() = runTest {
         val manager = EngineManager(FakeBackend(), catalog)
         val limited = manager.generate(null, request.copy(maxTokens = 2)).toList()
-        assertEquals(listOf(Started(m1Loaded), Token("Hallo"), Token(" von"), Done(FinishReason.LENGTH, null)), limited)
+        assertEquals(listOf(Started(m1Loaded), Token("Hello"), Token(" from"), Done(FinishReason.LENGTH, null)), limited)
         val stopped = manager.generate(null, request.copy(stop = listOf("Pocket"))).text()
-        assertEquals("Hallo von ", stopped)
+        assertEquals("Hello from ", stopped)
     }
 
     @Test
@@ -276,7 +279,7 @@ class EngineManagerTest {
         )
         assertNull(manager.state.value.lastTokensPerSecond)
         manager.generate(null, request).text()
-        // 4 Tokens im Abstand von 10 ms: 3 Tokens in 30 ms nach dem ersten.
+        // 4 tokens 10 ms apart: 3 tokens in 30 ms after the first.
         assertEquals(100.0, manager.state.value.lastTokensPerSecond!!, 0.001)
     }
 
@@ -291,7 +294,7 @@ class EngineManagerTest {
 
     @Test
     fun `request without model after a failed load uses the last good model`() = runTest {
-        // m1 steht im Katalog vorne und ist kaputt. Ohne Merker landete jede Anfrage ohne model wieder bei m1.
+        // m1 is first in the catalog and broken. Without the remembered model every request without `model` would end up at m1 again.
         val backend = FakeBackend(failLoadFor = setOf("m1"))
         val manager = EngineManager(backend, catalog)
         manager.generate("m2", request).text()
@@ -304,7 +307,7 @@ class EngineManagerTest {
     fun `backend that enforces max tokens keeps its usage`() = runTest {
         val manager = EngineManager(FakeBackend(enforcesMaxTokens = true), catalog)
         val events = manager.generate(null, request.copy(maxTokens = 2)).toList()
-        assertEquals(listOf(Started(m1Loaded), Token("Hallo"), Token(" von"), Done(FinishReason.LENGTH, Usage(1, 2))), events)
+        assertEquals(listOf(Started(m1Loaded), Token("Hello"), Token(" from"), Done(FinishReason.LENGTH, Usage(1, 2))), events)
     }
 
     @Test
@@ -318,7 +321,7 @@ class EngineManagerTest {
             }
         }
         assertEquals(30, error.retryAfterSeconds)
-        assertEquals(listOf(Started(m1Loaded), Token("Hallo")), seen)
+        assertEquals(listOf(Started(m1Loaded), Token("Hello")), seen)
         assertFalse(manager.state.value.running)
     }
 
@@ -340,40 +343,40 @@ class EngineManagerTest {
 
     private val mib = 1024L * 1024
     private val bigCatalog = InMemoryModelCatalog(
-        listOf(ModelFile("klein", "/klein", 1000 * mib), ModelFile("gross", "/gross", 4000 * mib)),
+        listOf(ModelFile("small", "/small", 1000 * mib), ModelFile("large", "/large", 4000 * mib)),
     )
 
     @Test
     fun `too large model is rejected and the old model stays loaded`() = runTest {
         val backend = FakeBackend()
-        // klein braucht 1712 MiB, gross 5312 MiB. Frei: 3000 MiB, mit klein entladen 4712 MiB.
+        // small needs 1712 MiB, large 5312 MiB. Free: 3000 MiB, with small unloaded 4712 MiB.
         val manager = EngineManager(backend, bigCatalog, availableMemoryBytes = { 3000 * mib })
-        manager.generate("klein", request).text()
-        val error = assertFailsWith<EngineException.InsufficientMemory> { manager.generate("gross", request).toList() }
-        assertEquals("gross", error.modelId)
+        manager.generate("small", request).text()
+        val error = assertFailsWith<EngineException.InsufficientMemory> { manager.generate("large", request).toList() }
+        assertEquals("large", error.modelId)
         assertEquals(5312, error.requiredMb)
         assertEquals(4712, error.availableMb)
-        assertEquals("klein", manager.state.value.loaded?.id)
-        assertEquals(listOf("klein"), backend.loadCalls)
+        assertEquals("small", manager.state.value.loaded?.id)
+        assertEquals(listOf("small"), backend.loadCalls)
         assertEquals(0, backend.unloadCalls)
-        assertEquals(fullText, manager.generate("klein", request).text())
+        assertEquals(fullText, manager.generate("small", request).text())
     }
 
     @Test
     fun `memory of the loaded model counts as available for a switch`() = runTest {
         val backend = FakeBackend()
-        // Frei: 3700 MiB. gross braucht 5312 MiB; mit entladenem klein (1712 MiB) sind es 5412 MiB.
+        // Free: 3700 MiB. large needs 5312 MiB; with small (1712 MiB) unloaded that is 5412 MiB.
         val manager = EngineManager(backend, bigCatalog, availableMemoryBytes = { 3700 * mib })
-        manager.generate("klein", request).text()
-        manager.generate("gross", request).text()
-        assertEquals("gross", manager.state.value.loaded?.id)
+        manager.generate("small", request).text()
+        manager.generate("large", request).text()
+        assertEquals("large", manager.state.value.loaded?.id)
     }
 
     @Test
     fun `no memory source means no check`() = runTest {
         val manager = EngineManager(FakeBackend(), bigCatalog)
-        manager.generate("gross", request).text()
-        assertEquals("gross", manager.state.value.loaded?.id)
+        manager.generate("large", request).text()
+        assertEquals("large", manager.state.value.loaded?.id)
     }
 
     @Test
@@ -390,7 +393,7 @@ class EngineManagerTest {
         assertEquals(6, backend.lastCpuThreads)
         assertEquals(false, backend.lastStrict)
         assertEquals(Accelerator.CPU, manager.state.value.loaded?.accelerator)
-        // Ohne Profilwahl gilt die Konfiguration.
+        // Without a profile choice the configuration applies.
         manager.generate("m2", request).text()
         assertEquals(Accelerator.GPU, backend.lastPreferred)
         assertEquals(4, backend.lastCpuThreads)
@@ -398,7 +401,7 @@ class EngineManagerTest {
 
     @Test
     fun `state records the requested accelerator next to the loaded one`() = runTest {
-        // Die GPU fehlt: Das Backend fällt auf die CPU zurück. Die Übersicht vergleicht Anforderung und Ergebnis.
+        // The GPU is missing: the backend falls back to the CPU. The overview compares requested and actual.
         val backend = FakeBackend(supported = setOf(Accelerator.CPU))
         val manager = EngineManager(
             backend,
@@ -416,10 +419,10 @@ class EngineManagerTest {
 
     @Test
     fun `profile memory factor is used for the memory check`() = runTest {
-        // klein braucht mit Faktor 1,2 1712 MiB, mit Faktor 3,0 3512 MiB. Frei: 2000 MiB.
+        // small needs 1712 MiB with factor 1.2, 3512 MiB with factor 3.0. Free: 2000 MiB.
         val withDefault = EngineManager(FakeBackend(), bigCatalog, availableMemoryBytes = { 2000 * mib })
-        withDefault.generate("klein", request).text()
-        assertEquals("klein", withDefault.state.value.loaded?.id)
+        withDefault.generate("small", request).text()
+        assertEquals("small", withDefault.state.value.loaded?.id)
 
         val backend = FakeBackend()
         val manager = EngineManager(
@@ -428,7 +431,7 @@ class EngineManagerTest {
             availableMemoryBytes = { 2000 * mib },
             choiceFor = { EngineChoice(Accelerator.GPU, 4, 3.0) },
         )
-        val error = assertFailsWith<EngineException.InsufficientMemory> { manager.generate("klein", request).toList() }
+        val error = assertFailsWith<EngineException.InsufficientMemory> { manager.generate("small", request).toList() }
         assertEquals(3512, error.requiredMb)
         assertEquals(2000, error.availableMb)
         assertEquals(emptyList(), backend.loadCalls)
@@ -436,19 +439,19 @@ class EngineManagerTest {
 
     @Test
     fun `memory of the loaded model is reclaimed with its own factor`() = runTest {
-        // klein mit Faktor 3,0 braucht 3512 MiB. Danach sind noch 2000 MiB frei.
-        // gross braucht 5312 MiB: 2000 + 3512 = 5512 reicht, mit Faktor 1,2 (2000 + 1712 = 3712) nicht.
+        // small with factor 3.0 needs 3512 MiB. After that 2000 MiB are still free.
+        // large needs 5312 MiB: 2000 + 3512 = 5512 is enough, with factor 1.2 (2000 + 1712 = 3712) it is not.
         var free = 4000 * mib
         val manager = EngineManager(
             FakeBackend(),
             bigCatalog,
             availableMemoryBytes = { free },
-            choiceFor = { file -> if (file.id == "klein") EngineChoice(Accelerator.GPU, 4, 3.0) else null },
+            choiceFor = { file -> if (file.id == "small") EngineChoice(Accelerator.GPU, 4, 3.0) else null },
         )
-        manager.load("klein")
+        manager.load("small")
         free = 2000 * mib
-        manager.generate("gross", request).text()
-        assertEquals("gross", manager.state.value.loaded?.id)
+        manager.generate("large", request).text()
+        assertEquals("large", manager.state.value.loaded?.id)
     }
 
     @Test
@@ -462,7 +465,7 @@ class EngineManagerTest {
             assertEquals(Accelerator.CPU, engine.load(file, Accelerator.GPU, 4, strict = false).accelerator)
             assertEquals(false, backend.lastStrict)
         }
-        // Im normalen Betrieb fällt die Engine weiter auf die CPU zurück.
+        // In normal operation the engine still falls back to the CPU.
         manager.generate("m1", request).text()
         assertEquals(Accelerator.CPU, manager.state.value.loaded?.accelerator)
     }
@@ -536,7 +539,7 @@ class EngineManagerTest {
         assertFailsWith<IllegalStateException> {
             manager.exclusive { engine ->
                 engine.load(catalog.find("m2")!!, Accelerator.GPU, 4)
-                error("Messung kaputt")
+                error("measurement broken")
             }
         }
         assertNull(manager.state.value.loaded)

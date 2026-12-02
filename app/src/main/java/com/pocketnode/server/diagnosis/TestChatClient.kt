@@ -41,15 +41,15 @@ sealed interface TestChatEvent {
     data class Failed(val code: String, val message: String, val httpStatus: Int?) : TestChatEvent
 }
 
-/** Erzeugungsrate ab dem ersten Token; null, wenn Werte fehlen oder keine Zeit verging. */
+/** Generation rate from the first token on; null if values are missing or no time passed. */
 fun tokensPerSecond(tokens: Int?, firstTokenNs: Long?, endNs: Long): Double? {
     if (tokens == null || firstTokenNs == null || endNs <= firstTokenNs) return null
     return tokens / ((endNs - firstTokenNs) / 1e9)
 }
 
 /**
- * Fragt die eigene API über 127.0.0.1 ab, genau wie ein Client im WLAN: API-Key, JSON, Streaming.
- * Abbrechen des Flows trennt die Verbindung; der Server beendet die Generierung dann von selbst.
+ * Queries the own API via 127.0.0.1, exactly like a client on the Wi-Fi: API key, JSON, streaming.
+ * Cancelling the flow closes the connection; the server then ends the generation on its own.
  */
 class TestChatClient(
     private val settings: suspend () -> Settings,
@@ -59,9 +59,9 @@ class TestChatClient(
     private val json = Json { ignoreUnknownKeys = true }
 
     /**
-     * Das Lesen blockiert in einem eigenen IO-Job. Wird der Flow abgebrochen, schließt `awaitClose`
-     * die Verbindung sofort; das reißt auch ein Lesen heraus, das noch auf den ersten Token wartet
-     * (der Server schickt die Kopfzeilen erst mit dem ersten Token, also nach Laden und Warteschlange).
+     * Reading blocks in a separate IO job. If the flow is cancelled, `awaitClose` closes
+     * the connection immediately; that also tears out a read that is still waiting for the first token
+     * (the server sends the headers only with the first token, i.e. after loading and queueing).
      */
     fun ask(prompt: String): Flow<TestChatEvent> = channelFlow {
         val current = try {
@@ -79,7 +79,7 @@ class TestChatClient(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                // Nach einem Abbruch ist der Fehler nur die Folge des Schließens, keine Meldung wert.
+                // After a cancel the error is only a consequence of closing, not worth a message.
                 if (isActive) send(failureFor(e))
             } finally {
                 channel.close()
@@ -105,7 +105,7 @@ class TestChatClient(
             connection.outputStream.use { it.write(body(prompt).toByteArray()) }
             connection.responseCode
         } catch (e: ConnectException) {
-            emit(TestChatEvent.Failed("server_not_running", "Server läuft nicht", null))
+            emit(TestChatEvent.Failed("server_not_running", "Server not running", null))
             return
         }
         if (status != HttpURLConnection.HTTP_OK) {
@@ -150,7 +150,7 @@ class TestChatClient(
         )
     }
 
-    /** Netzfehler → `connection_lost`, alles andere (kaputtes JSON, fremder Dienst am Port) → `invalid_response`. */
+    /** Network error → `connection_lost`, everything else (broken JSON, foreign service on the port) → `invalid_response`. */
     private fun failureFor(e: Exception): TestChatEvent.Failed = when (e) {
         is IOException -> TestChatEvent.Failed("connection_lost", e.message ?: e.javaClass.simpleName, null)
         else -> TestChatEvent.Failed("invalid_response", e.message?.take(200) ?: e.javaClass.simpleName, null)
@@ -171,7 +171,7 @@ class TestChatClient(
     private fun failure(text: String, status: Int): TestChatEvent.Failed? =
         runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()?.let { failure(it, status) }
 
-    /** OpenAI-Fehlerformat `{"error":{"code","message"}}`. */
+    /** OpenAI error format `{"error":{"code","message"}}`. */
     private fun failure(obj: JsonObject, status: Int): TestChatEvent.Failed? {
         val error = obj["error"] as? JsonObject ?: return null
         val code = (error["code"] as? JsonPrimitive)?.contentOrNull ?: "unknown"

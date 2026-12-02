@@ -5,6 +5,7 @@ import com.pocketnode.server.engine.EngineState
 import com.pocketnode.server.engine.LoadedModel
 import com.pocketnode.server.hardware.HeatReading
 import com.pocketnode.server.hardware.ThermalLevel
+import com.pocketnode.server.service.FailureCause
 import com.pocketnode.server.service.ServerStatus
 import kotlin.random.Random
 import kotlin.test.Test
@@ -41,15 +42,15 @@ class ServerModeStateTest {
         assertEquals(ServerModeKind.RUNNING, kind(ServerStatus.Running(8080, EngineState())))
         assertEquals(ServerModeKind.STARTING, kind(ServerStatus.Starting))
         assertEquals(ServerModeKind.BLOCKED, kind(ServerStatus.BlockedByOptimization))
-        assertEquals(ServerModeKind.FAILED, kind(ServerStatus.Failed("Port 8080 ist belegt")))
+        assertEquals(ServerModeKind.FAILED, kind(ServerStatus.Failed(FailureCause.PortInUse(8080))))
         assertEquals(ServerModeKind.STOPPED, kind(ServerStatus.Stopped))
     }
 
     @Test
     fun `failure reason is carried only for a failed server`() {
         val heat = HeatReading(ThermalLevel.NONE, null)
-        val failed = serverModeLines(ServerStatus.Failed("Port 8080 ist belegt"), null, heat)
-        assertEquals("Port 8080 ist belegt", failed.failureReason)
+        val failed = serverModeLines(ServerStatus.Failed(FailureCause.PortInUse(8080)), null, heat)
+        assertEquals(FailureCause.PortInUse(8080), failed.failureReason)
         assertFalse(failed.running)
         assertNull(serverModeLines(ServerStatus.Stopped, null, heat).failureReason)
         assertNull(serverModeLines(ServerStatus.Starting, null, heat).failureReason)
@@ -84,8 +85,10 @@ class ServerModeStateTest {
 class ServerModeAutoOpenTest {
     private val running = ServerStatus.Running(8080, EngineState())
 
+    private var exemptChecks = 0
+
     private fun ServerModeAutoOpen.check(status: ServerStatus, settingOn: Boolean = true, exempt: Boolean = true) =
-        shouldOpen(status, settingOn, exempt)
+        shouldOpen(status, settingOn) { exemptChecks++; exempt }
 
     @Test
     fun `opens once per run and again after a real stop`() {
@@ -111,7 +114,7 @@ class ServerModeAutoOpenTest {
     fun `a failed start counts as a stop`() {
         val auto = ServerModeAutoOpen()
         assertTrue(auto.check(running))
-        assertFalse(auto.check(ServerStatus.Failed("Port belegt")))
+        assertFalse(auto.check(ServerStatus.Failed(FailureCause.PortInUse(8080))))
         assertTrue(auto.check(running))
     }
 
@@ -138,5 +141,29 @@ class ServerModeAutoOpenTest {
         assertFalse(auto.check(running, exempt = false))
         assertTrue(auto.check(running, exempt = true))
         assertFalse(auto.check(running, exempt = true))
+    }
+
+    @Test
+    fun `exempt becomes true while running opens once`() {
+        val auto = ServerModeAutoOpen()
+        assertFalse(auto.check(running, exempt = false))
+        assertTrue(auto.check(running, exempt = true))
+        assertFalse(auto.check(running, exempt = true))
+    }
+
+    @Test
+    fun `the exemption is only queried while running with the setting on and not yet opened`() {
+        val auto = ServerModeAutoOpen()
+        auto.check(ServerStatus.Stopped)
+        auto.check(ServerStatus.Starting)
+        auto.check(ServerStatus.BlockedByOptimization)
+        auto.check(running, settingOn = false)
+        assertEquals(0, exemptChecks)
+        auto.check(ServerStatus.Stopped)
+        assertTrue(auto.check(running))
+        assertEquals(1, exemptChecks)
+        auto.check(running)
+        auto.check(running)
+        assertEquals(1, exemptChecks)
     }
 }

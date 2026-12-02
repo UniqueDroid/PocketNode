@@ -12,33 +12,33 @@ import kotlinx.serialization.json.JsonPrimitive
 
 private const val MAX_STOP_SEQUENCES = 4
 
-/** Prüft die Anfrage und übersetzt sie für die Engine. Wirft [ApiError] mit Status 400. */
+/** Validates the request and translates it for the engine. Throws [ApiError] with status 400. */
 fun ChatCompletionRequest.toGenerationRequest(): GenerationRequest {
     if (messages.isEmpty()) {
-        throw ApiError.badRequest("messages_required", "'messages' muss mindestens eine Nachricht enthalten")
+        throw ApiError.badRequest("messages_required", "'messages' must contain at least one message")
     }
     if (n != null && n != 1) {
-        throw ApiError.badRequest("unsupported_parameter", "'n' muss 1 sein")
+        throw ApiError.badRequest("unsupported_parameter", "'n' must be 1")
     }
     if (tools != null && tools !is JsonNull && !(tools is JsonArray && tools.isEmpty())) {
-        throw ApiError.badRequest("unsupported_parameter", "'tools' wird nicht unterstützt")
+        throw ApiError.badRequest("unsupported_parameter", "'tools' is not supported")
     }
     val limit = maxCompletionTokens ?: maxTokens
     if (limit != null && limit < 0) {
-        throw ApiError.badRequest("invalid_max_tokens", "Das Token-Limit darf nicht negativ sein")
+        throw ApiError.badRequest("invalid_max_tokens", "The token limit must not be negative")
     }
     if (temperature != null && temperature !in 0.0..2.0) {
-        throw ApiError.badRequest("invalid_sampling", "'temperature' muss zwischen 0 und 2 liegen")
+        throw ApiError.badRequest("invalid_sampling", "'temperature' must be between 0 and 2")
     }
     if (topP != null && topP !in 0.0..1.0) {
-        throw ApiError.badRequest("invalid_sampling", "'top_p' muss zwischen 0 und 1 liegen")
+        throw ApiError.badRequest("invalid_sampling", "'top_p' must be between 0 and 1")
     }
     if (topK != null && topK < 1) {
-        throw ApiError.badRequest("invalid_sampling", "'top_k' muss mindestens 1 sein")
+        throw ApiError.badRequest("invalid_sampling", "'top_k' must be at least 1")
     }
     val mapped = messages.map { ChatMessage(it.role.toRole(), it.content.toText()) }
     if (mapped.last().role != Role.USER) {
-        throw ApiError.badRequest("last_message_must_be_user", "Die letzte Nachricht muss die Rolle 'user' haben")
+        throw ApiError.badRequest("last_message_must_be_user", "The last message must have the role 'user'")
     }
     return GenerationRequest(
         messages = mapped,
@@ -49,16 +49,16 @@ fun ChatCompletionRequest.toGenerationRequest(): GenerationRequest {
 }
 
 private fun String.toRole(): Role = when (this) {
-    // Neuere OpenAI-SDKs senden "developer" statt "system".
+    // Newer OpenAI SDKs send "developer" instead of "system".
     "system", "developer" -> Role.SYSTEM
     "user" -> Role.USER
     "assistant" -> Role.ASSISTANT
-    else -> throw ApiError.badRequest("unsupported_role", "Die Rolle '$this' wird nicht unterstützt")
+    else -> throw ApiError.badRequest("unsupported_role", "The role '$this' is not supported")
 }
 
 private fun JsonElement?.toText(): String {
     fun unsupported(): Nothing =
-        throw ApiError.badRequest("unsupported_content", "'content' muss Text sein (String oder Text-Teile)")
+        throw ApiError.badRequest("unsupported_content", "'content' must be text (string or text parts)")
     return when {
         this is JsonPrimitive && isString -> content
         this is JsonArray -> joinToString("\n") { part ->
@@ -75,7 +75,7 @@ private fun JsonElement?.toText(): String {
 private fun JsonElement?.toStopList(): List<String> {
     fun invalid(): Nothing = throw ApiError.badRequest(
         "invalid_stop",
-        "'stop' muss ein String oder ein Array aus höchstens $MAX_STOP_SEQUENCES Strings sein",
+        "'stop' must be a string or an array of at most $MAX_STOP_SEQUENCES strings",
     )
     val raw = when {
         this == null || this is JsonNull -> emptyList()

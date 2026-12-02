@@ -151,7 +151,7 @@ fun OverviewScreen(viewModel: OverviewViewModel, modifier: Modifier = Modifier, 
                 Text(profileLineText(current.profileLine))
                 Text(stringResource(R.string.overview_soc, current.socModel), style = MaterialTheme.typography.bodySmall)
                 current.lastError?.let {
-                    Text(stringResource(R.string.overview_last_error, it), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    Text(stringResource(R.string.overview_last_error, engineErrorString(it)), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
@@ -190,7 +190,7 @@ private fun StatusLine(status: ServerStatus) {
         is ServerStatus.Running -> stringResource(R.string.status_running) to Color(0xFF2E7D32)
         ServerStatus.Starting -> stringResource(R.string.status_starting) to MaterialTheme.colorScheme.onSurfaceVariant
         ServerStatus.Stopped -> stringResource(R.string.status_stopped) to MaterialTheme.colorScheme.onSurfaceVariant
-        is ServerStatus.Failed -> stringResource(R.string.status_failed, status.reason) to MaterialTheme.colorScheme.error
+        is ServerStatus.Failed -> stringResource(R.string.status_failed, causeString(status.cause)) to MaterialTheme.colorScheme.error
         ServerStatus.BlockedByOptimization -> stringResource(R.string.status_blocked_by_optimization) to MaterialTheme.colorScheme.error
     }
     Text("● $text", color = color, style = MaterialTheme.typography.titleMedium)

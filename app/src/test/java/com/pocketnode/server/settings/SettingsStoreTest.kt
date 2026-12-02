@@ -42,12 +42,12 @@ class SettingsStoreTest {
 
     @Test
     fun `update persists across instances`() = runTest {
-        val a = store("geteilt")
+        val a = store("shared")
         a.update { it.copy(port = 9090, selectedModel = "gemma", accelerator = AcceleratorPreference.CPU, serverWanted = true) }
         val key = a.current().apiKey
-        // Der erste DataStore muss ganz beendet sein, sonst meldet DataStore zwei aktive Instanzen für eine Datei.
+        // The first DataStore must be fully closed, otherwise DataStore reports two active instances for one file.
         scopes.forEach { it.coroutineContext[Job]!!.cancelAndJoin() }
-        val b = store("geteilt")
+        val b = store("shared")
         val read = b.current()
         assertEquals(9090, read.port)
         assertEquals("gemma", read.selectedModel)

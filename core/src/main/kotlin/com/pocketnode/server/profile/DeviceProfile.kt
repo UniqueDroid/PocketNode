@@ -3,13 +3,13 @@ package com.pocketnode.server.profile
 import com.pocketnode.server.engine.Accelerator
 import kotlinx.serialization.Serializable
 
-/** Aktuelle Version des Profilformats. Andere Versionen werden beim Einlesen abgelehnt. */
+/** Current version of the profile format. Other versions are rejected on reading. */
 const val PROFILE_SCHEMA_VERSION = 1
 
-/** Schlüssel der Aufgabe "Chat" in [DeviceProfile.tasks]. */
+/** Key of the "chat" task in [DeviceProfile.tasks]. */
 const val TASK_CHAT = "chat"
 
-/** Kennzeichnet ein Gerät und seinen SoC (aus android.os.Build). */
+/** Identifies a device and its SoC (from android.os.Build). */
 @Serializable
 data class DeviceIdentity(
     val manufacturer: String,
@@ -19,14 +19,14 @@ data class DeviceIdentity(
     val socModel: String,
 )
 
-/** Erlaubte CPU-Threads in einer Engine-Wahl eines Profils. */
+/** Allowed CPU threads in an engine choice of a profile. */
 val PROFILE_CPU_THREADS = 1..16
 
-/** Erlaubter Speicheranteil in einer Engine-Wahl eines Profils. */
+/** Allowed memory share in an engine choice of a profile. */
 const val MIN_MEMORY_FACTOR = 1.0
 const val MAX_MEMORY_FACTOR = 4.0
 
-/** Gewählte Engine-Einstellung: Beschleuniger, CPU-Threads und Speicheranteil. */
+/** Chosen engine setting: accelerator, CPU threads and memory share. */
 @Serializable
 data class EngineChoice(val accelerator: Accelerator, val cpuThreads: Int, val memoryFactor: Double)
 
@@ -34,8 +34,8 @@ data class EngineChoice(val accelerator: Accelerator, val cpuThreads: Int, val m
 enum class CandidateOutcome { OK, FAILED, OUT_OF_MEMORY, UNAVAILABLE }
 
 /**
- * Messergebnis eines getesteten Kandidaten. Nicht gemessene Werte bleiben null.
- * [error] ist ein fester Code aus [CandidateErrors] oder ein bereinigter englischer Fehlertext der Engine.
+ * Measurement result of a tested candidate. Values that were not measured stay null.
+ * [error] is a fixed code from [CandidateErrors] or a sanitized English error text from the engine.
  */
 @Serializable
 data class CandidateResult(
@@ -50,20 +50,20 @@ data class CandidateResult(
 )
 
 /**
- * Feste Fehlercodes in [CandidateResult.error]. Englisch und stabil: Profile landen im öffentlichen Repo und
- * werden international gelesen; die Oberfläche übersetzt bekannte Codes, unbekannte Texte zeigt sie unverändert.
+ * Fixed error codes in [CandidateResult.error]. English and stable: profiles end up in the public repo and
+ * are read internationally; the UI translates known codes and shows unknown texts unchanged.
  */
 object CandidateErrors {
-    /** Keine OpenCL-Bibliothek des Herstellers: GPU nicht gemessen. */
+    /** No vendor OpenCL library: GPU not measured. */
     const val GPU_UNAVAILABLE = "gpu_unavailable"
 
-    /** Keine NPU-Bibliotheken hinzugefügt: NPU nicht gemessen. */
+    /** No NPU libraries added: NPU not measured. */
     const val NPU_LIBRARIES_MISSING = "npu_libraries_missing"
 
-    /** Der Messlauf lieferte zu wenige Token für eine Decode-Rate. */
+    /** The measurement run produced too few tokens for a decode rate. */
     const val TOO_FEW_TOKENS = "too_few_tokens"
 
-    /** Präfix für zu wenig freien Speicher, siehe [insufficientMemory]. */
+    /** Prefix for insufficient free memory, see [insufficientMemory]. */
     const val INSUFFICIENT_MEMORY = "insufficient_memory"
 
     /** z. B. "insufficient_memory: 1712 MiB required, 1700 MiB free". */
@@ -71,7 +71,7 @@ object CandidateErrors {
         "$INSUFFICIENT_MEMORY: $requiredMib MiB required, $freeMib MiB free"
 }
 
-/** Messung eines Modells. [modelName] ist nur ein Dateiname, nie ein Pfad. */
+/** Measurement of a model. [modelName] is only a file name, never a path. */
 @Serializable
 data class ModelMeasurement(
     val modelName: String,
@@ -82,11 +82,11 @@ data class ModelMeasurement(
     val candidates: List<CandidateResult>,
 )
 
-/** Profil einer Aufgabe: Gerätevorgabe für unbekannte Modelle plus Messungen einzelner Modelle. */
+/** Profile of a task: device default for unknown models plus measurements of individual models. */
 @Serializable
 data class TaskProfile(val default: EngineChoice?, val models: List<ModelMeasurement>)
 
-/** Das komplette Geräteprofil, wie es als JSON gespeichert und mitgeliefert wird. */
+/** The complete device profile as it is stored and shipped as JSON. */
 @Serializable
 data class DeviceProfile(
     val schemaVersion: Int,

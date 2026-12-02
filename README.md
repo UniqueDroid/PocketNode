@@ -26,14 +26,14 @@ GPU inference on the Pixel 7 Pro works (about 10–12 tokens/s with `gemma-4-E2B
 | 5 Server operation | Server mode screen, heat limits with battery temperature, CPU variant with all cores, charge-limit hint | done, device test open |
 | 6 Embeddings | `/v1/embeddings` on the NPU, only if the probe succeeds | open |
 
-Design and plan (German):
+Design and plans:
 
 - [Design](docs/superpowers/specs/2026-11-27-pocketnode-design.md)
 - [Plan for stage 1](docs/superpowers/plans/2026-11-27-pocketnode-stufe-1-fundament.md)
 - [Plan for stage 2](docs/superpowers/plans/2026-11-27-pocketnode-stufe-2-engine.md)
 - [Plan for stage 3](docs/superpowers/plans/2026-11-29-pocketnode-stufe-3-robustheit.md)
 - [Design for stage 4: device profiles](docs/superpowers/specs/2026-11-30-pocketnode-geraeteprofile-design.md)
-- [Design for stage 5: dedicated server operation](docs/superpowers/specs/2026-12-01-pocketnode-server-betrieb-design.md) (English)
+- [Design for stage 5: dedicated server operation](docs/superpowers/specs/2026-12-01-pocketnode-server-betrieb-design.md)
 
 ## Modules
 
@@ -58,10 +58,10 @@ The debug APK is signed with a fixed key that is checked into this repository (`
 ### Continuous operation
 
 - **Heat limits:** The system thermal status and the battery temperature are evaluated together. New requests get `503 too_hot` with `Retry-After: 30` from thermal status `CRITICAL` **or** a battery at 45 °C or more; a running generation finishes. The running generation is aborted from `EMERGENCY` **or** 50 °C. After rejecting, requests are admitted again only when the status is below `CRITICAL` **and** the battery is at 42 °C or less (3 °C gap against flapping); if the battery temperature is unknown, only the status counts. The overview shows the thermal status, the battery temperature and a warning while requests are rejected, also when the server is stopped. The engine optimization still waits for a status below `MODERATE`. The limits are constants in `core/.../hardware/HeatGuard.kt`.
-- **Server mode:** For a phone that only serves, the overview has a "Servermodus" button (or the setting "Servermodus öffnen, wenn der Server läuft" opens it once per server run while the app is visible; the boot start itself never opens it, but bringing the app to the foreground while the server runs can open it once). The screen stays on at minimal brightness, shows only a few grey status lines (address, model and accelerator, queue, speed, thermal status and battery temperature) on black, hides the system bars and moves the lines every minute against burn-in. A tap shows "Zum Beenden doppelt tippen" for 5 s; a double tap or back leaves it, and the server keeps running. Because the app is in the foreground with the screen on, the low-latency Wi-Fi lock applies.
-- **Charge limit:** While charging at 90 % or more, the overview suggests limiting the charge to 80 % in the system battery settings (button "Akku-Einstellungen", "Ausblenden" hides the hint for good). Android normally does not let apps read whether a charge limit is already active, so the hint may show even if it is.
+- **Server mode:** For a phone that only serves, the overview has a "Server mode" button (or the setting "Open server mode when the server runs" opens it once per server run while the app is visible; the boot start itself never opens it, but bringing the app to the foreground while the server runs can open it once). The screen stays on at minimal brightness, shows only a few grey status lines (address, model and accelerator, queue, speed, thermal status and battery temperature) on black, hides the system bars and moves the lines every minute against burn-in. A tap shows "Double-tap to exit" for 5 s; a double tap or back leaves it, and the server keeps running. Because the app is in the foreground with the screen on, the low-latency Wi-Fi lock applies.
+- **Charge limit:** While charging at 90 % or more, the overview suggests limiting the charge to 80 % in the system battery settings (button "Battery settings", "Hide" hides the hint for good). Android normally does not let apps read whether a charge limit is already active, so the hint may show even if it is.
 - **Memory:** Before loading, the app checks that free RAM covers 1.2 × the model file plus 512 MB. Otherwise the request fails with `503 insufficient_memory`, naming both numbers.
-- **Autostart:** In **Settings**, "Start after reboot" restarts the server after the phone booted, but only if it was running before. It starts once the phone has been unlocked for the first time.
+- **Autostart:** In **Settings**, "Start after reboot (if it was running)" restarts the server after the phone booted, but only if it was running before. It starts once the phone has been unlocked for the first time.
 - **Idle unload:** Optionally frees the model's memory after 15 to 120 minutes without requests. The next request loads it again, which takes a few seconds.
 - **Diagnosis:** The fourth tab shows the device profile and the last 200 log entries, with a button to copy both into a bug report. Its "Test model" card sends a question through the app's own API on `127.0.0.1` (API key, streaming) and shows the answer live with time to first token and tokens/s. If it works there but not from another device, the problem is the network, not the server.
 - **GPU fallback:** The overview shows a clear notice when the GPU was requested but the model runs on the CPU. The reason is in logcat under the tag `PocketNode`.
@@ -91,19 +91,19 @@ A device profile tells PocketNode which compute unit (CPU, GPU or NPU), how many
 
 The setting **Accelerator** in the settings keeps working: "Automatic" follows the profile, "GPU" and "CPU" override the compute unit but keep the profile's threads and memory factor.
 
-**Engine optimization** measures what is possible on the device (CPU thread variants: the recommended count, the fast cores and all cores, each at most 8 and without duplicates, so 4 and 8 on the Pixel 7 Pro; GPU if an OpenCL library exists, NPU if its libraries were added), one candidate after the other, with a fixed benchmark prompt of about 256 tokens. The winner is the setting that answers a typical agent request fastest: reading 1500 prompt tokens plus writing 300 answer tokens (prefill and decode both count; Open WebUI sends long system prompts, history and tool descriptions). An NPU within 10 % of the best wins anyway because it draws less power and stays cooler. The Diagnose tab shows the typical-request time per candidate. The result is stored as the measured profile and applied on every later start.
+**Engine optimization** measures what is possible on the device (CPU thread variants: the recommended count, the fast cores and all cores, each at most 8 and without duplicates, so 4 and 8 on the Pixel 7 Pro; GPU if an OpenCL library exists, NPU if its libraries were added), one candidate after the other, with a fixed benchmark prompt of about 256 tokens. The winner is the setting that answers a typical agent request fastest: reading 1500 prompt tokens plus writing 300 answer tokens (prefill and decode both count; Open WebUI sends long system prompts, history and tool descriptions). An NPU within 10 % of the best wins anyway because it draws less power and stays cooler. The Diagnosis tab shows the typical-request time per candidate. The result is stored as the measured profile and applied on every later start.
 
-- **Automatic:** On a device without any profile, the optimization runs the first time the server starts with a model installed (for the selected or first model), or the first time you tap "Laden" on a model in the app. A model loaded implicitly by an API request does not start it. Until it finishes, the API answers `503 optimizing` with `Retry-After: 30`, and `/health` reports `status: unavailable`. Afterwards the winner is loaded.
+- **Automatic:** On a device without any profile, the optimization runs the first time the server starts with a model installed (for the selected or first model), or the first time you tap "Load" on a model in the app. A model loaded implicitly by an API request does not start it. Until it finishes, the API answers `503 optimizing` with `Retry-After: 30`, and `/health` reports `status: unavailable`. Afterwards the winner is loaded.
 - **Retries:** If the device got too warm or the app was killed mid-measurement, the next start tries again, at most 3 attempts in total. After a cancel by the user or when every candidate failed, nothing runs automatically any more; start it by hand. A restart or stop caused by the app itself does not count.
-- **By hand:** Diagnosis, card "Engine-Optimierung": start, cancel, results table. "Profil exportieren" opens the Android share sheet with the JSON file (only with a measured profile). The server may be stopped meanwhile; starting the server then waits and happens by itself once the run ends. With the server stopped, stay in the app while it measures: if the app goes to the background, the run is cancelled without saving anything (without the server's foreground service Android could freeze it mid-measurement).
+- **By hand:** Diagnosis, card "Engine optimization": start, cancel, results table. "Export profile" opens the Android share sheet with the JSON file (only with a measured profile). The server may be stopped meanwhile; starting the server then waits and happens by itself once the run ends. With the server stopped, stay in the app while it measures: if the app goes to the background, the run is cancelled without saving anything (without the server's foreground service Android could freeze it mid-measurement).
 - **Re-measure hint:** The card suggests measuring again when the profile was measured with another LiteRT-LM version, or when the NPU libraries changed since the last successful measurement.
 
 The profile contains no serial number, IP address, API key or file paths.
 
 ### Contributing a device profile
 
-1. In the app, open **Diagnose** and run the optimization ("Optimierung starten") until it is done.
-2. Tap "Profil exportieren" and save the file.
+1. In the app, open **Diagnosis** and run the optimization ("Start optimization") until it is done.
+2. Tap "Export profile" and save the file.
 3. Put it into [`profiles/`](profiles/) as `<manufacturer>-<model>.json` (lowercase, hyphens) and open a pull request.
 
 Details and the file format are in [profiles/README.md](profiles/README.md). The next version then knows your device from the first start.
@@ -112,11 +112,11 @@ Details and the file format are in [profiles/README.md](profiles/README.md). The
 
 The NPU paths of LiteRT-LM need vendor libraries (for example Qualcomm's dispatch library and QNN runtime, MediaTek NeuroPilot, Google's Tensor dispatch library for the Tensor G5), plus a model compiled for exactly that SoC. PocketNode does not ship them. You get them from the chip vendor's SDK or the LiteRT NPU runtime.
 
-In **Diagnose**, card "NPU-Bibliotheken", add `.so` files or a ZIP. Only `arm64-v8a` ELF files are accepted, and a ZIP with unsafe paths (such as `../`) is rejected as a whole. The files are copied into the app's private storage (`files/npu/`); the card lists each with size and SHA-256 and offers "remove all". The libraries apply from the next server start. Adding libraries never starts a measurement; run the optimization by hand afterwards.
+In **Diagnosis**, card "NPU libraries", add `.so` files or a ZIP. Only `arm64-v8a` ELF files are accepted, and a ZIP with unsafe paths (such as `../`) is rejected as a whole. The files are copied into the app's private storage (`files/npu/`); the card lists each with size and SHA-256 and offers "Remove all". The libraries apply from the next server start. Adding libraries never starts a measurement; run the optimization by hand afterwards.
 
 **Security:** NPU libraries run with all permissions of the app, including access to the API key. Use only files from the chip vendor's SDK. The app shows this warning once before the first add.
 
-**Known limit:** Qualcomm's NPU loads part of its code on the signal processor via its own search path (`ADSP_LIBRARY_PATH`). Whether that works from app storage is untested. PocketNode points the path to `files/npu`; if it still fails, the result is an honest "fehlgeschlagen" (or "nicht verfügbar") in the NPU candidate's row of the results table, not a crash.
+**Known limit:** Qualcomm's NPU loads part of its code on the signal processor via its own search path (`ADSP_LIBRARY_PATH`). Whether that works from app storage is untested. PocketNode points the path to `files/npu`; if it still fails, the result is an honest "failed" (or "not available") in the NPU candidate's row of the results table, not a crash.
 
 ## Try it on a desktop
 
@@ -139,7 +139,7 @@ curl -sN localhost:8080/v1/chat/completions \
   -d '{"model":"fake-small","stream":true,"messages":[{"role":"user","content":"Hi"}]}'
 ```
 
-The fake backend always answers `Hallo von PocketNode.` It exists to verify clients such as Open WebUI against the API before a real model is involved.
+The fake backend always answers `Hello from PocketNode.` It exists to verify clients such as Open WebUI against the API before a real model is involved.
 
 ## Run a real model on a desktop
 

@@ -41,7 +41,7 @@ import com.pocketnode.server.profile.ProfileSource
 import com.pocketnode.server.profile.typicalRequestSeconds
 import java.io.File
 
-/** Karte „Engine-Optimierung“: Fortschritt, Ergebnistabelle mit Gewinner, Starten, Abbrechen und Exportieren. */
+/** "Engine optimization" card: progress, result table with winner, start, cancel and export. */
 @Composable
 fun OptimizationCard(viewModel: DiagnosisViewModel) {
     val context = LocalContext.current
@@ -60,7 +60,7 @@ fun OptimizationCard(viewModel: DiagnosisViewModel) {
             if (status.engineOutdated) {
                 Text(stringResource(R.string.opt_outdated), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
-            // Der Hinweis gilt, sobald es eine Messung gibt, auf die er sich bezieht.
+            // The hint applies as soon as there is a measurement it refers to.
             if (npuChanged && result != null) {
                 Text(stringResource(R.string.opt_npu_changed), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
@@ -93,8 +93,8 @@ fun OptimizationCard(viewModel: DiagnosisViewModel) {
 }
 
 /**
- * Ein Block je Kandidat statt einer breiten Tabelle: Auf dem Handy brachen sechs Spalten mitten im Wort um.
- * Zeile 1: Kandidat und Ergebnis (Gewinner fett), Zeile 2: Messwerte oder der Grund des Scheiterns.
+ * One block per candidate instead of a wide table: on a phone six columns wrapped in the middle of a word.
+ * Row 1: candidate and result (winner in bold), row 2: measured values or the reason for the failure.
  */
 @Composable
 private fun ResultTable(candidates: List<CandidateResult>, choice: EngineChoice?) {
@@ -122,7 +122,7 @@ private fun ResultTable(candidates: List<CandidateResult>, choice: EngineChoice?
     }
 }
 
-/** Teilen-Menü mit der exportierten JSON-Datei; die App erteilt nur Leserecht auf genau diese Datei. */
+/** Share menu with the exported JSON file; the app grants read access only to exactly this file. */
 private fun shareProfile(context: Context, file: File) {
     val uri = FileProvider.getUriForFile(context, "${context.packageName}.profiles", file)
     val send = Intent(Intent.ACTION_SEND)
@@ -136,7 +136,7 @@ private fun shareProfile(context: Context, file: File) {
     }
 }
 
-/** Karte „NPU-Bibliotheken“: Liste, Hinzufügen (mit einmaliger Warnung), Alle entfernen. */
+/** "NPU libraries" card: list, add (with a one-time warning), remove all. */
 @Composable
 fun NpuLibrariesCard(viewModel: DiagnosisViewModel) {
     val context = LocalContext.current
@@ -149,7 +149,7 @@ fun NpuLibrariesCard(viewModel: DiagnosisViewModel) {
             viewModel.importNpu(uris.map { uri -> displayName(context, uri) to { context.contentResolver.openInputStream(uri) } })
         }
     }
-    // Verschiedene Hersteller vergeben für .so und ZIP unterschiedliche Typen; deshalb alle Dateien anbieten.
+    // Different vendors assign different types to .so and ZIP; hence offer all files.
     val pick = { picker.launch(arrayOf("*/*")) }
 
     Card(Modifier.fillMaxWidth()) {
@@ -198,7 +198,7 @@ fun NpuLibrariesCard(viewModel: DiagnosisViewModel) {
     }
 }
 
-/** Dateiname aus dem Dateidialog; ohne Angabe der letzte Pfadteil der Adresse. */
+/** File name from the file dialog; without one, the last path segment of the address. */
 private fun displayName(context: Context, uri: Uri): String {
     val fromProvider = runCatching {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {

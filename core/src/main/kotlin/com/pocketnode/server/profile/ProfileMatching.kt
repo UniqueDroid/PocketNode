@@ -1,18 +1,18 @@
 package com.pocketnode.server.profile
 
-/** Woher die aktive Engine-Wahl stammt. */
+/** Where the active engine choice comes from. */
 enum class ProfileSource { MEASURED, BUNDLED_DEVICE, BUNDLED_SOC, NONE }
 
-/** Aktive Wahl samt dem Profil, aus dem sie stammt (null bei [ProfileSource.NONE]). */
+/** Active choice together with the profile it comes from (null for [ProfileSource.NONE]). */
 data class ActiveChoice(val choice: EngineChoice?, val source: ProfileSource, val profile: DeviceProfile?)
 
 /**
- * Wählt die Engine-Einstellung: eigene Messung vor mitgeliefertem Profil desselben Geräts
- * vor mitgeliefertem Profil mit gleichem SoC. Innerhalb eines Profils gilt die Messung des
- * Modells (Name und Größe), sonst die Gerätevorgabe der Aufgabe.
+ * Picks the engine setting: own measurement before a bundled profile of the same device
+ * before a bundled profile with the same SoC. Within a profile the model's measurement
+ * (name and size) applies, otherwise the task's device default.
  *
- * Ein lokales Profil eines anderen Geräts (z. B. aus einer Sicherung wiederhergestellt) zählt nicht,
- * siehe [isOwnProfile].
+ * A local profile of another device (e.g. restored from a backup) does not count,
+ * see [isOwnProfile].
  */
 fun chooseProfile(
     identity: DeviceIdentity,
@@ -38,15 +38,15 @@ fun chooseProfile(
     return ActiveChoice(null, ProfileSource.NONE, null)
 }
 
-/** Dateiname des mitgelieferten Profils, z. B. "google-pixel-7-pro.json". */
+/** File name of the bundled profile, e.g. "google-pixel-7-pro.json". */
 fun bundledFileName(identity: DeviceIdentity): String {
     fun slug(s: String) = s.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
     return "${slug(identity.manufacturer)}-${slug(identity.model)}.json"
 }
 
 /**
- * Stammt ein lokales Profil mit [profileDevice] von diesem Gerät? Hersteller, Modell und SoC müssen
- * übereinstimmen (ohne Groß-/Kleinschreibung, wie bei der Profilwahl); der Codename zählt nicht.
+ * Does a local profile with [profileDevice] come from this device? Manufacturer, model and SoC must
+ * match (case-insensitive, as in profile selection); the codename does not count.
  */
 fun isOwnProfile(profileDevice: DeviceIdentity, identity: DeviceIdentity): Boolean =
     sameDevice(profileDevice, identity) &&

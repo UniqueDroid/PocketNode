@@ -20,7 +20,7 @@ data class DeviceSnapshot(
     val addresses: List<NetworkAddress>,
 )
 
-/** Liest Hardware- und Netzwerkdaten des Geräts. */
+/** Reads hardware and network data of the device. */
 class DeviceInfo(private val context: Context) {
     fun snapshot(): DeviceSnapshot {
         val memory = memoryInfo()
@@ -35,29 +35,29 @@ class DeviceInfo(private val context: Context) {
         )
     }
 
-    /** Erste LAN-Adresse für die Benachrichtigung, ohne die übrigen Gerätedaten zu lesen. */
+    /** First LAN address for the notification, without reading the remaining device data. */
     fun primaryAddress(): String? = addresses().firstOrNull()?.ip
 
-    /** Freier Arbeitsspeicher laut Android, für die Speicherprüfung vor dem Laden. */
+    /** Free memory according to Android, for the memory check before loading. */
     fun availableMemoryBytes(): Long = memoryInfo().availMem
 
     fun recommendedThreads(): Int = recommendedThreads(maxFrequencies())
 
-    /** Gesamter Arbeitsspeicher in MiB, für das Geräteprofil. */
+    /** Total memory in MiB, for the device profile. */
     fun totalRamMb(): Long = memoryInfo().totalMem / MB
 
     private fun memoryInfo(): ActivityManager.MemoryInfo = ActivityManager.MemoryInfo().also {
         (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(it)
     }
 
-    /** Höchste Taktfrequenz je Kern in kHz; Kerne ohne lesbaren Wert fehlen. */
+    /** Highest clock frequency per core in kHz; cores without a readable value are missing. */
     fun maxFrequencies(): List<Long> = (0 until Runtime.getRuntime().availableProcessors().coerceAtLeast(1)).mapNotNull { index ->
         runCatching {
             File("/sys/devices/system/cpu/cpu$index/cpufreq/cpuinfo_max_freq").readText().trim().toLong()
         }.getOrNull()
     }
 
-    /** IPv4 des aktiven WLAN- oder Ethernet-Netzes, dazu Tailscale-Adressen (100.64.0.0/10). Keine Mobilfunk-Adressen. */
+    /** IPv4 of the active Wi-Fi or Ethernet network, plus Tailscale addresses (100.64.0.0/10). No mobile-network addresses. */
     private fun addresses(): List<NetworkAddress> {
         val result = mutableListOf<NetworkAddress>()
         val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager

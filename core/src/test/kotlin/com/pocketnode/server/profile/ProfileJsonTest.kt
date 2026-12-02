@@ -30,7 +30,7 @@ class ProfileJsonTest {
                         choice = EngineChoice(Accelerator.CPU, 6, 1.75),
                         candidates = listOf(
                             CandidateResult(Accelerator.CPU, 6, CandidateOutcome.OK, 1200, 80.5, 12.25, 2500),
-                            CandidateResult(Accelerator.NPU, null, CandidateOutcome.UNAVAILABLE, error = "kein NPU"),
+                            CandidateResult(Accelerator.NPU, null, CandidateOutcome.UNAVAILABLE, error = "no NPU"),
                         ),
                     ),
                 ),
@@ -96,7 +96,7 @@ class ProfileJsonTest {
         )
         for ((field, profile) in cases) {
             val reason = rejected(profile)
-            assertTrue(field in reason, "$field fehlt in: $reason")
+            assertTrue(field in reason, "$field missing in: $reason")
         }
     }
 
@@ -113,7 +113,7 @@ class ProfileJsonTest {
             .withChat { it.copy(default = EngineChoice(Accelerator.CPU, 1, 1.0)) }
             .withChat { t -> t.withModel { it.copy(sizeBytes = 0, choice = EngineChoice(Accelerator.CPU, 16, 4.0)) } }
         assertEquals(edges, assertIs<ProfileParse.Ok>(ProfileJson.decode(ProfileJson.encode(edges))).profile)
-        // Fehlende Werte sind erlaubt: keine Vorgabe, keine Wahl, keine Token/s.
+        // Missing values are allowed: no default, no choice, no tokens/s.
         val empty = profile().withChat { t -> t.copy(default = null).withModel { it.copy(choice = null) } }
         assertIs<ProfileParse.Ok>(ProfileJson.decode(ProfileJson.encode(empty)))
     }

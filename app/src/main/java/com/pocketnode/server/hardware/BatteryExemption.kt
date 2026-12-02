@@ -8,18 +8,18 @@ import android.provider.Settings
 import androidx.core.content.edit
 import androidx.core.net.toUri
 
-/** Ausnahme vom Energiesparen. Ohne sie kann Android den Server im Hintergrund drosseln. */
+/** Exemption from battery optimization. Without it Android may throttle the server in the background. */
 object BatteryExemption {
     fun isExempt(context: Context): Boolean =
         context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)
 
-    // Für eine Server-App ohne Play-Store-Vertrieb ist die direkte Anfrage der vorgesehene Weg.
+    // For a server app without Play Store distribution, the direct request is the intended way.
     @SuppressLint("BatteryLife")
     fun requestIntent(context: Context): Intent =
         Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, "package:${context.packageName}".toUri())
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
-    /** Beim ersten Server-Start einmal nachfragen. Danach nur noch über die Karte in der Übersicht. */
+    /** Ask once at the first server start. Afterwards only via the card in the overview. */
     fun askOnce(context: Context) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (isExempt(context) || prefs.getBoolean(KEY_ASKED, false)) return

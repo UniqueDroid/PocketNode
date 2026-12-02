@@ -18,9 +18,9 @@ import java.util.concurrent.atomic.AtomicInteger
 
 private const val MIB = 1024L * 1024
 
-/** Entscheidet vor dem Einreihen, ob eine Anfrage angenommen wird (z. B. Thermik in Stufe 3). */
+/** Decides before queueing whether a request is accepted (e.g. thermals in stage 3). */
 fun interface AdmissionGate {
-    /** `null` lässt die Anfrage zu. */
+    /** `null` admits the request. */
     fun rejection(): EngineException?
 
     companion object {
@@ -38,27 +38,28 @@ data class EngineConfig(
 
 data class EngineState(
     val loaded: LoadedModel? = null,
-    /** Modell-ID, solange ein Ladevorgang läuft. */
+    /** Model ID while a load is in progress. */
     val loading: String? = null,
     val running: Boolean = false,
     val waiting: Int = 0,
-    val lastError: String? = null,
-    /** Tokens pro Sekunde der letzten abgeschlossenen Generierung, gemessen ab dem ersten Token. */
+    /** Last failed load, as a typed error so a UI can localize it. */
+    val lastError: EngineError? = null,
+    /** Tokens per second of the last completed generation, measured from the first token. */
     val lastTokensPerSecond: Double? = null,
-    /** Zählt beendete Generierungen. Lässt Beobachter Aktivität erkennen, auch wenn sie Zwischenzustände verpassen. */
+    /** Counts finished generations. Lets observers detect activity even if they miss intermediate states. */
     val finished: Long = 0,
-    /** true, solange [EngineManager.exclusive] läuft oder darauf wartet. Anfragen werden dann abgewiesen. */
+    /** true while [EngineManager.exclusive] is running or waiting. Requests are rejected then. */
     val optimizing: Boolean = false,
     /**
-     * Beschleuniger, den die Engine für [loaded] angefordert hat (Profilwahl, Einstellung oder Vorgabe). Weicht
-     * [LoadedModel.accelerator] davon ab, ist das Backend ausgewichen. Nur zusammen mit [loaded] aussagekräftig.
+     * Accelerator the engine requested for [loaded] (profile choice, setting or default). If
+     * [LoadedModel.accelerator] differs from it, the backend fell back. Only meaningful together with [loaded].
      */
     val requestedAccelerator: Accelerator? = null,
 )
 
 /**
- * Einziger Zugang zum Backend. Lässt genau eine Generierung zur Zeit laufen,
- * reiht weitere in Ankunftsreihenfolge ein und wechselt bei Bedarf das Modell.
+ * The only access to the backend. Allows exactly one generation at a time,
+ * queues further ones in arrival order and switches the model when needed.
  */
 class EngineManager(
     private val backend: InferenceBackend,
@@ -66,37 +67,37 @@ class EngineManager(
     private val config: EngineConfig = EngineConfig(),
     private val gate: AdmissionGate = AdmissionGate.Open,
     private val nanoTime: () -> Long = System::nanoTime,
-    /** Freier Arbeitsspeicher in Bytes; `null` schaltet die Prüfung vor dem Laden ab. */
+    /** Free memory in bytes; `null` turns off the check before loading. */
     private val availableMemoryBytes: () -> Long? = { null },
     /**
-     * Einstellung aus dem Geräteprofil für ein Modell. `null` nimmt [EngineConfig.preferred],
-     * [EngineConfig.cpuThreads] und den Speicherfaktor [DEFAULT_MEMORY_FACTOR].
+     * Device-profile setting for a model. `null` uses [EngineConfig.preferred],
+     * [EngineConfig.cpuThreads] and the memory factor [DEFAULT_MEMORY_FACTOR].
      */
     private val choiceFor: (ModelFile) -> EngineChoice? = { null },
 ) {
     private val mutableState = MutableStateFlow(EngineState())
     val state: StateFlow<EngineState> = mutableState.asStateFlow()
 
-    /** Kotlins Mutex ist fair: Wartende kommen in Ankunftsreihenfolge dran. */
+    /** Kotlin's Mutex is fair: waiters are served in arrival order. */
     private val engineLock = Mutex()
 
-    /** Zuletzt erfolgreich geladenes Modell. Ziel für Anfragen ohne `model`, wenn gerade keines geladen ist. */
+    /** Last successfully loaded model. Target for requests without `model` when none is loaded right now. */
     @Volatile
     private var lastGoodModel: String? = null
 
-    /** Fehler, mit dem die gerade laufende Generierung enden soll. Gilt nur für diese eine. */
+    /** Error the currently running generation should end with. Applies to that one only. */
     @Volatile
     private var abortWith: EngineException? = null
 
-    /** Laufende plus wartende Generierungen. */
+    /** Running plus waiting generations. */
     private val admitted = AtomicInteger(0)
 
-    /** Laufende plus wartende Aufrufe von [exclusive]. Bestimmt [EngineState.optimizing]. */
+    /** Running plus waiting calls of [exclusive]. Determines [EngineState.optimizing]. */
     private val exclusiveCalls = AtomicInteger(0)
 
     /**
-     * Kalter Flow. Alle Prüfungen laufen beim Einsammeln. Wirft [EngineException],
-     * Fehler des Backends werden unverändert durchgereicht.
+     * Cold flow. All checks run on collection. Throws [EngineException];
+     * backend errors are passed through unchanged.
      */
     fun generate(modelId: String?, request: GenerationRequest): Flow<GenerationEvent> = flow {
         rejection()?.let { throw it }
@@ -111,7 +112,7 @@ class EngineManager(
             } finally {
                 mutableState.update { it.copy(waiting = it.waiting - 1) }
             }
-            // Während des Wartens kann sich die Lage geändert haben, z. B. Überhitzung oder eine Messung.
+            // The situation may have changed while waiting, e.g. overheating or a measurement.
             rejection()?.let { engineLock.unlock(); throw it }
             try {
                 abortWith = null
@@ -141,16 +142,16 @@ class EngineManager(
         }
     }
 
-    /** Grund, eine Anfrage abzuweisen: erst eine laufende Messung, dann das [gate]. */
+    /** Reason to reject a request: first a running measurement, then the [gate]. */
     private fun rejection(): EngineException? =
         if (mutableState.value.optimizing) EngineException.Optimizing() else gate.rejection()
 
     /**
-     * Gibt [block] das Backend für sich allein, z. B. für Messungen des Geräteprofils.
+     * Gives [block] the backend to itself, e.g. for device-profile measurements.
      *
-     * Ab dem Aufruf werden neue und bereits wartende Anfragen mit [EngineException.Optimizing] abgewiesen.
-     * Eine laufende Generierung endet regulär, erst danach startet [onStart] und dann [block].
-     * Davor und danach (auch bei Fehler oder Abbruch) wird entladen; danach ist kein Modell geladen.
+     * From the call onwards, new and already waiting requests are rejected with [EngineException.Optimizing].
+     * A running generation ends normally; only then do [onStart] and then [block] start.
+     * The model is unloaded before and after (also on error or cancellation); afterwards no model is loaded.
      */
     suspend fun <T> exclusive(onStart: () -> Unit = {}, block: suspend (InferenceBackend) -> T): T {
         exclusiveCalls.incrementAndGet()
@@ -169,7 +170,7 @@ class EngineManager(
             return block(backend)
         } finally {
             withContext(NonCancellable) {
-                // Der Block kann Modelle geladen haben, die der Zustand nicht kennt.
+                // The block may have loaded models the state does not know about.
                 runCatching { backend.unload() }
                 mutableState.update { it.copy(loaded = null, loading = null) }
                 exclusiveCalls.decrementAndGet()
@@ -179,14 +180,14 @@ class EngineManager(
         }
     }
 
-    /** Liest den Zähler im Update selbst, damit gleichzeitige Aufrufe keinen veralteten Wert schreiben. */
+    /** Reads the counter inside the update itself so concurrent calls do not write a stale value. */
     private fun refreshOptimizing() {
         mutableState.update { it.copy(optimizing = exclusiveCalls.get() > 0) }
     }
 
     /**
-     * Beendet die gerade laufende Generierung mit [error], z. B. bei Überhitzung.
-     * Wartende Anfragen sind nicht betroffen. Ohne laufende Generierung ohne Wirkung.
+     * Ends the currently running generation with [error], e.g. on overheating.
+     * Waiting requests are not affected. No effect without a running generation.
      */
     fun abortRunning(error: EngineException) {
         if (mutableState.value.running) abortWith = error
@@ -197,7 +198,7 @@ class EngineManager(
         loadLocked(file)
     }
 
-    /** Entlädt nur, wenn keine Anfrage läuft oder wartet. Liefert, ob entladen wurde. */
+    /** Unloads only if no request is running or waiting. Returns whether it unloaded. */
     suspend fun unloadIfIdle(): Boolean = engineLock.withLock {
         if (admitted.get() > 0 || mutableState.value.loaded == null) return@withLock false
         backend.unload()
@@ -229,14 +230,14 @@ class EngineManager(
         return loadLocked(file)
     }
 
-    /** Speicherbedarf mit dem Faktor aus dem Geräteprofil, ohne Profil mit [DEFAULT_MEMORY_FACTOR]. */
+    /** Memory requirement using the factor from the device profile, or [DEFAULT_MEMORY_FACTOR] without a profile. */
     private fun requiredFor(file: ModelFile, choice: EngineChoice? = choiceFor(file)): Long =
         requiredMemoryBytes(file, choice?.memoryFactor ?: DEFAULT_MEMORY_FACTOR)
 
-    /** Wirft [EngineException.InsufficientMemory], ohne etwas zu entladen. Nur mit gehaltenem [engineLock]. */
+    /** Throws [EngineException.InsufficientMemory] without unloading anything. Only with [engineLock] held. */
     private fun checkMemory(file: ModelFile, choice: EngineChoice?) {
         val free = availableMemoryBytes() ?: return
-        // Das geladene Modell wird vor dem Laden entladen, sein Speicher zählt deshalb als frei.
+        // The loaded model is unloaded before loading, so its memory counts as free.
         val reclaimable = mutableState.value.loaded?.let { loaded -> catalog.find(loaded.id)?.let { requiredFor(it) } } ?: 0L
         val available = free + reclaimable
         val required = requiredFor(file, choice)
@@ -245,7 +246,7 @@ class EngineManager(
         }
     }
 
-    /** Nur mit gehaltenem [engineLock] aufrufen. */
+    /** Call only with [engineLock] held. */
     private suspend fun loadLocked(file: ModelFile): LoadedModel {
         val choice = choiceFor(file)
         checkMemory(file, choice)
@@ -262,7 +263,7 @@ class EngineManager(
             lastGoodModel = model.id
             return model
         } catch (e: CancellationException) {
-            // Ein abgebrochenes Laden kann ein halb geladenes Modell hinterlassen.
+            // A cancelled load can leave a half-loaded model behind.
             withContext(NonCancellable) { runCatching { backend.unload() } }
             mutableState.update { it.copy(loaded = null, loading = null) }
             throw e
@@ -270,7 +271,7 @@ class EngineManager(
             runCatching { backend.unload() }
             val error = EngineException.ModelLoadFailed(file.id, e)
             mutableState.update {
-                it.copy(loaded = null, loading = null, lastError = "${error.message}: ${e.message ?: e::class.simpleName}")
+                it.copy(loaded = null, loading = null, lastError = error.toEngineError())
             }
             throw error
         }

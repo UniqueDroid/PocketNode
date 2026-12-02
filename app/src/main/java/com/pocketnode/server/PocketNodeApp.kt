@@ -34,7 +34,7 @@ import com.pocketnode.server.settings.SettingsStore
 import java.io.File
 import java.time.LocalDate
 
-/** Hält die app-weiten Objekte. Service und Oberfläche teilen sich dieselben Instanzen. */
+/** Holds the app-wide objects. Service and UI share the same instances. */
 class AppContainer(context: Context) {
     private val appContext = context.applicationContext
 
@@ -42,14 +42,14 @@ class AppContainer(context: Context) {
         PreferenceDataStoreFactory.create { appContext.preferencesDataStoreFile("settings") },
     )
 
-    /** `Android/data/com.pocketnode.server/files/models`, erreichbar über `adb push`. */
+    /** `Android/data/com.pocketnode.server/files/models`, reachable via `adb push`. */
     val modelsDir: File = File(appContext.getExternalFilesDir(null) ?: appContext.filesDir, "models").apply { mkdirs() }
 
-    /** Cache für übersetzte GPU-Shader, damit spätere Starts schneller sind. */
+    /** Cache for translated GPU shaders so that later starts are faster. */
     val engineCacheDir: File = File(appContext.cacheDir, "litert").apply { mkdirs() }
 
     val catalog = DirectoryModelCatalog(modelsDir)
-    // Erst die Downloads übernehmen, dann aufräumen: Teildateien laufender Downloads bleiben.
+    // Adopt the downloads first, then clean up: partial files of running downloads stay.
     val downloader = ModelDownloader(appContext, modelsDir)
     val importer = ModelImporter(modelsDir, keepParts = downloader.ownedPartNames())
     val deviceInfo = DeviceInfo(appContext)
@@ -59,15 +59,15 @@ class AppContainer(context: Context) {
     /** Remembers whether server mode was already opened automatically for the current server run. */
     val serverModeAutoOpen = com.pocketnode.server.ui.ServerModeAutoOpen()
 
-    /** NPU-Bibliotheken des Herstellers, vom Nutzer hinzugefügt (intern, `files/npu`). */
+    /** The manufacturer's NPU libraries, added by the user (internal, `files/npu`). */
     val npuDir: File = File(appContext.filesDir, "npu")
 
-    /** Import und Verwaltung der NPU-Bibliotheken (für die Oberfläche). Änderungen gelten ab dem nächsten Serverstart. */
+    /** Import and management of the NPU libraries (for the UI). Changes apply from the next server start. */
     val npuLibraries = NpuLibraryStore(npuDir)
 
     val profileStore = ProfileStore(appContext.filesDir, appContext.cacheDir, { readBundledProfiles(appContext) }, eventLog)
 
-    /** Kleine Merkzettel der Diagnose (Warnhinweis, NPU-Fingerabdruck der letzten Optimierung). */
+    /** Small notes of the diagnosis (warning, NPU fingerprint of the last optimization). */
     val diagnosisPrefs = SharedDiagnosisPrefs(appContext)
 
     /** Remembers that the charge-limit hint on the overview was dismissed. */
@@ -85,13 +85,13 @@ class AppContainer(context: Context) {
         today = { LocalDate.now().toString() },
         log = eventLog,
         recommendedThreads = { deviceInfo.recommendedThreads() },
-        // Der Stand des Backends, mit dem gemessen wurde, nicht der des Ordners am Ende des Laufs.
+        // The state of the backend that was measured with, not that of the folder at the end of the run.
         recordFingerprint = { used -> withContext(Dispatchers.IO) { diagnosisPrefs.recordedFingerprint = used } },
     )
 
     /**
-     * Bei jedem Serverstart neu ausgewertet: Liegen NPU-Bibliotheken im Ordner, wird der Suchpfad der
-     * Hersteller-Laufzeit gesetzt und die NPU als Stufe freigeschaltet.
+     * Re-evaluated on every server start: if NPU libraries are in the folder, the search path of the
+     * manufacturer's runtime is set and the NPU is enabled as a stage.
      */
     private fun createBackend(): LiteRtLmBackend {
         val npuPath = if (HardwareCapabilities(npuDir).npuAvailable()) npuDir.path else null
@@ -99,26 +99,26 @@ class AppContainer(context: Context) {
             try {
                 Os.setenv("ADSP_LIBRARY_PATH", npuPath, true)
             } catch (e: Exception) {
-                eventLog.log(ServerLog.Level.WARN, "NPU-Suchpfad ließ sich nicht setzen", e)
+                eventLog.log(ServerLog.Level.WARN, "Could not set the NPU search path", e)
             }
         }
         return LiteRtLmBackend(cacheDir = engineCacheDir.path, npuLibraryDir = npuPath, log = eventLog)
             .also { backendLibraries[it] = librariesLoadedBy(npuPath) }
     }
 
-    /** Bibliotheksstand je erzeugtem Backend; Backends, die niemand mehr hält, fallen heraus. */
+    /** Library state per created backend; backends that nobody holds any more drop out. */
     private val backendLibraries = Collections.synchronizedMap(WeakHashMap<InferenceBackend, String>())
 
-    /** Fingerabdruck der Bibliotheken, die ein jetzt erzeugtes Backend lädt (`""` ohne NPU-Pfad, [UNKNOWN_LIBRARIES] bei Lesefehler). */
+    /** Fingerprint of the libraries that a backend created now loads (`""` without an NPU path, [UNKNOWN_LIBRARIES] on a read error). */
     private fun librariesLoadedBy(npuPath: String?): String =
         if (npuPath == null) "" else try {
             npuLibraries.fingerprint().orEmpty()
         } catch (e: Exception) {
-            eventLog.log(ServerLog.Level.WARN, "NPU-Bibliotheken nicht lesbar, Stand unbekannt", e)
+            eventLog.log(ServerLog.Level.WARN, "NPU libraries not readable, state unknown", e)
             UNKNOWN_LIBRARIES
         }
 
-    /** Lebt so lange wie der Prozess. Service und Oberfläche steuern den Server darüber. */
+    /** Lives as long as the process. Service and UI control the server through it. */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     val controller = ServerController(
@@ -135,7 +135,7 @@ class AppContainer(context: Context) {
     )
 
     private companion object {
-        /** Passt zu keinem echten Fingerabdruck: Die Oberfläche empfiehlt dann neu messen. */
+        /** Matches no real fingerprint: the UI then recommends measuring again. */
         const val UNKNOWN_LIBRARIES = "?"
     }
 }

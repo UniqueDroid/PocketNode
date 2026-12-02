@@ -5,10 +5,10 @@ import kotlinx.serialization.Serializable
 @Serializable
 enum class Accelerator { CPU, GPU, NPU }
 
-/** Eine installierte Modelldatei. [id] ist der Name, unter dem Clients das Modell ansprechen. */
+/** An installed model file. [id] is the name under which clients address the model. */
 data class ModelFile(val id: String, val path: String, val sizeBytes: Long)
 
-/** Ergebnis eines Ladevorgangs. [accelerator] ist der tatsächlich aktive Beschleuniger. */
+/** Result of a load. [accelerator] is the accelerator actually in use. */
 data class LoadedModel(val id: String, val accelerator: Accelerator, val contextTokens: Int)
 
 enum class Role { SYSTEM, USER, ASSISTANT }
@@ -29,7 +29,7 @@ enum class FinishReason { STOP, LENGTH }
 data class Usage(val promptTokens: Int, val completionTokens: Int)
 
 sealed interface GenerationEvent {
-    /** Erstes Event jeder Generierung über den EngineManager: das Modell ist geladen, gleich folgen Tokens. */
+    /** First event of every generation via the EngineManager: the model is loaded, tokens follow shortly. */
     data class Started(val model: LoadedModel) : GenerationEvent
 
     data class Token(val text: String) : GenerationEvent

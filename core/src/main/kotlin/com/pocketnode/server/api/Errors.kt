@@ -4,7 +4,7 @@ import com.pocketnode.server.engine.EngineException
 import io.ktor.server.plugins.BadRequestException
 import kotlinx.serialization.SerializationException
 
-/** Ein Fehler, wie ihn der Client sieht: HTTP-Status plus OpenAI-Fehlerfelder. */
+/** An error as the client sees it: HTTP status plus OpenAI error fields. */
 class ApiError(
     val status: Int,
     val type: String,
@@ -35,7 +35,7 @@ fun Throwable.toApiError(): ApiError = when (this) {
     is EngineException.Optimizing -> ApiError(503, SERVER_ERROR, "optimizing", message!!, retryAfterSeconds)
     is EngineException.ContextLengthExceeded -> ApiError(400, INVALID_REQUEST, "context_length_exceeded", message!!)
     is SerializationException, is BadRequestException ->
-        ApiError(400, INVALID_REQUEST, "invalid_json", "Der Request-Body ist kein gültiges JSON für diesen Endpunkt")
-    // Die Ursache geht nur ins Log, nicht an den Client.
-    else -> ApiError(500, SERVER_ERROR, "internal_error", "Interner Fehler")
+        ApiError(400, INVALID_REQUEST, "invalid_json", "The request body is not valid JSON for this endpoint")
+    // The cause goes to the log only, not to the client.
+    else -> ApiError(500, SERVER_ERROR, "internal_error", "Internal error")
 }

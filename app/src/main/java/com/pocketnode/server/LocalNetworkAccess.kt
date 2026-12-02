@@ -5,9 +5,9 @@ import android.content.pm.PackageManager
 import android.os.Build
 
 /**
- * Berechtigung für das lokale Netz. Ab Android 17 blockiert das System für Apps mit targetSdk 37
- * ohne diese Berechtigung jeden Verkehr mit Geräten im lokalen Netz, auch eingehende Verbindungen.
- * Clients aus einem gerouteten Netz (anderes Subnetz, VPN) sind davon nicht betroffen.
+ * Permission for the local network. From Android 17 the system blocks, for apps with targetSdk 37
+ * without this permission, all traffic with devices on the local network, including incoming connections.
+ * Clients from a routed network (other subnet, VPN) are not affected.
  */
 object LocalNetworkAccess {
     const val PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK"

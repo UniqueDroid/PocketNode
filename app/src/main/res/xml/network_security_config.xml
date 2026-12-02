@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Der Test-Chat im Diagnose-Tab spricht den eigenen Server über http://127.0.0.1 an.
-     Unverschlüsseltes HTTP ist nur dorthin erlaubt, alles andere bleibt bei HTTPS. -->
+<!-- The test chat in the diagnosis tab talks to the own server via http://127.0.0.1.
+          Cleartext HTTP is allowed only there, everything else stays on HTTPS. -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="false" />
     <domain-config cleartextTrafficPermitted="true">

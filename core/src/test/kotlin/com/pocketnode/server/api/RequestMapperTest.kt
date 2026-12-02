@@ -25,19 +25,19 @@ class RequestMapperTest {
     fun `maps roles and sampling into GenerationRequest`() {
         val result = map(
             """{"model":"m1","messages":[
-                {"role":"system","content":"Sei kurz."},
+                {"role":"system","content":"Be brief."},
                 {"role":"user","content":"Hi"},
-                {"role":"assistant","content":"Hallo"},
-                {"role":"user","content":"Wie geht's?"}],
+                {"role":"assistant","content":"Hello"},
+                {"role":"user","content":"How are you?"}],
                "max_tokens":64,"temperature":0.7,"top_p":0.9,"top_k":40,"stop":"\n\n"}""",
         )
         assertEquals(
             GenerationRequest(
                 messages = listOf(
-                    ChatMessage(Role.SYSTEM, "Sei kurz."),
+                    ChatMessage(Role.SYSTEM, "Be brief."),
                     ChatMessage(Role.USER, "Hi"),
-                    ChatMessage(Role.ASSISTANT, "Hallo"),
-                    ChatMessage(Role.USER, "Wie geht's?"),
+                    ChatMessage(Role.ASSISTANT, "Hello"),
+                    ChatMessage(Role.USER, "How are you?"),
                 ),
                 maxTokens = 64,
                 sampling = Sampling(temperature = 0.7, topP = 0.9, topK = 40),
@@ -143,19 +143,19 @@ class RequestMapperTest {
 
     @Test
     fun `developer role maps to SYSTEM`() {
-        val result = map("""{"messages":[{"role":"developer","content":"Sei kurz."},$user]}""")
-        assertEquals(ChatMessage(Role.SYSTEM, "Sei kurz."), result.messages.first())
+        val result = map("""{"messages":[{"role":"developer","content":"Be brief."},$user]}""")
+        assertEquals(ChatMessage(Role.SYSTEM, "Be brief."), result.messages.first())
     }
 
     @Test
     fun `last message from assistant is rejected`() = assertBadRequest(
-        """{"messages":[$user,{"role":"assistant","content":"Hallo"}]}""",
+        """{"messages":[$user,{"role":"assistant","content":"Hello"}]}""",
         "last_message_must_be_user",
     )
 
     @Test
     fun `only system message is rejected`() = assertBadRequest(
-        """{"messages":[{"role":"system","content":"Sei kurz."}]}""",
+        """{"messages":[{"role":"system","content":"Be brief."}]}""",
         "last_message_must_be_user",
     )
 }

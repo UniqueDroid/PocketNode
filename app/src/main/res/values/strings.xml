@@ -51,6 +51,16 @@
     <string name="msg_import_failed">Import failed: %1$s</string>
     <string name="msg_delete_loaded">%1$s is loaded and cannot be deleted</string>
     <string name="msg_load_failed" formatted="true">%1$s could not be loaded: %2$s</string>
+    <string name="engine_error_queue_full">The queue is full</string>
+    <string name="engine_error_model_not_found" formatted="true">Model \'%1$s\' is not installed</string>
+    <string name="engine_error_model_not_loaded" formatted="true">Model \'%1$s\' is not loaded and automatic model switching is turned off</string>
+    <string name="engine_error_no_model">No model is loaded and none is installed</string>
+    <string name="engine_error_model_load_failed" formatted="true">Model \'%1$s\' could not be loaded</string>
+    <string name="engine_error_model_load_failed_cause" formatted="true">Model \'%1$s\' could not be loaded: %2$s</string>
+    <string name="engine_error_insufficient_memory" formatted="true">Not enough free memory for \'%1$s\': %2$d MB needed, %3$d MB free</string>
+    <string name="engine_error_too_hot">The device is too hot</string>
+    <string name="engine_error_optimizing">The engine is currently being optimized for this device</string>
+    <string name="engine_error_context_length_exceeded" formatted="true">The input is longer than the context window of %1$s tokens</string>
     <string name="msg_server_stopped">Start the server first</string>
     <string name="settings_port">Port</string>
     <string name="settings_port_save">Save</string>
@@ -187,4 +197,20 @@
     <string name="opt_metric_decode">write %1$s tok/s</string>
     <string name="opt_metric_memory">%1$d MB</string>
     <string name="opt_metric_typical">typical request %1$s s</string>
+
+    <!-- Reasons for failed downloads and imports (see FailureReasonTexts.kt) -->
+    <string name="reason_only_https_model_links">Only https links to a .litertlm file</string>
+    <string name="reason_download_already_running">Download for %1$s is already running</string>
+    <string name="reason_low_storage">Less than 1 GB of free storage</string>
+    <string name="reason_insufficient_storage">Not enough storage for %1$d MB</string>
+    <string name="reason_download_cancelled">Cancelled</string>
+    <string name="reason_download_error">Error %1$d</string>
+    <string name="reason_download_file_missing">File missing</string>
+    <string name="reason_link_is_web_page">The link returns a web page instead of a model file</string>
+    <string name="reason_download_rename_failed">Renaming failed</string>
+    <string name="reason_wrong_extension">The file must end in %1$s</string>
+    <string name="reason_import_rename_failed">The file could not be renamed</string>
+    <string name="reason_file_not_readable">File not readable</string>
+    <string name="reason_read_error">Read error</string>
+    <string name="server_failure_port_in_use">Port %1$d is in use</string>
 </resources>

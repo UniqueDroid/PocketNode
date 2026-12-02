@@ -1,184 +1,184 @@
-# PocketNode – Stufe 4: Geräteprofile und Engine-Optimierung
+# PocketNode – Stage 4: Device profiles and engine optimization
 
-Grundlage: [Haupt-Design](2026-11-27-pocketnode-design.md). Dieses Dokument ersetzt dort Abschnitt 9 („NPU-Test“) und die Zeile „Stufe 4 NPU-Test“ im Fahrplan (Abschnitt 12).
+Basis: [main design](2026-11-27-pocketnode-design.md). This document replaces section 9 there ("NPU test") and the line "Stage 4 NPU test" in the roadmap (section 12).
 
-Kennzeichnung: **[Jan]** = von Jan entschieden, **[Vorschlag]** = Entscheidung des Designs, von Jan bestätigt, **[Umsetzer]** = bewusst offen.
+Markers: **[Jan]** = decided by Jan, **[Proposal]** = decision of the design, confirmed by Jan, **[Implementer]** = deliberately left open.
 
-## 1. Zweck
+## 1. Purpose
 
-PocketNode soll nicht nur auf dem Pixel 7 Pro gut laufen. Wer die App auf einem anderen Gerät startet, soll ohne Handarbeit die beste Einstellung für die vorhandene Hardware bekommen. Wer mitmacht, soll sein Gerät dem Projekt bekannt machen können. **[Jan]**
+PocketNode should not only run well on the Pixel 7 Pro. Whoever starts the app on another device should get the best setting for the available hardware without manual work. Whoever takes part should be able to make their device known to the project. **[Jan]**
 
-Das Pixel 7 Pro (Tensor G2) bleibt das Referenzgerät. Andere Testgeräte gibt es noch nicht. **[Jan]**
+The Pixel 7 Pro (Tensor G2) stays the reference device. There are no other test devices yet. **[Jan]**
 
-Einsatz: Open WebUI nutzt PocketNode als lokalen KI-Agenten. Wofür genau, zeigt sich erst im Betrieb. Deshalb baut diese Stufe keine Embeddings und keine Nebenmodelle. **[Jan]**
+Use: Open WebUI uses PocketNode as a local AI agent. What exactly for only shows in operation. That is why this stage builds no embeddings and no side models. **[Jan]**
 
-### Ziele
+### Goals
 
-1. **Bekanntes Gerät:** Die App bringt Profile mit. Passt eins zum Gerät, wird es beim Start angewendet. Keine Messung, keine Wartezeit, keine Wärme. **[Jan]**
-2. **Unbekanntes Gerät:** Die App startet die Engine-Optimierung. Sie ermittelt, welche Recheneinheiten auf diesem Gerät mit diesem Modell möglich sind, misst nur diese und speichert das Ergebnis als Profil. Danach wird es bei jedem Start angewendet. **[Jan]**
-3. **Teilen:** Ein gemessenes Profil lässt sich im Diagnose-Tab als Datei exportieren und per Pull Request ins Repo bringen. Ab der nächsten Version ist das Gerät bekannt. **[Jan]**
-4. **Neu messen:** Jederzeit im Diagnose-Tab, auch auf bekannten Geräten (z. B. nach einem Android-Update). **[Vorschlag]**
+1. **Known device:** The app ships profiles. If one matches the device, it is applied at start. No measurement, no waiting, no heat. **[Jan]**
+2. **Unknown device:** The app starts the engine optimization. It determines which compute units are possible on this device with this model, measures only those and stores the result as a profile. After that it is applied on every start. **[Jan]**
+3. **Sharing:** A measured profile can be exported as a file in the Diagnosis tab and brought into the repo by pull request. From the next version on, the device is known. **[Jan]**
+4. **Measure again:** Any time in the Diagnosis tab, also on known devices (e.g. after an Android update). **[Proposal]**
 
-### Nicht-Ziele
+### Non-goals
 
-- Ein Modell auf mehrere Recheneinheiten aufteilen. LiteRT-LM bietet das nicht, und beim Erzeugen hängt die Geschwindigkeit an der Speicherbandbreite. **[Vorschlag]**
-- Aufgaben verteilen (Chat auf GPU, Nebenmodell auf NPU). Es gibt nur den Chat. Das Profil speichert Ergebnisse aber pro Aufgabe, damit ein zweites Modell später dazukommen kann. **[Vorschlag]**
-- NPU des G2 über NNAPI. Für Sprachmodelle gibt es dort keinen Weg, ein Nebenmodell gibt es nicht. Kommt erst zurück, wenn Embeddings gebraucht werden. **[Vorschlag]**
-- Automatisches Hochladen von Profilen. Teilen geht nur über Export und Pull Request. **[Vorschlag]**
+- Splitting one model across several compute units. LiteRT-LM does not offer that, and during generation the speed depends on memory bandwidth. **[Proposal]**
+- Distributing tasks (chat on the GPU, side model on the NPU). There is only the chat. The profile does store results per task, though, so that a second model can be added later. **[Proposal]**
+- The G2's NPU via NNAPI. There is no way there for language models, and there is no side model. Comes back only when embeddings are needed. **[Proposal]**
+- Automatic uploading of profiles. Sharing works only through export and pull request. **[Proposal]**
 
-### Anti-Ziele
+### Anti-goals
 
-- Eine Messung, die bei jedem Start Zeit und Wärme kostet. **[Jan]**
-- Eine Optimierung, die etwas Unmögliches misst (NPU ohne passende Bibliotheken) und dabei Minuten verliert.
-- Ein exportiertes Profil, das persönliche Daten enthält (Seriennummer, IP, API-Key, Modellpfade).
-- Ein Profil, das ein Gerät bremst: Liefert die Optimierung kein Ergebnis, gilt das Verhalten von heute (GPU, sonst CPU).
+- A measurement that costs time and heat on every start. **[Jan]**
+- An optimization that measures something impossible (NPU without matching libraries) and loses minutes doing so.
+- An exported profile that contains personal data (serial number, IP, API key, model paths).
+- A profile that slows a device down: if the optimization yields no result, today's behaviour applies (GPU, otherwise CPU).
 
-## 2. Ansätze
+## 2. Approaches
 
-| | Weg | Abwägung |
+| | Option | Trade-off |
 |---|---|---|
-| A | Nur messen: jede Recheneinheit ausprobieren | Verlässlich überall; probiert aber auch Unmögliches, erste Messung dauert |
-| B | Nur feste Regeln je Chip | Kostet nichts; rät auf unbekannten Geräten, veraltet |
-| **C** | **Erst prüfen, dann messen; Ergebnis als Profil** | Misst nur Mögliches, funktioniert auf unbekannten Geräten, Profile machen bekannte Geräte sofort schnell |
+| A | Measure only: try every compute unit | Reliable everywhere; but also tries the impossible, first measurement takes long |
+| B | Fixed rules per chip only | Costs nothing; guesses on unknown devices, gets outdated |
+| **C** | **Check first, then measure; result as a profile** | Measures only what is possible, works on unknown devices, profiles make known devices fast immediately |
 
-**Gewählt: C**, erweitert um mitgelieferte und exportierbare Profile. **[Jan]**
+**Chosen: C**, extended with bundled and exportable profiles. **[Jan]**
 
-## 3. Was ein Profil enthält
+## 3. What a profile contains
 
-Eine JSON-Datei, Schema mit Versionsnummer. **[Vorschlag]**
+A JSON file, schema with a version number. **[Proposal]**
 
-**Kopf (Gerät):** Hersteller, Gerätemodell (`Build.MODEL`), Gerätekennung (`Build.DEVICE`), SoC-Hersteller und -Modell (`Build.SOC_MANUFACTURER`, `Build.SOC_MODEL`), RAM gesamt in MB, Android-API, App-Version, LiteRT-LM-Version, Messzeitpunkt (Datum, ohne Uhrzeit).
+**Header (device):** manufacturer, device model (`Build.MODEL`), device identifier (`Build.DEVICE`), SoC manufacturer and model (`Build.SOC_MANUFACTURER`, `Build.SOC_MODEL`), total RAM in MB, Android API, app version, LiteRT-LM version, measurement date (date, without time of day).
 
-**Einstellungen pro Aufgabe** (vorerst nur `chat`): **[Jan]**
+**Settings per task** (for now only `chat`): **[Jan]**
 
-- Recheneinheit (`CPU`, `GPU`, `NPU`)
-- CPU-Threads, wenn die CPU gewinnt
-- Speicherfaktor: gemessener Speicherbedarf geteilt durch Dateigröße. Ersetzt den festen Faktor 1,2 der Speicherprüfung; der Puffer von 512 MiB bleibt.
+- Compute unit (`CPU`, `GPU`, `NPU`)
+- CPU threads, if the CPU wins
+- Memory factor: measured memory need divided by file size. Replaces the fixed factor 1.2 of the memory check; the buffer of 512 MiB stays.
 
-**Messwerte als Nachweis, pro Modell und Kandidat:** Ladezeit, Token/s beim Lesen der Eingabe (Prefill), Token/s beim Erzeugen (Decode), Speicherzuwachs beim Laden, Fehlermeldung bei Misserfolg. Das Modell wird mit Dateiname und Größe benannt, nicht mit Pfad.
+**Measured values as evidence, per model and candidate:** load time, tokens/s when reading the input (prefill), tokens/s when generating (decode), memory growth on load, error message on failure. The model is named by file name and size, not by path.
 
-**Gerätevorgabe:** Aus den gemessenen Modellen leitet das Profil eine Vorgabe für alle anderen Modelle ab. Ein neues Modell auf einem bekannten Gerät braucht also keine eigene Messung. **[Vorschlag]** Regeln, wenn mehrere Modelle gemessen sind: **[Vorschlag nach Prüfung]**
+**Device default:** From the measured models, the profile derives a default for all other models. A new model on a known device therefore needs no measurement of its own. **[Proposal]** Rules when several models are measured: **[Proposal after review]**
 
-- Recheneinheit: die, die bei den meisten Modellen gewonnen hat; bei Gleichstand die der jüngsten Messung. Scheitert eine Recheneinheit bei einem Modell nur am Speicher, zählt das nicht gegen sie: „zu wenig Speicher“ sagt nichts über die Geschwindigkeit.
-- Threads: aus der jüngsten Messung, bei der die CPU gemessen wurde.
-- Speicherfaktor: der höchste gemessene Wert (sicher statt knapp).
-- Eine neue Messung eines Modells ersetzt nur dessen Eintrag; die Vorgabe wird danach aus allen Einträgen neu berechnet.
+- Compute unit: the one that won for most models; on a tie, the one from the most recent measurement. If a compute unit fails for a model only because of memory, that does not count against it: "not enough memory" says nothing about speed.
+- Threads: from the most recent measurement in which the CPU was measured.
+- Memory factor: the highest measured value (safe rather than tight).
+- A new measurement of a model replaces only its entry; the default is then recalculated from all entries.
 
-**Versionen:** App-, LiteRT-LM- und Android-Version stehen im Profil als Nachweis, nicht zum Abgleich. Wurde ein Profil mit einer anderen LiteRT-LM-Version (Haupt- oder Nebenversion) gemessen, zeigt die Diagnose den Hinweis „mit älterer Engine gemessen – neu messen empfohlen“. Es gibt keine automatische Neumessung deswegen, und der Rang des Profils ändert sich nicht. **[Vorschlag nach Prüfung]**
+**Versions:** App, LiteRT-LM and Android version are in the profile as evidence, not for matching. If a profile was measured with a different LiteRT-LM version (major or minor version), the diagnosis shows the hint "The profile comes from an older engine version – measuring again is recommended." There is no automatic re-measurement because of this, and the rank of the profile does not change. **[Proposal after review]**
 
-Nicht enthalten: Seriennummer, IP-Adressen, API-Key, Pfade, Einstellungen der App.
+Not included: serial number, IP addresses, API key, paths, app settings.
 
-## 4. Welches Profil gilt
+## 4. Which profile applies
 
-Reihenfolge beim Laden eines Modells: **[Vorschlag]**
+Order when loading a model: **[Proposal]**
 
-1. Auf dem Gerät gemessenes Profil, Eintrag für genau dieses Modell
-2. Auf dem Gerät gemessenes Profil, Gerätevorgabe
-3. Mitgeliefertes Profil für genau dieses Gerätemodell (Hersteller + `Build.MODEL`)
-4. Mitgeliefertes Profil für denselben SoC (`SOC_MANUFACTURER` + `SOC_MODEL`)
-5. Kein Profil: Verhalten wie heute (GPU, sonst CPU; Threads aus der Kernzählung; Faktor 1,2)
+1. Profile measured on the device, entry for exactly this model
+2. Profile measured on the device, device default
+3. Bundled profile for exactly this device model (manufacturer + `Build.MODEL`)
+4. Bundled profile for the same SoC (`SOC_MANUFACTURER` + `SOC_MODEL`)
+5. No profile: behaviour as today (GPU, otherwise CPU; threads from the core count; factor 1.2)
 
-Bei 3 und 4 zeigt die Übersicht, welches Profil gilt und dass es mitgeliefert ist. Ein Profil eines anderen Geräts mit weniger RAM wird trotzdem angewendet; die Speicherprüfung schützt vor zu großen Modellen.
+For 3 and 4, the overview shows which profile applies and that it is bundled. A profile of another device with less RAM is applied anyway; the memory check protects against models that are too large.
 
-Die Einstellung „Recheneinheit“ wirkt wie bisher: „Automatisch“ folgt dem Profil, „GPU“ und „CPU“ übersteuern es. **[Vorschlag]**
+The "Accelerator" setting works as before: "Automatic" follows the profile, "GPU" and "CPU" override it. **[Proposal]**
 
-## 5. Engine-Optimierung
+## 5. Engine optimization
 
-### Wann sie läuft
+### When it runs
 
-- **Automatisch:** beim ersten Laden eines Modells auf einem Gerät, für das Schritt 1 bis 4 kein Profil finden. **[Jan]**
-- **Von Hand:** Diagnose → „Optimierung starten“, für das ausgewählte Modell. Auch auf bekannten Geräten.
-- **Nicht:** bei jedem Start, und nicht automatisch für weitere Modelle, sobald ein Gerätprofil existiert. **[Jan]**
+- **Automatically:** on the first load of a model on a device for which steps 1 to 4 find no profile. **[Jan]**
+- **By hand:** Diagnosis → "Start optimization", for the selected model. Also on known devices.
+- **Not:** on every start, and not automatically for further models once a device profile exists. **[Jan]**
 
-Während der Optimierung antwortet die API mit 503 `optimizing` und `Retry-After: 30`; die Übersicht zeigt Fortschritt (Kandidat x von y). **[Vorschlag]**
+During the optimization, the API answers with 503 `optimizing` and `Retry-After: 30`; the overview shows progress (candidate x of y). **[Proposal]**
 
-**Wenn eine automatische Optimierung kein Profil ergibt** (pro Gerät und Modell gemerkt): **[Vorschlag nach Prüfung]**
+**If an automatic optimization yields no profile** (remembered per device and model): **[Proposal after review]**
 
-| Ausgang | Nächster Start |
+| Outcome | Next start |
 |---|---|
-| Vom Nutzer abgebrochen | Keine automatische Messung mehr; nur von Hand |
-| „Gerät zu warm“ | Neuer automatischer Versuch, höchstens 3 Versuche insgesamt |
-| Prozess beendet mitten in der Messung (Absturz, Neustart) | Wie „zu warm“: neuer Versuch, höchstens 3 insgesamt |
-| Alle Kandidaten gescheitert | Keine automatische Messung mehr; Ergebnis bleibt in der Diagnose sichtbar |
+| Cancelled by the user | No more automatic measurement; by hand only |
+| "Device too warm" | New automatic attempt, at most 3 attempts in total |
+| Process ended in the middle of the measurement (crash, reboot) | Like "too warm": new attempt, at most 3 in total |
+| All candidates failed | No more automatic measurement; result stays visible in the diagnosis |
 
-In allen Fällen gilt bis dahin Schritt 5 aus Abschnitt 4. Bereits gemessene Kandidaten eines unvollständigen Laufs werden in der Diagnose angezeigt, aber nicht als Profil verwendet.
+In all cases step 5 from section 4 applies until then. Candidates already measured in an incomplete run are shown in the diagnosis but not used as a profile.
 
-### Prüfen: Welche Kandidaten sind möglich
+### Checking: which candidates are possible
 
-- **CPU:** immer. Thread-Varianten: die empfohlene Zahl aus der Kernzählung und die Zahl aller Kerne außer den langsamsten, höchstens 8 (doppelte Werte entfallen).
-- **GPU:** wenn eine OpenCL-Bibliothek des Herstellers vorhanden ist (`libOpenCL.so` bzw. `libOpenCL-pixel.so` in den Vendor-Verzeichnissen). Fehlt sie, wird die GPU nicht gemessen und im Ergebnis als „nicht vorhanden“ geführt.
-- **NPU:** wenn LiteRT-LM für diesen SoC einen NPU-Weg hat und die Dispatch-Bibliothek des Herstellers im `nativeLibraryDir` der App liegt. Ob das Modell für diese NPU gebaut ist, zeigt erst der Ladeversuch; ein Fehlschlag dort ist ein normales Ergebnis („Modell nicht für diese NPU gebaut“).
+- **CPU:** always. Thread variants: the recommended number from the core count and the number of all cores except the slowest, at most 8 (duplicate values are dropped).
+- **GPU:** if a vendor OpenCL library exists (`libOpenCL.so` or `libOpenCL-pixel.so` in the vendor directories). If it is missing, the GPU is not measured and is listed in the result as "not available".
+- **NPU:** if LiteRT-LM has an NPU path for this SoC and the vendor's dispatch library is in the app's `nativeLibraryDir`. Whether the model is built for this NPU only shows when loading is attempted; a failure there is a normal result ("model not built for this NPU").
 
-### Messen
+### Measuring
 
-Für jeden Kandidaten, nacheinander, mit demselben Modell: **[Vorschlag]**
+For each candidate, one after the other, with the same model: **[Proposal]**
 
-1. Freien Speicher merken, Modell laden **ohne Rückfall** auf eine andere Recheneinheit, Ladezeit messen, Speicherzuwachs messen.
-2. Fester Mess-Prompt mit etwa 256 Eingabe-Token, 64 Ausgabe-Token, `topK = 1`. Prefill-Token/s aus Eingabe-Token und Zeit bis zum ersten Token, Decode-Token/s aus Ausgabe-Token ab dem ersten Token.
-3. Zwei Durchläufe, der erste zählt nicht (Aufwärmen, Kernel-Caches).
-4. Entladen.
+1. Note the free memory, load the model **without fallback** to another compute unit, measure load time, measure memory growth.
+2. Fixed benchmark prompt with about 256 input tokens, 64 output tokens, `topK = 1`. Prefill tokens/s from input tokens and time to the first token, decode tokens/s from output tokens from the first token on.
+3. Two runs, the first does not count (warm-up, kernel caches).
+4. Unload.
 
-**Thermik:** Vor jedem Kandidaten muss die Stufe unter `MODERATE` liegen; sonst wartet die Optimierung bis zu 2 Minuten und bricht dann mit „Gerät zu warm“ ab. Ein Ergebnis unter Drosselung wäre falsch. **[Vorschlag]**
+**Thermals:** Before each candidate the level must be below `MODERATE`; otherwise the optimization waits up to 2 minutes and then aborts with "device too warm". A result under throttling would be wrong. **[Proposal]**
 
-### Gewinner
+### Winner
 
-- Es gewinnt die kürzeste Gesamtzeit einer typischen Anfrage: 1500 Token lesen (Prefill) und 300 Token schreiben (Decode). **[Jan, nach Gerätetest 2026-12-01]** Begründung: Als Agent hinter Open WebUI sind Systemprompt, Verlauf und Tool-Beschreibungen lang; auf dem Pixel 7 Pro schreibt die CPU zwar 10 % schneller (18,1 gegen 16,2 tok/s), die GPU liest aber doppelt so schnell (376 gegen 183 tok/s) und beantwortet die typische Anfrage in 22,5 statt 24,8 s. Fehlt bei einem Kandidaten die Prefill-Rate, zählt für alle nur die Schreibzeit. Die Diagnose zeigt die Zeit der typischen Anfrage je Kandidat.
-- Die Toleranzen unten gelten für das Tempo der typischen Anfrage.
-- Liegt die NPU höchstens 10 % hinter dem Besten, gewinnt sie trotzdem: sie braucht weniger Strom und wird weniger warm, das zählt im Dauerbetrieb. **[Vorschlag]**
-- Bei sonst Gleichstand (unter 3 %) gewinnt die GPU vor der CPU, um CPU-Kerne für den Server frei zu halten.
-- Scheitern alle Kandidaten, wird kein Profil gespeichert und die Meldung im Protokoll und in der Diagnose gezeigt.
+- The shortest total time of a typical request wins: reading 1500 tokens (prefill) and writing 300 tokens (decode). **[Jan, after device test 2026-12-01]** Rationale: As an agent behind Open WebUI, system prompt, history and tool descriptions are long; on the Pixel 7 Pro the CPU writes 10 % faster (18.1 versus 16.2 tok/s), but the GPU reads twice as fast (376 versus 183 tok/s) and answers the typical request in 22.5 instead of 24.8 s. If a candidate has no prefill rate, only the writing time counts for all. The diagnosis shows the time of the typical request per candidate.
+- The tolerances below apply to the speed of the typical request.
+- If the NPU is at most 10 % behind the best, it wins anyway: it needs less power and gets less warm, which matters in continuous operation. **[Proposal]**
+- On an otherwise tie (under 3 %), the GPU wins over the CPU, to keep CPU cores free for the server.
+- If all candidates fail, no profile is stored and the message is shown in the log and in the diagnosis.
 
-Danach wird der Gewinner geladen, und der Server nimmt wieder Anfragen an.
+After that the winner is loaded, and the server accepts requests again.
 
-## 6. Mitgelieferte Profile und Export
+## 6. Bundled profiles and export
 
-- **Ablage im Repo:** `profiles/<hersteller>-<modell>.json` (Kleinbuchstaben, Bindestriche). Der Build kopiert den Ordner in die App-Assets. **[Vorschlag]**
-- **Erstes Profil:** Pixel 7 Pro. Es entsteht, indem Jan die Optimierung auf dem Gerät laufen lässt und exportiert; die Datei kommt per Commit ins Repo. Bis dahin gibt es kein mitgeliefertes Profil und das Pixel misst beim ersten Start einmal. **[Vorschlag]**
-- **Export:** Diagnose → „Profil exportieren“ öffnet das Teilen-Menü von Android mit der JSON-Datei. **[Vorschlag]**
-- **README:** Abschnitt „Geräteprofil beitragen“ mit den drei Schritten (Optimierung laufen lassen, exportieren, Pull Request).
-- **Prüfung beim Einlesen:** Ein Profil mit unbekannter Schema-Version oder kaputtem JSON wird übersprungen und im Protokoll genannt, nie ein Absturz.
+- **Location in the repo:** `profiles/<manufacturer>-<model>.json` (lowercase, hyphens). The build copies the folder into the app assets. **[Proposal]**
+- **First profile:** Pixel 7 Pro. It comes into being when Jan runs the optimization on the device and exports it; the file goes into the repo by commit. Until then there is no bundled profile and the Pixel measures once on first start. **[Proposal]**
+- **Export:** Diagnosis → "Export profile" opens Android's share sheet with the JSON file. **[Proposal]**
+- **README:** Section "Contributing a device profile" with the three steps (run the optimization, export, pull request).
+- **Validation on reading:** A profile with an unknown schema version or broken JSON is skipped and named in the log, never a crash.
 
-## 7. NPU-Bibliotheken
+## 7. NPU libraries
 
-Die NPU-Wege von LiteRT-LM brauchen herstellerspezifische Bibliotheken in der App (Qualcomm: Dispatch-Bibliothek und QNN-Laufzeit; MediaTek: NeuroPilot; Tensor G5: Google-Tensor-Dispatch), dazu ein für genau diesen SoC gebautes Modell. Das LiteRT-LM-Paket bringt diese Bibliotheken nicht mit.
+The NPU paths of LiteRT-LM need vendor-specific libraries in the app (Qualcomm: dispatch library and QNN runtime; MediaTek: NeuroPilot; Tensor G5: Google Tensor dispatch), plus a model built for exactly this SoC. The LiteRT-LM package does not bring these libraries.
 
-**Entscheidung:** Die App liefert keine NPU-Bibliotheken mit (kleine App, keine Weitergabe fremder Herstellerdateien, kein ungetesteter Weg). Wer ein Gerät mit NPU hat, fügt die Bibliotheken **in der App** hinzu. **[Jan]**
+**Decision:** The app does not ship NPU libraries (small app, no redistribution of third-party vendor files, no untested path). Whoever has a device with an NPU adds the libraries **in the app**. **[Jan]**
 
-**Bibliotheken hinzufügen (Diagnose → „NPU-Bibliotheken“):** **[Vorschlag]**
+**Adding libraries (Diagnosis → "NPU libraries"):** **[Proposal]**
 
-- Auswahl über den Dateidialog: eine ZIP-Datei oder mehrere `.so`-Dateien.
-- Die App nimmt nur ELF-Dateien für `arm64-v8a` an (Kopf prüfen), sonst Meldung „keine passende Bibliothek“.
-- Ablage im internen App-Speicher (`files/npu/`), nicht im Modellordner: externer Speicher erlaubt kein Ausführen von Code. Die Dateien werden nach dem Kopieren schreibgeschützt markiert (Vorgabe ab Android 14 für dynamisch geladenen Code).
-- Die Karte listet jede Datei mit Größe und SHA-256, dazu „Alle entfernen“.
-- Vor dem ersten Hinzufügen ein deutlicher Hinweis: Die Bibliotheken laufen mit allen Rechten der App, auch mit Zugriff auf den API-Key. Nur Dateien aus vertrauenswürdiger Quelle (SDK des Chipherstellers) verwenden.
-- Danach gilt die NPU als Kandidat: `Backend.NPU(nativeLibraryDir = files/npu)`. Die Optimierung startet nicht automatisch; der Nutzer startet sie von Hand.
-- Ändern sich die Bibliotheken, bekommt die Diagnose den Hinweis „NPU-Bibliotheken geändert – neu messen empfohlen“.
+- Selection via the file dialog: one ZIP file or several `.so` files.
+- The app accepts only ELF files for `arm64-v8a` (check the header), otherwise the message "No suitable library".
+- Storage in the app's internal storage (`files/npu/`), not in the model folder: external storage does not allow executing code. After copying, the files are marked read-only (the default from Android 14 for dynamically loaded code).
+- The card lists each file with size and SHA-256, plus "Remove all".
+- Before the first add, a clear warning: The libraries run with all permissions of the app, including access to the API key. Use only files from a trusted source (the chip vendor's SDK).
+- After that the NPU counts as a candidate: `Backend.NPU(nativeLibraryDir = files/npu)`. The optimization does not start automatically; the user starts it by hand.
+- If the libraries change, the diagnosis gets the hint "NPU libraries changed – measure again recommended".
 
-**Grenze, offen bis zum ersten Gerät:** Qualcomms NPU lädt einen Teil ihres Codes auf dem Signalprozessor über einen eigenen Suchpfad (`ADSP_LIBRARY_PATH`). Ob das aus dem App-Speicher heraus klappt, ist ohne Gerät nicht prüfbar. Der Umsetzer setzt den Pfad vor dem Laden der Engine auf `files/npu`; scheitert es trotzdem, ist das ein ehrliches Ergebnis („NPU: Laden fehlgeschlagen“) und kein Absturz. Die README nennt das ausdrücklich.
+**Limit, open until the first device:** Qualcomm's NPU loads part of its code on the signal processor via its own search path (`ADSP_LIBRARY_PATH`). Whether that works from app storage cannot be checked without a device. The implementer sets the path to `files/npu` before loading the engine; if it still fails, that is an honest result ("NPU: loading failed") and not a crash. The README states this explicitly.
 
-**README:** Abschnitt „NPU-Bibliotheken“: woher sie kommen (LiteRT-NPU-Laufzeit bzw. SDK des Herstellers), welche Dateien je Hersteller nötig sind, soweit bekannt, und dass ein für den SoC gebautes Modell nötig ist.
+**README:** Section "NPU libraries": where they come from (LiteRT NPU runtime or the vendor's SDK), which files are needed per vendor as far as known, and that a model built for the SoC is required.
 
-## 8. Bedienung
+## 8. Operation
 
-- **Übersicht:** Zeile „Profil: Pixel 7 Pro (mitgeliefert)“, „gemessen am …“ oder „keins – Optimierung läuft“ mit Fortschritt.
-- **Diagnose:** Karte „Engine-Optimierung“ mit Ergebnistabelle (Kandidat, Ladezeit, Prefill, Decode, Speicher, Fehler), dem Gewinner, Knöpfen „Optimierung starten“, „Abbrechen“ (während sie läuft) und „Profil exportieren“. Der Text aus „Kopieren“ enthält das aktive Profil.
-- **API:** `/health` meldet `profile` (`bundled`, `measured`, `none`, `optimizing`).
+- **Overview:** Line "Profile: Pixel 7 Pro (bundled)", "measured on …" or "none – optimization running" with progress.
+- **Diagnosis:** Card "Engine optimization" with a results table (candidate, load time, prefill, decode, memory, error), the winner, buttons "Start optimization", "Cancel" (while it runs) and "Export profile". The text from "Copy" contains the active profile.
+- **API:** `/health` reports `profile` (`bundled`, `measured`, `none`, `optimizing`).
 
-## 9. Rand
+## 9. Edge cases
 
-- **Speicher:** Reicht der Speicher für einen Kandidaten nicht, ist das ein Ergebnis („zu wenig Speicher“), kein Abbruch der ganzen Optimierung.
-- **Server aus:** Die Optimierung von Hand braucht keinen laufenden Server; sie nutzt dieselbe Engine-Sperre, damit sie nie parallel zu einer Anfrage läuft.
-- **Leerlauf-Entladen und Hitzeschutz** bleiben aktiv; die Optimierung zählt als laufende Arbeit.
-- **Speicherfaktor:** Ein gemessener Faktor unter 1,0 wird auf 1,0 angehoben (mmap zählt nicht immer als belegt).
+- **Memory:** If the memory is not enough for a candidate, that is a result ("not enough memory"), not an abort of the whole optimization.
+- **Server off:** The optimization by hand needs no running server; it uses the same engine lock so that it never runs in parallel with a request.
+- **Idle unload and heat protection** stay active; the optimization counts as running work.
+- **Memory factor:** A measured factor below 1.0 is raised to 1.0 (mmap does not always count as occupied).
 
-## 10. Dem Umsetzer überlassen
+## 10. Left to the implementer
 
-- Erkennung der OpenCL- und Dispatch-Bibliotheken im Detail (Pfade, Namen je Hersteller).
-- Genauer Mess-Prompt (fester Text, deutsch oder englisch), solange die Token-Zahlen ungefähr stimmen.
-- Aufteilung auf Klassen; reine Regeln (Abgleich, Gewinner, Faktor, JSON) gehören nach `:core` und werden dort getestet.
-- Wie die Optimierung die Engine bekommt (eigener Zustand im `EngineManager` oder eigener Dienst mit derselben Sperre).
-- Layout der Karten.
+- Detection of the OpenCL and dispatch libraries in detail (paths, names per vendor).
+- Exact benchmark prompt (fixed text, German or English), as long as the token counts are roughly right.
+- Split into classes; pure rules (matching, winner, factor, JSON) belong in `:core` and are tested there.
+- How the optimization gets the engine (own state in the `EngineManager` or own service with the same lock).
+- Layout of the cards.
 
-## 11. Offen für Jan
+## 11. Open for Jan
 
-Nichts. (Abschnitt 7 entschieden: nicht mitliefern, in der App hinzufügbar.)
+Nothing. (Section 7 decided: do not ship, can be added in the app.)

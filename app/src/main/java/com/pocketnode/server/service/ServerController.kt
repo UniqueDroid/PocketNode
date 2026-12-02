@@ -42,13 +42,28 @@ sealed interface ServerStatus {
     data object Stopped : ServerStatus
     data object Starting : ServerStatus
     data class Running(val port: Int, val engine: EngineState) : ServerStatus
-    data class Failed(val reason: String) : ServerStatus
+    data class Failed(val cause: FailureCause) : ServerStatus
 
-    /** Start zurückgestellt: Eine Optimierung bei gestopptem Server läuft noch. Der Start wird danach nachgeholt. */
+    /** Start deferred: a manual optimization is still running while the server is stopped. The start is made up afterwards. */
     data object BlockedByOptimization : ServerStatus
 }
 
-/** Besitzt Engine und HTTP-Server. Kennt keine Android-Klassen, damit es als JVM-Test läuft. */
+/**
+ * Why the server could not start. The UI maps each cause to a localized text; [Raw] carries a message
+ * from the system unchanged.
+ */
+sealed interface FailureCause {
+    data class PortInUse(val port: Int) : FailureCause
+    data class Raw(val message: String) : FailureCause
+}
+
+/** English text for the log. */
+fun FailureCause.logText(): String = when (this) {
+    is FailureCause.PortInUse -> "Port $port is in use"
+    is FailureCause.Raw -> message
+}
+
+/** Owns the engine and the HTTP server. Knows no Android classes, so it runs as a JVM test. */
 class ServerController(
     private val settingsStore: SettingsStore,
     private val catalog: ModelCatalog,
@@ -59,11 +74,11 @@ class ServerController(
     private val host: String = "0.0.0.0",
     private val heat: StateFlow<HeatReading> = MutableStateFlow(HeatReading(ThermalLevel.NONE, null)),
     private val availableMemoryBytes: () -> Long? = { null },
-    /** Geräteprofile und Engine-Optimierung. `null`: keine Profile, keine Optimierung (Verhalten vor Stufe 4). */
+    /** Device profiles and engine optimization. `null`: no profiles, no optimization (behaviour before stage 4). */
     private val profiles: ProfileCoordinator? = null,
     /**
-     * Fingerabdruck der NPU-Bibliotheken, die [backend] geladen hat (zum Zeitpunkt seiner Erzeugung).
-     * Eine Optimierung merkt sich den Stand des Backends, mit dem sie wirklich gemessen hat.
+     * Fingerprint of the NPU libraries that [backend] loaded (at the time it was created).
+     * An optimization records the state of the backend it actually measured with.
      */
     private val usedLibraries: (InferenceBackend) -> String = { "" },
 ) {
@@ -126,16 +141,16 @@ class ServerController(
     @Volatile
     private var engine: EngineManager? = null
 
-    /** Bibliotheksstand des Backends von [engine] (beim Serverstart festgelegt). */
+    /** Library state of the backend of [engine] (fixed at server start). */
     private var engineLibraries: String = ""
     private var jobs: List<Job> = emptyList()
 
-    /** Laufende Optimierung (automatisch oder von Hand). Höchstens eine zur Zeit; gesetzt unter [optimizationLock]. */
+    /** Running optimization (automatic or manual). At most one at a time; set under [optimizationLock]. */
     @Volatile
     private var optimization: Job? = null
     private val optimizationLock = Any()
 
-    /** true, solange eine Optimierung von Hand bei gestopptem Server läuft. Ein Start wird dann abgelehnt. */
+    /** true while a manual optimization runs with the server stopped. A start is then rejected. */
     @Volatile
     private var standaloneOptimization = false
 
@@ -153,13 +168,13 @@ class ServerController(
     }
 
     /**
-     * Liest die gespeicherten Einstellungen und startet. Ohne Wirkung, wenn der Server schon läuft.
-     * Läuft im eigenen Scope des Controllers: Wird der Aufrufer abgebrochen, endet der Start trotzdem
-     * sauber, und kein Server bleibt halb gestartet zurück.
+     * Reads the saved settings and starts. No effect if the server is already running.
+     * Runs in the controller's own scope: if the caller is cancelled, the start still ends
+     * cleanly and no half-started server is left behind.
      */
     suspend fun start() = scope.async { startLocked() }.await()
 
-    /** Stoppt den Server und entlädt das Modell. Läuft wie [start] im Scope des Controllers. */
+    /** Stops the server and unloads the model. Runs in the controller's scope like [start]. */
     suspend fun stop() = scope.async { stopLocked() }.await()
 
     /** Publishes [ServerStatus.Starting] instead of [ServerStatus.Stopped] in between, so observers see no real stop. */
@@ -168,19 +183,19 @@ class ServerController(
         startLocked()
     }.await()
 
-    /** Für die Oberfläche: Neustart unabhängig vom Lebenszyklus der Activity oder des ViewModels. */
+    /** For the UI: restart independent of the lifecycle of the activity or the ViewModel. */
     fun restartInBackground(): Job = scope.launch { restart() }
 
     private suspend fun startLocked() = lifecycle.withLock {
         if (server != null) return@withLock
         if (standaloneOptimization) {
-            log.log(ServerLog.Level.WARN, "Server startet erst nach der laufenden Optimierung", null)
+            log.log(ServerLog.Level.WARN, "Server starts only after the running optimization", null)
             mutableStatus.value = ServerStatus.BlockedByOptimization
             return@withLock
         }
         mutableStatus.value = ServerStatus.Starting
         val settings = settingsStore.current()
-        // Die Fabrik darf große Bibliotheken hashen: auf IO, nie auf dem aufrufenden Thread.
+        // The factory may hash large libraries: on IO, never on the calling thread.
         val (newBackend, newLibraries) = withContext(Dispatchers.IO) { backendFactory().let { it to usedLibraries(it) } }
         val newEngine = EngineManager(
             backend = newBackend,
@@ -198,7 +213,7 @@ class ServerController(
             availableMemoryBytes = availableMemoryBytes,
             choiceFor = { file -> profiles?.choiceFor(file, settings.accelerator) },
         )
-        // Key und Auth-Schalter werden bei jeder Anfrage frisch gelesen: ein neuer Key gilt sofort.
+        // Key and auth switch are read fresh on every request: a new key applies immediately.
         val current = java.util.concurrent.atomic.AtomicReference(settings)
         val settingsJob = scope.launch { settingsStore.settings.collect { current.set(it) } }
         val newServer = PocketNodeServer(
@@ -217,8 +232,8 @@ class ServerController(
             port = settings.port,
         )
         val selected = settings.selectedModel
-        // Unbekanntes Gerät: vor der ersten Antwort messen. Gestartet, bevor der Server lauscht, und UNDISPATCHED,
-        // damit die Engine von der ersten Anfrage an abweist. Danach wird der Gewinner geladen.
+        // Unknown device: measure before the first answer. Started before the server listens, and UNDISPATCHED,
+        // so the engine rejects requests from the first request on. Afterwards the winner is loaded.
         val target = selected?.let(catalog::find) ?: catalog.list().firstOrNull()
         val autoOptimization = if (profiles != null && target != null && profiles.shouldAutoOptimize(target)) {
             launchOptimization { runOptimization(profiles, newEngine, target, automatic = true, loadWinner = true, libraries = newLibraries) }
@@ -229,14 +244,15 @@ class ServerController(
             withContext(Dispatchers.IO) { newServer.start() }
         } catch (e: Throwable) {
             settingsJob.cancel()
-            // Kein Nutzerabbruch: Der Versuch zählt nicht, die Messung läuft beim nächsten Start.
+            // Not a user cancel: the attempt does not count, the measurement runs again at the next start.
             autoOptimization?.let { job ->
                 job.cancelAndJoin()
                 runCatching { newEngine.unload() }
             }
-            val reason = if (e is BindException || e.cause is BindException) "Port ${settings.port} ist belegt" else (e.message ?: e::class.simpleName.orEmpty())
-            log.log(ServerLog.Level.ERROR, "Server konnte nicht starten: $reason", e)
-            mutableStatus.value = ServerStatus.Failed(reason)
+            val cause = if (e is BindException || e.cause is BindException) FailureCause.PortInUse(settings.port)
+            else FailureCause.Raw(e.message ?: e::class.simpleName.orEmpty())
+            log.log(ServerLog.Level.ERROR, "Server could not start: ${cause.logText()}", e)
+            mutableStatus.value = ServerStatus.Failed(cause)
             return@withLock
         }
         server = newServer
@@ -253,19 +269,19 @@ class ServerController(
         if (settings.idleUnloadMinutes > 0) {
             jobs = jobs + IdleUnloader(newEngine, settings.idleUnloadMinutes * 60_000L, scope).start()
         }
-        log.log(ServerLog.Level.INFO, "Server läuft auf Port $port", null)
+        log.log(ServerLog.Level.INFO, "Server running on port $port", null)
 
         if (autoOptimization == null && selected != null && catalog.find(selected) != null) {
             jobs = jobs + scope.launch {
-                // Ein Fehler beim Laden lässt den Server laufen. Er steht dann in EngineState.lastError.
+                // A load failure leaves the server running. It is then reported in EngineState.lastError.
                 runCatching { newEngine.load(selected) }
-                    .onFailure { log.log(ServerLog.Level.WARN, "Ausgewähltes Modell '$selected' nicht geladen", it) }
+                    .onFailure { log.log(ServerLog.Level.WARN, "Selected model '$selected' not loaded", it) }
             }
         }
     }
 
     private suspend fun stopLocked(finalStatus: ServerStatus = ServerStatus.Stopped) = lifecycle.withLock {
-        // Eine Optimierung auf der Engine des Servers endet mit ihm. Sie gilt nicht als Nutzerabbruch.
+        // An optimization on the server's engine ends with it. It does not count as a user cancel.
         if (!standaloneOptimization) optimization?.cancelAndJoin()
         jobs.forEach { it.cancel() }
         jobs = emptyList()
@@ -277,28 +293,28 @@ class ServerController(
     }
 
     /**
-     * Lädt ein Modell und merkt es sich für den nächsten Start. Nur bei laufendem Server.
+     * Loads a model and remembers it for the next start. Only while the server is running.
      *
-     * Das ausdrückliche „Laden“ in der App ist das erste Laden eines Modells im Sinne der Spec: Auf einem Gerät
-     * ohne Profil (und solange das Versuchsprotokoll es erlaubt) misst zuerst die automatische Optimierung und
-     * lädt den Gewinner. Ein stilles Laden durch eine API-Anfrage löst sie bewusst nicht aus (die Anfrage
-     * bekäme sonst minutenlang 503). Ergibt die Messung keinen Gewinner, wird das Modell normal geladen.
+     * The explicit "Load" in the app is the first load of a model in the sense of the spec: on a device
+     * without a profile (and as long as the attempt log allows it) the automatic optimization measures first and
+     * loads the winner. A silent load through an API request deliberately does not trigger it (the request
+     * would otherwise get a 503 for minutes). If the measurement yields no winner, the model is loaded normally.
      */
     suspend fun loadModel(id: String) {
         val (active, libraries) = lifecycle.withLock { engine?.let { it to engineLibraries } }
-            ?: throw IllegalStateException("Der Server läuft nicht")
+            ?: throw IllegalStateException("The server is not running")
         val coordinator = profiles
         val file = catalog.find(id)
         if (coordinator != null && file != null) {
-            // Im Scope des Controllers: Das Versuchsprotokoll wird gelesen, und der Anfang des Laufs (UNDISPATCHED)
-            // liest Dateien. Beides nicht auf dem aufrufenden (Haupt-)Thread.
+            // In the controller's scope: the attempt log is read, and the start of the run (UNDISPATCHED)
+            // reads files. Neither on the calling (main) thread.
             val run = scope.async {
                 if (!coordinator.shouldAutoOptimize(file)) return@async null
                 launchOptimization { runOptimization(coordinator, active, file, automatic = true, loadWinner = true, libraries = libraries) }
             }.await()
             if (run != null) {
                 run.join()
-                if (lifecycle.withLock { engine } !== active) throw IllegalStateException("Der Server läuft nicht")
+                if (lifecycle.withLock { engine } !== active) throw IllegalStateException("The server is not running")
                 if (active.state.value.loaded?.id == id) {
                     settingsStore.update { it.copy(selectedModel = id) }
                     return
@@ -310,10 +326,10 @@ class ServerController(
     }
 
     /**
-     * Die App geht in den Hintergrund. Eine Messung bei gestopptem Server läuft ohne Vordergrunddienst und
-     * Wake-Lock; Android könnte sie mitten in der Messung einfrieren und ein falsches Profil entstehen lassen.
-     * Sie wird deshalb abgebrochen, ohne zu speichern und ohne einen Versuch zu zählen (Hinweis BACKGROUNDED).
-     * Eine Messung auf dem laufenden Server läuft unter dessen Vordergrunddienst weiter.
+     * The app goes to the background. A measurement with the server stopped runs without a foreground service and
+     * wake lock; Android could freeze it mid-measurement and produce a wrong profile.
+     * It is therefore cancelled without saving and without counting an attempt (hint BACKGROUNDED).
+     * A measurement on the running server continues under its foreground service.
      */
     fun appMovedToBackground() {
         if (!standaloneOptimization) return
@@ -322,10 +338,10 @@ class ServerController(
     }
 
     /**
-     * Startet die Optimierung von Hand für [modelId], sonst für das geladene, das ausgewählte oder das erste Modell.
-     * Läuft der Server, nutzt sie dessen Engine und lädt danach den Gewinner. Ist er gestoppt, misst sie mit
-     * einer eigenen Engine, die danach verworfen wird; ein Serverstart wird solange abgelehnt.
-     * Liefert `null`, wenn schon eine Optimierung läuft oder es keine Profile gibt.
+     * Starts the optimization manually for [modelId], otherwise for the loaded, the selected or the first model.
+     * If the server is running, it uses its engine and loads the winner afterwards. If it is stopped, it measures with
+     * its own engine, which is discarded afterwards; a server start is rejected in the meantime.
+     * Returns `null` if an optimization is already running or there are no profiles.
      */
     fun startOptimization(modelId: String? = null): Job? {
         val coordinator = profiles ?: return null
@@ -334,10 +350,10 @@ class ServerController(
                 lifecycle.withLock {
                     engine?.let { Triple(it, false, engineLibraries) }
                         ?: run {
-                            // Synchron und unter der Sperre: Ein Serverstart sieht die Optimierung sofort.
+                            // Synchronous and under the lock: a server start sees the optimization immediately.
                             standaloneOptimization = true
                             try {
-                                // Die Fabrik darf große Bibliotheken hashen: auf IO, nie auf dem aufrufenden (Haupt-)Thread.
+                                // The factory may hash large libraries: on IO, never on the calling (main) thread.
                                 withContext(Dispatchers.IO) {
                                     val backend = backendFactory()
                                     Triple(EngineManager(backend, catalog, availableMemoryBytes = availableMemoryBytes), true, usedLibraries(backend))
@@ -351,41 +367,41 @@ class ServerController(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                log.log(ServerLog.Level.ERROR, "Optimierung nicht gestartet: Engine nicht erzeugt", e)
+                log.log(ServerLog.Level.ERROR, "Optimization not started: engine not created", e)
                 return@launchOptimization
             }
             try {
                 val file = optimizationTarget(modelId, target)
                 if (file == null) {
-                    val reason = if (modelId != null) "Modell '$modelId' nicht gefunden" else "kein Modell installiert"
-                    log.log(ServerLog.Level.WARN, "Optimierung nicht gestartet: $reason", null)
+                    val reason = if (modelId != null) "Model '$modelId' not found" else "no model installed"
+                    log.log(ServerLog.Level.WARN, "Optimization not started: $reason", null)
                     return@launchOptimization
                 }
                 runOptimization(coordinator, target, file, automatic = false, loadWinner = !standalone, libraries = libraries)
             } finally {
-                // Die eigene Engine ist nach exclusive entladen und wird hier verworfen.
+                // The own engine is unloaded after exclusive and is discarded here.
                 if (standalone) standaloneOptimization = false
             }
         }
-        if (job == null) log.log(ServerLog.Level.INFO, "Optimierung läuft bereits", null)
-        // Ein während der Messung bei gestopptem Server abgelehnter Start wird danach nachgeholt, wie auch immer sie
-        // endet: Der Vordergrunddienst läuft dann schon und hält Wake- und WLAN-Lock. Erst nach dem Ende des Jobs,
-        // damit die automatische Optimierung des neuen Servers nicht an der noch aktiven Messung scheitert.
+        if (job == null) log.log(ServerLog.Level.INFO, "Optimization already running", null)
+        // A start rejected during the measurement with the server stopped is made up afterwards, however it
+        // ends: the foreground service is then already running and holds the wake and Wi-Fi locks. Only after the job ends,
+        // so the automatic optimization of the new server does not fail on the still active measurement.
         job?.invokeOnCompletion {
             if (mutableStatus.value == ServerStatus.BlockedByOptimization) scope.launch { startLocked() }
         }
         return job
     }
 
-    /** Bricht die laufende Optimierung ab (Nutzerabbruch: keine weitere automatische Messung für dieses Modell). */
+    /** Cancels the running optimization (user cancel: no further automatic measurement for this model). */
     fun cancelOptimization() {
         profiles?.cancel()
         optimization?.cancel()
     }
 
     /**
-     * Startet [block] im Scope des Controllers, sofern keine andere Optimierung läuft. UNDISPATCHED: Der Block
-     * läuft bis zur ersten Unterbrechung sofort, die Engine weist also schon bei der Rückkehr Anfragen ab.
+     * Starts [block] in the controller's scope unless another optimization is running. UNDISPATCHED: the block
+     * runs immediately up to its first suspension, so the engine already rejects requests on return.
      */
     private fun launchOptimization(block: suspend () -> Unit): Job? = synchronized(optimizationLock) {
         if (optimization?.isActive == true) return null
@@ -398,7 +414,7 @@ class ServerController(
         file: ModelFile,
         automatic: Boolean,
         loadWinner: Boolean,
-        /** Bibliotheksstand des Backends, mit dem gemessen wird. */
+        /** Library state of the backend that is measured with. */
         libraries: String,
     ) {
         val result = try {
@@ -406,13 +422,13 @@ class ServerController(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            log.log(ServerLog.Level.ERROR, "Optimierung für ${file.id} fehlgeschlagen", e)
+            log.log(ServerLog.Level.ERROR, "Optimization for ${file.id} failed", e)
             return
         }
-        // Außerhalb von exclusive: Danach nimmt der Server wieder Anfragen an.
+        // Outside exclusive: afterwards the server accepts requests again.
         if (loadWinner && result is OptimizationResult.Done) {
             runCatching { target.load(file.id) }
-                .onFailure { log.log(ServerLog.Level.WARN, "Gewinner der Optimierung für ${file.id} nicht geladen", it) }
+                .onFailure { log.log(ServerLog.Level.WARN, "Winner of the optimization for ${file.id} not loaded", it) }
         }
     }
 

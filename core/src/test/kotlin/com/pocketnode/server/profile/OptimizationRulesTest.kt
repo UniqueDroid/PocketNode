@@ -27,15 +27,15 @@ class OptimizationRulesTest {
 
     @Test
     fun `typical request decides when prefill is known`() {
-        // Pixel 7 Pro, gemma-4-E2B: CPU schreibt schneller, die GPU liest doppelt so schnell.
-        // 1500 Token rein, 300 raus: CPU ≈ 24,8 s, GPU ≈ 22,5 s.
+        // Pixel 7 Pro, gemma-4-E2B: the CPU writes faster, the GPU reads twice as fast.
+        // 1500 tokens in, 300 out: CPU ≈ 24.8 s, GPU ≈ 22.5 s.
         val pixel = listOf(measured(CPU, 183.1, 18.1), measured(GPU, 376.3, 16.2))
         assertEquals(choice(GPU, 4), pickWinner(pixel, 1.0))
     }
 
     @Test
     fun `short prompts would not flip a clear decode lead`() {
-        // GPU liest kaum schneller: die Decode-Stärke der CPU entscheidet weiterhin.
+        // The GPU reads barely faster: the CPU's decode strength still decides.
         val results = listOf(measured(CPU, 200.0, 20.0), measured(GPU, 220.0, 12.0))
         assertEquals(CPU, pickWinner(results, 1.0)?.accelerator)
     }
@@ -48,7 +48,7 @@ class OptimizationRulesTest {
 
     @Test
     fun `npu tolerance applies to the typical request time`() {
-        // NPU braucht für die Referenzanfrage höchstens 1/0,9 der besten Zeit → gewinnt.
+        // The NPU needs at most 1/0.9 of the best time for the reference request → wins.
         val results = listOf(measured(GPU, 400.0, 16.0), measured(NPU, 360.0, 14.5))
         assertEquals(NPU, pickWinner(results, 1.0)?.accelerator)
     }
@@ -150,7 +150,7 @@ class OptimizationRulesTest {
         assertEquals(1.0, memoryFactor(500, 1000))
         assertEquals(1.5, memoryFactor(1500, 1000))
         assertEquals(1.0, memoryFactor(500, 0))
-        // Nie über der Grenze, die ein Profil beim Einlesen haben darf: sonst ginge die eigene Messung verloren.
+        // Never above the limit a profile may have on reading: otherwise the own measurement would be lost.
         assertEquals(MAX_MEMORY_FACTOR, memoryFactor(9000, 1000))
     }
 

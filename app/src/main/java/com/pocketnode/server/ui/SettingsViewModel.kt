@@ -19,8 +19,8 @@ sealed interface SettingsMessage {
 }
 
 /**
- * Änderungen an Port, Beschleuniger, Modellwechsel und CORS starten einen laufenden Server neu.
- * API-Key und Auth-Schalter gelten ohne Neustart.
+ * Changes to port, accelerator, model switch and CORS restart a running server.
+ * API key and auth switch apply without a restart.
  */
 class SettingsViewModel(
     private val store: SettingsStore,

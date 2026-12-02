@@ -47,7 +47,7 @@ class NpuLibraryStoreTest {
         assertEquals(listOf(NpuLibrary("libQnnHtp.so", bytes.size.toLong(), sha(bytes))), added.libraries)
         val file = File(dir, "libQnnHtp.so")
         assertTrue(file.exists())
-        // Als root liefert canWrite() immer true, daher die Rechte-Bits prüfen.
+        // As root canWrite() always returns true, hence check the permission bits.
         val perms = java.nio.file.Files.getPosixFilePermissions(file.toPath())
         assertFalse(java.nio.file.attribute.PosixFilePermission.OWNER_WRITE in perms)
         assertEquals(added.libraries, store().list())
@@ -62,8 +62,8 @@ class NpuLibraryStoreTest {
                 zip(
                     "lib/arm64-v8a/libA.so" to good,
                     "lib/x86/libB.so" to elf(0x3E),
-                    "lib/libC.so" to "kein elf".toByteArray(),
-                    "readme.txt" to "hallo".toByteArray(),
+                    "lib/libC.so" to "not elf".toByteArray(),
+                    "readme.txt" to "hello".toByteArray(),
                 ),
             ),
         )
@@ -104,7 +104,7 @@ class NpuLibraryStoreTest {
         val failing = object : java.io.InputStream() {
             private var pos = 0
             override fun read(): Int {
-                if (pos >= bytes.size / 2) throw java.io.IOException("Lesefehler")
+                if (pos >= bytes.size / 2) throw java.io.IOException("Read error")
                 return bytes[pos++].toInt() and 0xFF
             }
         }
@@ -122,7 +122,7 @@ class NpuLibraryStoreTest {
 
     @Test
     fun `non elf is rejected`() {
-        val result = store().import("libX.so", ByteArrayInputStream("kein elf".toByteArray()))
+        val result = store().import("libX.so", ByteArrayInputStream("not elf".toByteArray()))
         assertEquals(NpuImport.Rejected(NpuImportProblem.NOT_ARM64), result)
         assertTrue(store().list().isEmpty())
         assertTrue(dir.listFiles().orEmpty().isEmpty())

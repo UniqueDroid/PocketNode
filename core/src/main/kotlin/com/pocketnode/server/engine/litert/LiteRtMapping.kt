@@ -5,11 +5,11 @@ import com.pocketnode.server.engine.GenerationRequest
 import com.pocketnode.server.engine.Role
 import kotlin.random.Random
 
-/** Eine Anfrage so zerlegt, wie LiteRT-LM sie braucht: Systemanweisung, Verlauf, neue Nutzernachricht. */
+/** A request split the way LiteRT-LM needs it: system instruction, history, new user message. */
 data class ConversationPlan(
-    /** Alle System-Nachrichten, mit Leerzeile verbunden. */
+    /** All system messages, joined with a blank line. */
     val systemInstruction: String?,
-    /** Alle Nachrichten außer System-Nachrichten und der letzten Nutzernachricht, in Reihenfolge. */
+    /** All messages except system messages and the last user message, in order. */
     val history: List<ChatMessage>,
     val lastUserText: String,
     val sampler: SamplerValues,
@@ -23,16 +23,16 @@ private const val DEFAULT_TOP_P = 0.95
 private const val DEFAULT_TEMPERATURE = 1.0
 
 /**
- * Wirft [IllegalArgumentException], wenn die letzte Nachricht nicht vom Nutzer ist.
- * Jede Anfrage bekommt einen neuen Seed, sonst liefert dieselbe Frage immer dieselbe Antwort.
+ * Throws [IllegalArgumentException] if the last message is not from the user.
+ * Every request gets a new seed, otherwise the same question would always produce the same answer.
  */
 fun GenerationRequest.toConversationPlan(nextSeed: () -> Int = { Random.nextInt(1, Int.MAX_VALUE) }): ConversationPlan {
     val last = messages.lastOrNull()
-    require(last != null && last.role == Role.USER) { "Die letzte Nachricht muss die Rolle 'user' haben" }
+    require(last != null && last.role == Role.USER) { "The last message must have the role 'user'" }
     val system = messages.filter { it.role == Role.SYSTEM }.map { it.text }
     val history = messages.dropLast(1).filter { it.role != Role.SYSTEM }
-    // Ohne Werte des Clients wird trotzdem gesampelt: Die Vorgaben von LiteRT-LM laufen mit festem Seed,
-    // dann gäbe dieselbe Frage immer dieselbe Antwort. temperature 1.0 entspricht der OpenAI-Vorgabe.
+    // Sampling is applied even without client values: LiteRT-LM's defaults use a fixed seed,
+    // so the same question would always give the same answer. temperature 1.0 matches the OpenAI default.
     val sampler = SamplerValues(
         topK = sampling.topK ?: DEFAULT_TOP_K,
         topP = sampling.topP ?: DEFAULT_TOP_P,

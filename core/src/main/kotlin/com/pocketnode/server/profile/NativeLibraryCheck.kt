@@ -4,8 +4,8 @@ private const val ELF_HEADER_MIN = 20
 private const val EM_AARCH64 = 183
 
 /**
- * Prüft die ersten Bytes einer Datei: ELF-Magie, 64 Bit (EI_CLASS 2), Little Endian (EI_DATA 1)
- * und e_machine (Offset 18, 16 Bit little endian) = 183 (AArch64).
+ * Checks the first bytes of a file: ELF magic, 64-bit (EI_CLASS 2), little endian (EI_DATA 1)
+ * and e_machine (offset 18, 16-bit little endian) = 183 (AArch64).
  */
 fun isArm64Elf(header: ByteArray): Boolean {
     if (header.size < ELF_HEADER_MIN) return false
@@ -22,8 +22,8 @@ fun isArm64Elf(header: ByteArray): Boolean {
 private val SAFE_CHARS = Regex("[A-Za-z0-9._+-]+")
 
 /**
- * Nimmt nur den letzten Pfadteil eines Archiv-Eintrags (verhindert `../`) und liefert ihn zurück,
- * wenn er eine harmlose `.so`-Datei benennt, sonst `null`.
+ * Takes only the last path component of an archive entry (prevents `../`) and returns it
+ * if it names a harmless `.so` file, otherwise `null`.
  */
 fun safeLibraryName(entryName: String): String? {
     val name = entryName.substringAfterLast('/').substringAfterLast('\\')

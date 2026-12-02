@@ -2,10 +2,14 @@ package com.pocketnode.server.ui
 
 import com.pocketnode.server.engine.Accelerator
 import com.pocketnode.server.engine.DirectoryModelCatalog
+import com.pocketnode.server.engine.EngineError
+import com.pocketnode.server.engine.EngineException
 import com.pocketnode.server.engine.EngineState
 import com.pocketnode.server.engine.LoadedModel
 import com.pocketnode.server.engine.ModelFile
 import com.pocketnode.server.models.DownloadResult
+import com.pocketnode.server.models.FailureReason
+import com.pocketnode.server.models.FileNotReadableException
 import com.pocketnode.server.models.ModelImporter
 import com.pocketnode.server.service.ServerStatus
 import kotlinx.coroutines.CoroutineDispatcher
@@ -24,7 +28,6 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -42,11 +45,14 @@ class ModelsViewModelTest {
 
     private fun file(name: String, bytes: Int = 3 * 1024 * 1024) = File(dir, name).writeBytes(ByteArray(bytes))
 
-    private fun viewModel(io: CoroutineDispatcher = Dispatchers.Unconfined) = ModelsViewModel(
+    private fun viewModel(
+        io: CoroutineDispatcher = Dispatchers.Unconfined,
+        load: suspend (String) -> Unit = { loaded += it },
+    ) = ModelsViewModel(
         catalog = DirectoryModelCatalog(dir),
         importer = ModelImporter(dir),
         status = status,
-        loadModel = { loaded += it },
+        loadModel = load,
         io = io,
         startDownload = { url, _ -> startedDownloads += url; DownloadResult.Started("x") },
         cancelDownload = { cancelled += it },
@@ -115,9 +121,9 @@ class ModelsViewModelTest {
     @Test
     fun `successful import refreshes the list`() = runTest {
         val vm = viewModel()
-        vm.import("neu.litertlm") { ByteArrayInputStream(ByteArray(2 * 1024 * 1024)) }.join()
-        assertEquals(listOf("neu"), vm.state.value.models.map { it.id })
-        assertEquals(ModelsMessage.Imported("neu"), vm.state.value.message)
+        vm.import("new.litertlm") { ByteArrayInputStream(ByteArray(2 * 1024 * 1024)) }.join()
+        assertEquals(listOf("new"), vm.state.value.models.map { it.id })
+        assertEquals(ModelsMessage.Imported("new"), vm.state.value.message)
         assertEquals(null, vm.state.value.importProgressMb)
     }
 
@@ -133,18 +139,46 @@ class ModelsViewModelTest {
     }
 
     @Test
+    fun `engine failures on load carry their error code and values`() {
+        file("eins.litertlm")
+        status.value = ServerStatus.Running(8080, EngineState())
+        val vm = viewModel(load = { throw EngineException.InsufficientMemory("eins", 2600, 900) })
+        vm.load("eins")
+        assertEquals(
+            ModelsMessage.LoadFailed("eins", EngineError("insufficient_memory", "Not enough free memory for 'eins': 2600 MB needed, 900 MB free", modelId = "eins", requiredMb = 2600, availableMb = 900)),
+            vm.state.value.message,
+        )
+    }
+
+    @Test
+    fun `other failures on load keep the raw message`() {
+        file("eins.litertlm")
+        status.value = ServerStatus.Running(8080, EngineState())
+        val vm = viewModel(load = { throw IllegalStateException("boom") })
+        vm.load("eins")
+        assertEquals(ModelsMessage.LoadFailed("eins", EngineError("load_failed", "boom")), vm.state.value.message)
+    }
+
+    @Test
     fun `failure to open the file becomes a message instead of a crash`() = runTest {
         val vm = viewModel()
-        vm.import("x.litertlm") { throw SecurityException("Zugriff entzogen") }.join()
-        assertEquals(ModelsMessage.ImportFailed("Zugriff entzogen"), vm.state.value.message)
+        vm.import("x.litertlm") { throw SecurityException("Access revoked") }.join()
+        assertEquals(ModelsMessage.ImportFailed(FailureReason.Raw("Access revoked")), vm.state.value.message)
         assertEquals(null, vm.state.value.importProgressMb)
+    }
+
+    @Test
+    fun `unopenable file becomes a typed reason`() = runTest {
+        val vm = viewModel()
+        vm.import("x.litertlm") { throw FileNotReadableException() }.join()
+        assertEquals(ModelsMessage.ImportFailed(FailureReason.FileNotReadable), vm.state.value.message)
     }
 
     @Test
     fun `rejected download url becomes a message`() {
         val vm = viewModel()
         vm.download("http://example.com/model.task", null)
-        assertIs<ModelsMessage.DownloadRejected>(vm.state.value.message)
+        assertEquals(ModelsMessage.DownloadRejected(FailureReason.OnlyHttpsModelLinks), vm.state.value.message)
         assertEquals(emptyList<String>(), startedDownloads)
     }
 

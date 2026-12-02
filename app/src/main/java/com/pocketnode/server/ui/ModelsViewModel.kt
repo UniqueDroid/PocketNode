@@ -2,12 +2,17 @@ package com.pocketnode.server.ui
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.pocketnode.server.engine.EngineError
+import com.pocketnode.server.engine.EngineException
 import com.pocketnode.server.engine.EngineState
 import com.pocketnode.server.engine.ModelCatalog
 import com.pocketnode.server.engine.ModelFile
+import com.pocketnode.server.engine.toEngineError
 import com.pocketnode.server.models.DownloadProgress
 import com.pocketnode.server.models.DownloadResult
 import com.pocketnode.server.models.DownloadStatus
+import com.pocketnode.server.models.FailureReason
+import com.pocketnode.server.models.FileNotReadableException
 import com.pocketnode.server.models.ModelImporter
 import com.pocketnode.server.models.modelFileNameFromUrl
 import com.pocketnode.server.service.ServerStatus
@@ -28,22 +33,23 @@ data class ModelRow(val id: String, val sizeMb: Long, val loaded: Boolean, val l
 sealed interface ModelsMessage {
     data class Imported(val id: String) : ModelsMessage
     data class NameTaken(val id: String) : ModelsMessage
-    data class ImportFailed(val reason: String) : ModelsMessage
+    data class ImportFailed(val reason: FailureReason) : ModelsMessage
     data class DeleteLoaded(val id: String) : ModelsMessage
-    data class LoadFailed(val id: String, val reason: String) : ModelsMessage
+    /** [error] is typed so the screen can localize it; other failures carry code `load_failed` and the raw message. */
+    data class LoadFailed(val id: String, val error: EngineError) : ModelsMessage
     data object ServerStopped : ModelsMessage
     data class DownloadStarted(val id: String) : ModelsMessage
-    data class DownloadRejected(val reason: String) : ModelsMessage
+    data class DownloadRejected(val reason: FailureReason) : ModelsMessage
     data class Downloaded(val id: String) : ModelsMessage
-    data class DownloadFailed(val id: String, val reason: String) : ModelsMessage
+    data class DownloadFailed(val id: String, val reason: FailureReason?) : ModelsMessage
 }
 
 data class ModelsUiState(
     val models: List<ModelRow> = emptyList(),
-    /** Bisher kopierte MB während eines Imports, sonst `null`. */
+    /** MB copied so far during an import, otherwise `null`. */
     val importProgressMb: Long? = null,
     val message: ModelsMessage? = null,
-    /** Laufende Downloads, Modell-ID → Fortschritt. */
+    /** Running downloads, model ID → progress. */
     val downloads: Map<String, DownloadProgress> = emptyMap(),
 )
 
@@ -58,9 +64,9 @@ class ModelsViewModel(
     private val importer: ModelImporter,
     private val status: StateFlow<ServerStatus>,
     private val loadModel: suspend (String) -> Unit,
-    /** Dateizugriffe laufen hier, nie auf dem Main-Thread. */
+    /** File accesses run here, never on the main thread. */
     private val io: CoroutineDispatcher = Dispatchers.IO,
-    private val startDownload: (url: String, hfToken: String?) -> DownloadResult = { _, _ -> DownloadResult.Rejected("") },
+    private val startDownload: (url: String, hfToken: String?) -> DownloadResult = { _, _ -> DownloadResult.Rejected(FailureReason.Raw("")) },
     private val downloads: StateFlow<Map<String, DownloadProgress>> = MutableStateFlow(emptyMap()),
     private val pollDownloads: () -> Unit = {},
     private val dismissDownload: (String) -> Unit = {},
@@ -74,10 +80,10 @@ class ModelsViewModel(
         viewModelScope.launch { downloads.collect { onDownloads(it) } }
     }
 
-    /** Prüft die URL selbst, damit eine falsche Eingabe sofort eine Meldung gibt. */
+    /** Checks the URL itself so that a wrong input gives a message immediately. */
     fun download(url: String, hfToken: String?) {
         if (modelFileNameFromUrl(url) == null) {
-            mutableState.update { it.copy(message = ModelsMessage.DownloadRejected("Nur https-Links auf eine .litertlm-Datei")) }
+            mutableState.update { it.copy(message = ModelsMessage.DownloadRejected(FailureReason.OnlyHttpsModelLinks)) }
             return
         }
         val message = when (val result = startDownload(url, hfToken)) {
@@ -90,7 +96,7 @@ class ModelsViewModel(
 
     fun cancelDownload(id: String) = cancelDownload.invoke(id)
 
-    /** Solange der Modell-Bildschirm sichtbar ist, regelmäßig aufrufen. */
+    /** Call regularly while the models screen is visible. */
     fun pollDownloads(): Job = viewModelScope.launch { withContext(io) { pollDownloads.invoke() } }
 
     private suspend fun onDownloads(all: Map<String, DownloadProgress>) {
@@ -101,7 +107,7 @@ class ModelsViewModel(
             val message = when (p.status) {
                 DownloadStatus.DONE -> ModelsMessage.Downloaded(id)
                 DownloadStatus.NAME_TAKEN -> ModelsMessage.NameTaken(id)
-                else -> ModelsMessage.DownloadFailed(id, p.reason.orEmpty())
+                else -> ModelsMessage.DownloadFailed(id, p.reason)
             }
             mutableState.update { it.copy(message = message) }
             dismissDownload(id)
@@ -124,8 +130,10 @@ class ModelsViewModel(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            // z. B. SecurityException, wenn der Zugriff auf die Datei entzogen wurde
-            ModelImporter.Result.Failed(e.message ?: e::class.simpleName.orEmpty())
+            // e.g. SecurityException if access to the file was revoked
+            ModelImporter.Result.Failed(
+                if (e is FileNotReadableException) FailureReason.FileNotReadable else FailureReason.Raw(e.message ?: e::class.simpleName.orEmpty()),
+            )
         }
         val message = when (result) {
             is ModelImporter.Result.Imported -> ModelsMessage.Imported(result.id)
@@ -153,7 +161,10 @@ class ModelsViewModel(
         }
         viewModelScope.launch {
             runCatching { loadModel(id) }
-                .onFailure { e -> mutableState.update { it.copy(message = ModelsMessage.LoadFailed(id, e.message.orEmpty())) } }
+                .onFailure { e ->
+                    val error = (e as? EngineException)?.toEngineError() ?: EngineError("load_failed", e.message.orEmpty())
+                    mutableState.update { it.copy(message = ModelsMessage.LoadFailed(id, error)) }
+                }
         }
     }
 

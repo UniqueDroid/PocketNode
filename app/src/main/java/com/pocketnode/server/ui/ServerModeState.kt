@@ -2,6 +2,7 @@ package com.pocketnode.server.ui
 
 import com.pocketnode.server.hardware.HeatReading
 import com.pocketnode.server.hardware.ThermalLevel
+import com.pocketnode.server.service.FailureCause
 import com.pocketnode.server.service.ServerStatus
 import kotlin.random.Random
 
@@ -19,7 +20,7 @@ data class ServerModeLines(
     val lastTokensPerSecond: Double?,
     val kind: ServerModeKind,
     /** Why the start failed; only set for [ServerModeKind.FAILED]. */
-    val failureReason: String? = null,
+    val failureReason: FailureCause? = null,
 ) {
     val running: Boolean get() = kind == ServerModeKind.RUNNING
 }
@@ -47,7 +48,7 @@ fun serverModeLines(status: ServerStatus, address: String?, heat: HeatReading): 
             is ServerStatus.Failed -> ServerModeKind.FAILED
             ServerStatus.Stopped -> ServerModeKind.STOPPED
         },
-        failureReason = (status as? ServerStatus.Failed)?.reason,
+        failureReason = (status as? ServerStatus.Failed)?.cause,
     )
 }
 
@@ -90,10 +91,11 @@ class ServerModeAutoOpen {
     /**
      * Call with the current state while the main screen is visible; true means: open server mode now.
      * [batteryExempt]: without the battery-optimization exemption nothing opens, so the exemption dialog and the
-     * overview card stay visible; the check is repeated on later calls.
+     * overview card stay visible; the check is repeated on later calls. It is a lambda because the query is a
+     * binder call: it only runs while the server is running, the setting is on and this run is not yet opened.
      */
     @Synchronized
-    fun shouldOpen(status: ServerStatus, settingOn: Boolean, batteryExempt: Boolean): Boolean {
+    fun shouldOpen(status: ServerStatus, settingOn: Boolean, batteryExempt: () -> Boolean): Boolean {
         when (status) {
             ServerStatus.Stopped, is ServerStatus.Failed -> opened = false
             ServerStatus.Starting, ServerStatus.BlockedByOptimization -> Unit
@@ -103,7 +105,7 @@ class ServerModeAutoOpen {
                     opened = true
                     return false
                 }
-                if (opened || !batteryExempt) return false
+                if (opened || !batteryExempt()) return false
                 opened = true
                 return true
             }

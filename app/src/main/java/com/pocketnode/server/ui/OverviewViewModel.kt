@@ -3,6 +3,7 @@ package com.pocketnode.server.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.pocketnode.server.engine.Accelerator
+import com.pocketnode.server.engine.EngineError
 import com.pocketnode.server.hardware.ChargeState
 import com.pocketnode.server.hardware.DeviceSnapshot
 import com.pocketnode.server.hardware.chargeHintVisible
@@ -27,18 +28,18 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
-/** Die Profil-Zeile der Übersicht. Die Oberfläche macht daraus den Text. */
+/** The profile row of the overview. The UI turns it into text. */
 sealed interface ProfileLine {
-    /** Mitgeliefertes Profil für dieses Gerät oder diesen Chip. */
+    /** Bundled profile for this device or this chip. */
     data class Bundled(val deviceName: String) : ProfileLine
 
-    /** Auf diesem Gerät gemessen am [date] (ISO). */
+    /** Measured on this device on [date] (ISO). */
     data class Measured(val date: String) : ProfileLine
     data object None : ProfileLine
     data class Optimizing(val index: Int, val total: Int, val accelerator: Accelerator) : ProfileLine
 }
 
-/** Läuft eine Optimierung, zeigt die Zeile ihren Fortschritt, sonst das geltende Profil. */
+/** While an optimization runs, the row shows its progress, otherwise the applicable profile. */
 fun profileLine(status: ProfileStatus): ProfileLine {
     val run: OptimizationProgress? = status.optimizing
     if (run != null) return ProfileLine.Optimizing(run.index, run.total, run.candidate.accelerator)
@@ -51,31 +52,31 @@ fun profileLine(status: ProfileStatus): ProfileLine {
 
 data class OverviewUiState(
     val status: ServerStatus,
-    /** "http://<ip>:<port>", WLAN zuerst, dann Tailscale. Leer, solange der Server nicht läuft. */
+    /** "http://<ip>:<port>", Wi-Fi first, then Tailscale. Empty while the server is not running. */
     val addresses: List<String>,
     val modelId: String?,
-    /** "GPU" oder "CPU", aus dem tatsächlich geladenen Modell. */
+    /** "GPU" or "CPU", from the model actually loaded. */
     val accelerator: String?,
-    /** Die Engine forderte [requestedAccelerator] an, das Backend lud das Modell auf einem anderen Beschleuniger. */
+    /** The engine requested [requestedAccelerator], the backend loaded the model on a different accelerator. */
     val fallbackNotice: Boolean,
-    /** "GPU", "NPU" oder "CPU": der für das geladene Modell angeforderte Beschleuniger. */
+    /** "GPU", "NPU" or "CPU": the accelerator requested for the loaded model. */
     val requestedAccelerator: String? = null,
     val tokensPerSecond: Double?,
     val queue: Int,
     val loading: String?,
-    val lastError: String?,
+    val lastError: EngineError?,
     val ramAvailableMb: Long,
     val ramTotalMb: Long,
     val socModel: String,
     val apiKey: String,
     val authDisabled: Boolean,
-    /** Die Berechtigung „Lokales Netzwerk“ fehlt: Geräte im selben Netz erreichen den Server nicht. */
+    /** The "Local network" permission is missing: devices on the same network cannot reach the server. */
     val localNetworkWarning: Boolean = false,
     val thermalLevel: ThermalLevel = ThermalLevel.NONE,
     /** The heat guard rejects new requests or aborts running ones (level or battery temperature too high). */
     val thermalWarning: Boolean = false,
     val batteryTempC: Double? = null,
-    /** Android darf die App im Hintergrund drosseln. */
+    /** Android may throttle the app in the background. */
     val batteryOptimized: Boolean = false,
     val profileLine: ProfileLine = ProfileLine.None,
     /** Show the "limit charging for continuous operation" hint. */
@@ -103,7 +104,7 @@ fun overviewState(
         addresses = if (running == null) emptyList() else ordered.map { "http://${it.ip}:${running.port}" },
         modelId = loaded?.id,
         accelerator = loaded?.accelerator?.name,
-        // Nur wenn das Backend ausgewichen ist: Wählt das Profil unter „Automatisch“ die CPU, ist das kein Rückfall.
+        // Only if the backend fell back: if the profile picks the CPU under "Automatic", that is no fallback.
         fallbackNotice = loaded != null && engine.requestedAccelerator != null && loaded.accelerator != engine.requestedAccelerator,
         requestedAccelerator = engine?.requestedAccelerator?.takeIf { loaded != null }?.name,
         tokensPerSecond = engine?.lastTokensPerSecond,
@@ -148,7 +149,7 @@ class OverviewViewModel(
     private val startServer: suspend () -> Unit,
     private val stopServer: suspend () -> Unit,
 ) : ViewModel() {
-    /** Geräte-, Netzwerk-, Berechtigungs- und Akkudaten alle 5 s, solange jemand zuschaut. */
+    /** Device, network, permission and battery data every 5 s, as long as someone is watching. */
     private val device = flow {
         while (true) {
             emit(DevicePoll(snapshot(), localNetworkGranted(), batteryOptimized()))
@@ -181,5 +182,5 @@ class OverviewViewModel(
     fun stop() = viewModelScope.launch { stopServer() }
 }
 
-/** Für die Oberfläche: wartet auf den ersten Zustand. */
+/** For the UI: waits for the first state. */
 fun StateFlow<OverviewUiState?>.ready() = filterNotNull()

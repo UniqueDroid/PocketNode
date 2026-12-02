@@ -172,7 +172,7 @@ private fun ServerModeText(lines: ServerModeLines, hintVisible: Boolean, color: 
             ServerModeKind.STARTING -> stringResource(R.string.server_mode_starting)
             ServerModeKind.BLOCKED -> stringResource(R.string.server_mode_blocked)
             ServerModeKind.FAILED ->
-                lines.failureReason?.let { stringResource(R.string.server_mode_failed, it) } ?: stringResource(R.string.server_mode_stopped)
+                lines.failureReason?.let { stringResource(R.string.server_mode_failed, causeString(it)) } ?: stringResource(R.string.server_mode_stopped)
             ServerModeKind.STOPPED -> stringResource(R.string.server_mode_stopped)
         },
         style = style,

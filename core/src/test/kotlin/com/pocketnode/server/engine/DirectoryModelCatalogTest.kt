@@ -47,7 +47,7 @@ class DirectoryModelCatalogTest {
 
     @Test
     fun `missing directory yields an empty list`() {
-        val catalog = DirectoryModelCatalog(File(dir, "gibt-es-nicht"))
+        val catalog = DirectoryModelCatalog(File(dir, "does-not-exist"))
         assertEquals(emptyList(), catalog.list())
         assertNull(catalog.find("x"))
     }
@@ -56,9 +56,9 @@ class DirectoryModelCatalogTest {
     fun `sees files added after construction`() {
         val catalog = DirectoryModelCatalog(dir)
         assertEquals(emptyList(), catalog.list())
-        file("neu.litertlm")
-        assertEquals(listOf("neu"), catalog.list().map { it.id })
-        assertEquals("neu", catalog.find("neu")?.id)
+        file("new.litertlm")
+        assertEquals(listOf("new"), catalog.list().map { it.id })
+        assertEquals("new", catalog.find("new")?.id)
     }
 
     @Test

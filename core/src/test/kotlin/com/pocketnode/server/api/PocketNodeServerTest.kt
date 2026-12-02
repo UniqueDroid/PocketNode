@@ -94,7 +94,7 @@ class PocketNodeServerTest {
             assertTrue(seen.startsWith("HTTP/1.1 200"), seen.toString())
             assertEquals(1, fixture.backend.activeGenerations)
         }
-        // Die Generierung würde noch rund 5 s laufen. Nach dem Trennen muss sie zügig enden.
+        // The generation would still run for about 5 s. After disconnecting it must end promptly.
         val deadline = System.currentTimeMillis() + 2_000
         while (fixture.backend.activeGenerations > 0 && System.currentTimeMillis() < deadline) Thread.sleep(20)
         assertEquals(0, fixture.backend.activeGenerations)
@@ -133,7 +133,7 @@ class PocketNodeServerTest {
             val waiting = openChat(server.boundPort, waitingBody)
             assertTrue(waitUntil(2_000) { fixture.engine.state.value.waiting == 1 })
             waiting.close()
-            assertTrue(waitUntil(1_500) { fixture.engine.state.value.waiting == 0 }, "Wartender Platz wurde nicht frei")
+            assertTrue(waitUntil(1_500) { fixture.engine.state.value.waiting == 0 }, "Waiting slot was not freed")
         }
         assertTrue(fixture.engine.state.value.running)
         running.close()
@@ -147,8 +147,8 @@ class PocketNodeServerTest {
         val socket = openChat(server.boundPort, """{"messages":[{"role":"user","content":"Hi"}]}""")
         assertTrue(waitUntil(2_000) { fixture.backend.activeGenerations == 1 })
         socket.close()
-        // Die Generierung würde noch rund 5 s laufen.
-        assertTrue(waitUntil(1_500) { fixture.backend.activeGenerations == 0 }, "Generierung lief nach dem Trennen weiter")
+        // The generation would still run for about 5 s.
+        assertTrue(waitUntil(1_500) { fixture.backend.activeGenerations == 0 }, "Generation kept running after disconnect")
         assertFalse(fixture.engine.state.value.running)
     }
 
@@ -163,8 +163,8 @@ class PocketNodeServerTest {
         val socket = openChat(server.boundPort, """{"stream":true,"messages":[{"role":"user","content":"Hi"}]}""")
         try {
             assertTrue(waitUntil(2_000) { fixture.backend.activeGenerations == 1 })
-            // Der Client liest nie. Ohne Timeout bliebe die Engine belegt, bis die Verbindung endet.
-            assertTrue(waitUntil(5_000) { fixture.backend.activeGenerations == 0 }, "Engine blieb blockiert")
+            // The client never reads. Without a timeout the engine would stay occupied until the connection ends.
+            assertTrue(waitUntil(5_000) { fixture.backend.activeGenerations == 0 }, "Engine stayed blocked")
             assertFalse(fixture.engine.state.value.running)
         } finally {
             socket.close()

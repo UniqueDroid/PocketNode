@@ -18,12 +18,12 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Zustand der Geräteprofile für Übersicht, Diagnose und `/health`.
+ * State of the device profiles for the overview, diagnosis and `/health`.
  *
- * [source], [deviceName], [measuredOn] und [engineOutdated] beschreiben das Profil, das für dieses Gerät gilt.
- * [lastResult] ist die letzte Messung, auch eine unvollständige oder gescheiterte (für die Ergebnistabelle).
- * [lastProblem] sagt, warum die letzte Optimierung kein Profil ergab; `null` nach Erfolg.
- * Die Oberfläche übersetzt es in einen Text.
+ * [source], [deviceName], [measuredOn] and [engineOutdated] describe the profile that applies to this device.
+ * [lastResult] is the last measurement, including an incomplete or failed one (for the result table).
+ * [lastProblem] says why the last optimization yielded no profile; `null` after success.
+ * The UI translates it into a text.
  */
 data class ProfileStatus(
     val source: ProfileSource,
@@ -35,28 +35,28 @@ data class ProfileStatus(
     val lastProblem: OptimizationProblem?,
 )
 
-/** Warum eine Optimierung kein Profil ergab. */
+/** Why an optimization yielded no profile. */
 enum class OptimizationProblem {
-    /** Das Gerät kühlte nicht rechtzeitig ab. */
+    /** The device did not cool down in time. */
     TOO_WARM,
 
-    /** Kein Kandidat lieferte ein brauchbares Ergebnis. */
+    /** No candidate delivered a usable result. */
     ALL_FAILED,
 
-    /** Vom Nutzer abgebrochen. */
+    /** Cancelled by the user. */
     CANCELLED,
 
     /**
-     * Abgebrochen, weil die App bei gestopptem Server in den Hintergrund ging: Ohne Vordergrunddienst könnte
-     * Android den Prozess mitten in der Messung einfrieren. Nichts gespeichert, kein Versuch gezählt.
+     * Cancelled because the app went to the background while the server was stopped: without a foreground service
+     * Android could freeze the process mid-measurement. Nothing saved, no attempt counted.
      */
     BACKGROUNDED,
 
-    /** Unerwarteter Fehler, z. B. beim Speichern; Einzelheiten im Protokoll. */
+    /** Unexpected error, e.g. while saving; details in the log. */
     FAILED,
 }
 
-/** Wert für `profile` in `/health`. */
+/** Value for `profile` in `/health`. */
 val ProfileSource.healthName: String
     get() = when (this) {
         ProfileSource.BUNDLED_DEVICE, ProfileSource.BUNDLED_SOC -> "bundled"
@@ -65,41 +65,41 @@ val ProfileSource.healthName: String
     }
 
 /**
- * Verbindet Profilspeicher, Profilwahl und Engine-Optimierung. Kennt keine Android-Klassen:
- * Gerätedaten und Versionen werden von außen übergeben, damit es als JVM-Test läuft.
+ * Connects profile store, profile choice and engine optimization. Knows no Android classes:
+ * device data and versions are passed in from outside so that it runs as a JVM test.
  */
 class ProfileCoordinator(
     private val store: ProfileStore,
     private val identity: DeviceIdentity,
     private val capabilities: HardwareCapabilities,
-    /** Zu messende CPU-Thread-Zahlen, siehe [cpuThreadOptions]. */
+    /** CPU thread counts to measure, see [cpuThreadOptions]. */
     private val threadOptions: List<Int>,
-    /** LiteRT-LM-Version dieser App, z. B. "0.20.0". */
+    /** LiteRT-LM version of this app, e.g. "0.20.0". */
     val litertlmVersion: String,
     private val ramMb: Long,
     private val androidApi: Int,
     private val appVersion: String,
-    /** Heutiges Datum im ISO-Format. */
+    /** Today's date in ISO format. */
     val today: () -> String,
     private val log: ServerLog,
-    /** Empfohlene Thread-Zahl, wenn GPU oder CPU von Hand gewählt sind und kein Profil Threads vorgibt. */
+    /** Recommended thread count when GPU or CPU is chosen by hand and no profile specifies threads. */
     private val recommendedThreads: () -> Int,
     /**
-     * Wird nach jeder gespeicherten erfolgreichen Messung genau einmal aufgerufen (automatisch und von Hand)
-     * und bekommt den Bibliotheksstand, mit dem gemessen wurde (Parameter `librariesFingerprint` von [optimize]).
-     * Ein Fehler darin bricht die Optimierung nicht ab.
+     * Called exactly once after every saved successful measurement (automatic and manual)
+     * and receives the library state the measurement was made with (parameter `librariesFingerprint` of [optimize]).
+     * A failure in it does not abort the optimization.
      */
     private val recordFingerprint: suspend (String) -> Unit = {},
 ) {
-    /** Zwischengespeicherte Profile; das lokale wird nach jeder gespeicherten Messung neu gelesen. */
+    /** Cached profiles; the local one is re-read after every saved measurement. */
     private class Profiles(val local: DeviceProfile?, val bundled: List<DeviceProfile>)
 
     @Volatile
     private var profiles = Profiles(ownLocal(), store.bundled())
 
     /**
-     * Die laufende Optimierung. [cancelledAs] unterscheidet den Nutzerabbruch ([OptimizationProblem.CANCELLED])
-     * und den Abbruch beim Wechsel in den Hintergrund ([OptimizationProblem.BACKGROUNDED]) vom Stoppen des Servers (`null`).
+     * The running optimization. [cancelledAs] distinguishes the user cancel ([OptimizationProblem.CANCELLED])
+     * and the cancel on moving to the background ([OptimizationProblem.BACKGROUNDED]) from stopping the server (`null`).
      */
     private class Run(val job: Job?) {
         val cancelledAs = AtomicReference<OptimizationProblem?>(null)
@@ -123,9 +123,9 @@ class ProfileCoordinator(
     val status: StateFlow<ProfileStatus> = mutableStatus.asStateFlow()
 
     /**
-     * Engine-Einstellung für [file]. „Automatisch“ folgt dem Profil (ohne Profil `null`, also das
-     * Verhalten ohne Profile). „GPU“ und „CPU“ übersteuern nur die Recheneinheit; Threads und
-     * Speicheranteil kommen weiter aus dem Profil.
+     * Engine setting for [file]. "Automatic" follows the profile (without a profile `null`, i.e. the
+     * behaviour without profiles). "GPU" and "CPU" only override the compute unit; threads and
+     * memory share still come from the profile.
      */
     fun choiceFor(file: ModelFile, preference: AcceleratorPreference): EngineChoice? {
         val choice = active(file).choice
@@ -142,34 +142,34 @@ class ProfileCoordinator(
     }
 
     /**
-     * Nur auf Geräten ganz ohne Profil, und nur solange das Versuchsprotokoll es erlaubt.
-     * Sobald eine Messung existiert, gilt deren Gerätevorgabe auch für weitere Modelle.
+     * Only on devices without any profile, and only as long as the attempt log allows it.
+     * Once a measurement exists, its device default also applies to further models.
      */
     fun shouldAutoOptimize(file: ModelFile): Boolean =
         active(file).source == ProfileSource.NONE &&
             autoOptimizationDue(store.attempt(identity, file.fileName, file.sizeBytes))
 
-    /** Optimierer für [engine] mit Version und Datum dieses Koordinators. */
+    /** Optimizer for [engine] with the version and date of this coordinator. */
     fun optimizer(engine: EngineManager, thermal: () -> ThermalLevel, availableMemoryBytes: () -> Long?): EngineOptimizer =
         EngineOptimizer(engine, thermal, availableMemoryBytes, litertlmVersion, today)
 
     /**
-     * Misst [file] mit allen möglichen Kandidaten. Ein Gewinner wird im lokalen Profil gespeichert.
+     * Measures [file] with all possible candidates. A winner is saved in the local profile.
      *
-     * Bei [automatic] wird der Versuch vorab als [AttemptOutcome.INTERRUPTED] vermerkt (zählt so bei einem
-     * Prozessende) und danach mit dem echten Ausgang überschrieben. Ein Abbruch über [cancel] gilt als
-     * [AttemptOutcome.CANCELLED]. Jeder andere Abbruch (Stopp oder Neustart des Servers) stellt den Eintrag
-     * von vorher wieder her: Der Versuch zählt nicht, die Messung läuft beim nächsten Start erneut.
+     * With [automatic] the attempt is noted beforehand as [AttemptOutcome.INTERRUPTED] (so it counts on a
+     * process death) and afterwards overwritten with the real outcome. A cancel via [cancel] counts as
+     * [AttemptOutcome.CANCELLED]. Any other cancel (stop or restart of the server) restores the previous
+     * entry: the attempt does not count, the measurement runs again at the next start.
      */
     suspend fun optimize(
         optimizer: EngineOptimizer,
         file: ModelFile,
         automatic: Boolean,
-        /** Fingerabdruck der NPU-Bibliotheken, die das Backend dieser Messung geladen hat (`""` = keine). */
+        /** Fingerprint of the NPU libraries that the backend of this measurement loaded (`""` = none). */
         librariesFingerprint: String = "",
     ): OptimizationResult {
         val run = Run(currentCoroutineContext()[Job])
-        check(running.compareAndSet(null, run)) { "Es läuft bereits eine Optimierung" }
+        check(running.compareAndSet(null, run)) { "An optimization is already running" }
         val name = file.fileName
         val before = if (automatic) store.attempt(identity, name, file.sizeBytes) else null
         val counted = (before?.attempts ?: 0) + 1
@@ -185,8 +185,8 @@ class ProfileCoordinator(
                 store.setAttempt(identity, name, file.sizeBytes, AttemptRecord(AttemptOutcome.INTERRUPTED, counted))
                 started = true
             }
-            val kind = if (automatic) "Automatische Optimierung" else "Optimierung"
-            log.log(ServerLog.Level.INFO, "$kind für ${file.id}: ${candidates.size} Kandidaten", null)
+            val kind = if (automatic) "Automatic optimization" else "Optimization"
+            log.log(ServerLog.Level.INFO, "$kind for ${file.id}: ${candidates.size} candidates", null)
 
             val result = optimizer.optimize(file, candidates, unavailableResults(gpu, npu)) { progress ->
                 mutableStatus.update { it.copy(optimizing = progress) }
@@ -202,21 +202,21 @@ class ProfileCoordinator(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        log.log(ServerLog.Level.WARN, "NPU-Fingerabdruck nicht gemerkt", e)
+                        log.log(ServerLog.Level.WARN, "NPU fingerprint not recorded", e)
                     }
                     val choice = result.measurement.choice
-                    log.log(ServerLog.Level.INFO, "Optimierung für ${file.id} fertig: ${choice?.accelerator}, ${choice?.cpuThreads} Threads", null)
+                    log.log(ServerLog.Level.INFO, "Optimization for ${file.id} done: ${choice?.accelerator}, ${choice?.cpuThreads} threads", null)
                 }
                 is OptimizationResult.AllFailed -> {
                     finish(AttemptOutcome.ALL_FAILED)
                     publish(result.measurement, OptimizationProblem.ALL_FAILED)
-                    log.log(ServerLog.Level.WARN, "Optimierung für ${file.id}: alle Kandidaten gescheitert, kein Profil gespeichert", null)
+                    log.log(ServerLog.Level.WARN, "Optimization for ${file.id}: all candidates failed, no profile saved", null)
                 }
                 is OptimizationResult.TooWarm -> {
                     finish(AttemptOutcome.TOO_WARM)
                     val partial = ModelMeasurement(name, file.sizeBytes, today(), litertlmVersion, choice = null, candidates = result.partial)
                     publish(partial, OptimizationProblem.TOO_WARM)
-                    log.log(ServerLog.Level.WARN, "Optimierung für ${file.id} abgebrochen: Gerät zu warm", null)
+                    log.log(ServerLog.Level.WARN, "Optimization for ${file.id} cancelled: device too warm", null)
                 }
             }
             return result
@@ -225,17 +225,17 @@ class ProfileCoordinator(
                 OptimizationProblem.CANCELLED -> {
                     finish(AttemptOutcome.CANCELLED)
                     mutableStatus.update { it.copy(lastProblem = OptimizationProblem.CANCELLED) }
-                    log.log(ServerLog.Level.INFO, "Optimierung für ${file.id} vom Nutzer abgebrochen", null)
+                    log.log(ServerLog.Level.INFO, "Optimization for ${file.id} cancelled by the user", null)
                 }
                 OptimizationProblem.BACKGROUNDED -> {
-                    // Kein Nutzerabbruch: Der Versuch zählt nicht, automatische Läufe bleiben möglich.
+                    // Not a user cancel: the attempt does not count, automatic runs remain possible.
                     if (started) runCatching { store.setAttempt(identity, name, file.sizeBytes, before) }
                     mutableStatus.update { it.copy(lastProblem = OptimizationProblem.BACKGROUNDED) }
-                    log.log(ServerLog.Level.INFO, "Optimierung für ${file.id} abgebrochen: App im Hintergrund, nichts gespeichert", null)
+                    log.log(ServerLog.Level.INFO, "Optimization for ${file.id} cancelled: app in the background, nothing saved", null)
                 }
                 else -> {
                     if (started) runCatching { store.setAttempt(identity, name, file.sizeBytes, before) }
-                    log.log(ServerLog.Level.INFO, "Optimierung für ${file.id} unterbrochen, läuft beim nächsten Start erneut", null)
+                    log.log(ServerLog.Level.INFO, "Optimization for ${file.id} interrupted, runs again at the next start", null)
                 }
             }
             throw e
@@ -248,7 +248,7 @@ class ProfileCoordinator(
         }
     }
 
-    /** Bricht die laufende Optimierung als Nutzerabbruch ab. Ohne laufende Optimierung ohne Wirkung. */
+    /** Cancels the running optimization as a user cancel. No effect without a running optimization. */
     fun cancel() {
         val run = running.get() ?: return
         run.cancelledAs.set(OptimizationProblem.CANCELLED)
@@ -256,10 +256,10 @@ class ProfileCoordinator(
     }
 
     /**
-     * Bricht die Messung bei gestopptem Server ab, weil die App in den Hintergrund geht: nichts speichern, keinen
-     * Versuch zählen, Hinweis [OptimizationProblem.BACKGROUNDED]. Nur aufrufen, wenn eine solche Messung läuft
-     * oder gerade beginnt: Hat sie sich hier noch nicht angemeldet (die Engine wird noch erzeugt), bricht der
-     * Aufrufer ihren Job selbst ab, und der Hinweis wird gleich gesetzt.
+     * Cancels the measurement with the server stopped because the app goes to the background: save nothing, count no
+     * attempt, hint [OptimizationProblem.BACKGROUNDED]. Only call if such a measurement is running
+     * or is just starting: if it has not registered here yet (the engine is still being created), the
+     * caller cancels its job itself, and the hint is set right away.
      */
     fun cancelForBackground() {
         val run = running.get()
@@ -272,21 +272,21 @@ class ProfileCoordinator(
     }
 
     /**
-     * Das lokale Profil, wenn es von diesem Gerät stammt. Ein fremdes (z. B. aus einer Sicherung eines anderen
-     * Telefons) wird ignoriert und einmal je Lesen geloggt; die nächste eigene Messung ersetzt es.
+     * The local profile, if it comes from this device. A foreign one (e.g. from a backup of another
+     * phone) is ignored and logged once per read; the next own measurement replaces it.
      */
     private fun ownLocal(): DeviceProfile? {
         val local = store.local() ?: return null
         if (isOwnProfile(local.device, identity)) return local
         log.log(
             ServerLog.Level.WARN,
-            "Lokales Profil eines anderen Geräts (${local.device.manufacturer} ${local.device.model}, ${local.device.socModel}) wird ignoriert",
+            "Local profile of another device (${local.device.manufacturer} ${local.device.model}, ${local.device.socModel}) is ignored",
             null,
         )
         return null
     }
 
-    /** Profil für [file] oder, ohne Datei, die Gerätevorgabe. */
+    /** Profile for [file] or, without a file, the device default. */
     private fun active(file: ModelFile?): ActiveChoice {
         val p = profiles
         return chooseProfile(identity, p.local, p.bundled, file?.fileName.orEmpty(), file?.sizeBytes ?: -1)
@@ -296,7 +296,7 @@ class ProfileCoordinator(
         mutableStatus.update { profileFields(it.copy(lastResult = result, lastProblem = problem)) }
     }
 
-    /** Setzt die Felder, die vom geltenden Profil abhängen. */
+    /** Sets the fields that depend on the applicable profile. */
     private fun profileFields(status: ProfileStatus): ProfileStatus {
         val active = active(null)
         val profile = active.profile
@@ -325,14 +325,14 @@ class ProfileCoordinator(
     )
 
     private companion object {
-        /** Jüngste Chat-Messung des lokalen Profils; bei gleichem Datum die zuletzt eingetragene. */
+        /** Most recent chat measurement of the local profile; with the same date, the one entered last. */
         fun latestMeasurement(local: DeviceProfile?): ModelMeasurement? =
             local?.tasks?.get(TASK_CHAT)?.models?.withIndex()
                 ?.maxWithOrNull(compareBy({ it.value.measuredOn }, { it.index }))?.value
     }
 }
 
-/** Dateiname des Modells, wie er in Messungen und im Versuchsprotokoll steht (nie ein Pfad). */
+/** File name of the model as it appears in measurements and in the attempt log (never a path). */
 private val ModelFile.fileName: String get() = File(path).name
 
 private val DeviceIdentity.displayName: String get() = "$manufacturer $model".trim()

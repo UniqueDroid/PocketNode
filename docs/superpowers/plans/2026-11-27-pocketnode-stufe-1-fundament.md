@@ -1,37 +1,37 @@
-# PocketNode Stufe 1 (Fundament) Implementation Plan
+# PocketNode Stage 1 (Foundation) Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Ein OpenAI-kompatibler HTTP-Server mit Auth, Warteschlange, Streaming und Fehlerformat, der gegen ein Test-Backend vollständig geprüft ist und auf dem Desktop läuft, plus ein baubares Android-Gerüst mit CI.
+**Goal:** An OpenAI-compatible HTTP server with auth, queue, streaming and error format, fully verified against a test backend and running on the desktop, plus a buildable Android skeleton with CI.
 
-**Architecture:** Zwei Gradle-Module. `:core` ist reines Kotlin/JVM und enthält Engine-Verträge, `EngineManager`, API und Tests. `:app` ist das Android-Gerüst und hängt von `:core` ab. In dieser Stufe enthält `:app` nur Manifest und einen leeren Startbildschirm; die echte Engine folgt in Stufe 2.
+**Architecture:** Two Gradle modules. `:core` is pure Kotlin/JVM and contains the engine contracts, `EngineManager`, the API and tests. `:app` is the Android skeleton and depends on `:core`. In this stage `:app` contains only the manifest and an empty start screen; the real engine follows in Stage 2.
 
-**Tech Stack:** Kotlin 2.x, Gradle (Kotlin DSL, Version Catalog), Ktor Server (CIO), kotlinx.serialization, kotlinx.coroutines, JUnit 5 mit `kotlin-test`, `ktor-server-test-host`, GitHub Actions.
+**Tech Stack:** Kotlin 2.x, Gradle (Kotlin DSL, version catalog), Ktor Server (CIO), kotlinx.serialization, kotlinx.coroutines, JUnit 5 with `kotlin-test`, `ktor-server-test-host`, GitHub Actions.
 
-**Spec:** `docs/superpowers/specs/2026-11-27-pocketnode-design.md` (Abschnitte 5, 6, 12, 13)
+**Spec:** `docs/superpowers/specs/2026-11-27-pocketnode-design.md` (sections 5, 6, 12, 13)
 
-**Umfang:** Dieser Plan deckt Stufe 1 der Spec ab. Die Stufen 2 bis 5 bekommen je einen eigenen Plan, weil sie von Ergebnissen auf dem Gerät abhängen.
+**Scope:** This plan covers Stage 1 of the spec. Stages 2 to 5 each get their own plan because they depend on results on the device.
 
 ## Global Constraints
 
-- Paket-Wurzel in beiden Modulen: `com.pocketnode.server`
-- `applicationId` und `namespace`: `com.pocketnode.server`
-- `minSdk = 31`, ABI nur `arm64-v8a`
-- Alle Versionen stehen in `gradle/libs.versions.toml`. Kein `latest.release`, keine dynamischen Versionen. Der Umsetzer wählt beim Anlegen die jeweils aktuelle stabile Version.
-- `:core` darf keine `android.*`-Klassen importieren.
-- JSON wird immer über kotlinx.serialization erzeugt, nie als zusammengesetzter String.
-- Alle Fehlerantworten haben das Format `{"error":{"message":"…","type":"…","code":"…"}}`.
-- Warteschlange: genau 1 laufende Generierung, höchstens 4 wartende.
-- `/health` ist ohne Token erreichbar, alles unter `/v1/` nur mit Token.
-- Commit-Nachrichten im Stil `feat: …`, `test: …`, `chore: …`.
+- Package root in both modules: `com.pocketnode.server`
+- `applicationId` and `namespace`: `com.pocketnode.server`
+- `minSdk = 31`, ABI `arm64-v8a` only
+- All versions live in `gradle/libs.versions.toml`. No `latest.release`, no dynamic versions. The implementer picks the current stable version of each when creating it.
+- `:core` must not import any `android.*` classes.
+- JSON is always produced through kotlinx.serialization, never as a concatenated string.
+- All error responses have the format `{"error":{"message":"…","type":"…","code":"…"}}`.
+- Queue: exactly 1 running generation, at most 4 waiting.
+- `/health` is reachable without a token, everything under `/v1/` only with a token.
+- Commit messages in the style `feat: …`, `test: …`, `chore: …`.
 
 ## Review Focus
 
-1. **Kaputte Eingabe:** ungültiges JSON, fehlendes oder leeres `messages` → 400 im Fehlerformat, kein 500. (Test in Task 5)
-2. **Abbruch beim Warten:** Ein Client trennt die Verbindung, während seine Anfrage in der Warteschlange steht → der Platz wird frei, die nächste Anfrage kommt dran. (Test in Task 3)
-3. **Backend-Fehler mitten im Stream:** → der Stream endet mit einem Fehler-Event, die Warteschlange ist danach frei, die nächste Anfrage funktioniert. (Tests in Task 3 und Task 6)
-4. **Abweichende Auth-Header:** `bearer` kleingeschrieben, doppelte Leerzeichen, falsches Schema, leerer Token → 401 oder Erfolg, nie 500. (Test in Task 5)
-5. **Fehlgeschlagener Modellwechsel:** Das Laden wirft → 503, der Zustand zeigt „kein Modell geladen“, eine spätere Anfrage versucht das Laden erneut. (Test in Task 3)
+1. **Malformed input:** invalid JSON, missing or empty `messages` → 400 in the error format, no 500. (Test in Task 5)
+2. **Cancel while waiting:** A client disconnects while its request is in the queue → the slot is freed, the next request gets its turn. (Test in Task 3)
+3. **Backend error mid-stream:** → the stream ends with an error event, the queue is free afterwards, the next request works. (Tests in Task 3 and Task 6)
+4. **Unusual auth headers:** lowercase `bearer`, double spaces, wrong scheme, empty token → 401 or success, never 500. (Test in Task 5)
+5. **Failed model switch:** Loading throws → 503, the state shows "no model loaded", a later request tries loading again. (Test in Task 3)
 
 ---
 
@@ -44,21 +44,21 @@ README.md
 core/build.gradle.kts
 core/src/main/kotlin/com/pocketnode/server/
   engine/Types.kt             Accelerator, ModelFile, LoadedModel, ChatMessage, GenerationRequest, GenerationEvent
-  engine/InferenceBackend.kt  Schnittstelle
-  engine/EngineException.kt   Fehlerarten
-  engine/GenerationLimits.kt  max_tokens und stop als Flow-Operator
-  engine/ModelCatalog.kt      Schnittstelle + InMemoryModelCatalog
-  engine/EngineManager.kt     Warteschlange, Modellwechsel, Zustand
-  engine/FakeBackend.kt       Test- und Desktop-Backend
-  api/Dto.kt                  Request- und Response-Typen
-  api/RequestMapper.kt        Validierung, DTO → GenerationRequest
-  api/Errors.kt               ApiError, Zuordnung Exception → Status
-  api/Auth.kt                 Bearer-Prüfung
-  api/Module.kt               Ktor-Modul mit Routen
-  api/Sse.kt                  Streaming-Antwort
-  api/PocketNodeServer.kt     start/stop mit CIO
-  DevMain.kt                  Desktop-Start mit FakeBackend
-core/src/test/kotlin/com/pocketnode/server/…   ein Testfile je Quelldatei
+  engine/InferenceBackend.kt  interface
+  engine/EngineException.kt   error kinds
+  engine/GenerationLimits.kt  max_tokens and stop as a flow operator
+  engine/ModelCatalog.kt      interface + InMemoryModelCatalog
+  engine/EngineManager.kt     queue, model switching, state
+  engine/FakeBackend.kt       test and desktop backend
+  api/Dto.kt                  request and response types
+  api/RequestMapper.kt        validation, DTO → GenerationRequest
+  api/Errors.kt               ApiError, mapping exception → status
+  api/Auth.kt                 bearer check
+  api/Module.kt               Ktor module with routes
+  api/Sse.kt                  streaming response
+  api/PocketNodeServer.kt     start/stop with CIO
+  DevMain.kt                  desktop start with FakeBackend
+core/src/test/kotlin/com/pocketnode/server/…   one test file per source file
 app/build.gradle.kts
 app/src/main/AndroidManifest.xml
 app/src/main/java/com/pocketnode/server/MainActivity.kt
@@ -66,22 +66,22 @@ app/src/main/java/com/pocketnode/server/MainActivity.kt
 
 ---
 
-### Task 1: Projektgerüst und CI
+### Task 1: Project skeleton and CI
 
 **Files:**
-- Create: `settings.gradle.kts`, `build.gradle.kts`, `gradle/libs.versions.toml`, Gradle-Wrapper, `.gitignore`
+- Create: `settings.gradle.kts`, `build.gradle.kts`, `gradle/libs.versions.toml`, Gradle wrapper, `.gitignore`
 - Create: `core/build.gradle.kts`, `core/src/test/kotlin/com/pocketnode/server/SmokeTest.kt`
 - Create: `app/build.gradle.kts`, `app/src/main/AndroidManifest.xml`, `app/src/main/java/com/pocketnode/server/MainActivity.kt`
 - Create: `.github/workflows/ci.yml`
 
 **Interfaces:**
-- Produces: Module `:core` (Plugins `kotlin("jvm")`, `kotlin("plugin.serialization")`, JUnit-5-Plattform, JVM-Ziel 17) und `:app` (`implementation(project(":core"))`).
+- Produces: modules `:core` (plugins `kotlin("jvm")`, `kotlin("plugin.serialization")`, JUnit 5 platform, JVM target 17) and `:app` (`implementation(project(":core"))`).
 
-- [ ] **Step 1: Wrapper, Settings, Version Catalog und `.gitignore` anlegen**
+- [ ] **Step 1: Create wrapper, settings, version catalog and `.gitignore`**
 
-`libs.versions.toml` enthält Einträge für: kotlin, agp, ktor, coroutines, serialization-json, junit, compose-bom, activity-compose, core-ktx. `.gitignore`: `.gradle/`, `build/`, `local.properties`, `.idea/`, `*.iml`.
+`libs.versions.toml` contains entries for: kotlin, agp, ktor, coroutines, serialization-json, junit, compose-bom, activity-compose, core-ktx. `.gitignore`: `.gradle/`, `build/`, `local.properties`, `.idea/`, `*.iml`.
 
-- [ ] **Step 2: `:core` mit einem Smoke-Test anlegen**
+- [ ] **Step 2: Create `:core` with a smoke test**
 
 ```kotlin
 class SmokeTest {
@@ -89,34 +89,34 @@ class SmokeTest {
 }
 ```
 
-- [ ] **Step 3: Test ausführen**
+- [ ] **Step 3: Run the test**
 
 Run: `./gradlew :core:test`
-Expected: `BUILD SUCCESSFUL`, 1 Test bestanden
+Expected: `BUILD SUCCESSFUL`, 1 test passed
 
-- [ ] **Step 4: `:app` anlegen**
+- [ ] **Step 4: Create `:app`**
 
-`build.gradle.kts`: `compileSdk` und `targetSdk` aktuelle stabile API, `minSdk = 31`, `abiFilters += "arm64-v8a"`, Compose über das Kotlin-Compose-Compiler-Plugin, `versionName = "0.1.0"`.
+`build.gradle.kts`: `compileSdk` and `targetSdk` current stable API, `minSdk = 31`, `abiFilters += "arm64-v8a"`, Compose via the Kotlin Compose compiler plugin, `versionName = "0.1.0"`.
 
-Manifest: Berechtigungen `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`, `WAKE_LOCK`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`, `POST_NOTIFICATIONS`, `RECEIVE_BOOT_COMPLETED`, `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`. Innerhalb von `<application>`: `uses-native-library` für `libvndksupport.so`, `libOpenCL.so`, `libOpenCL-pixel.so`, jeweils `android:required="false"`. `android:allowBackup="false"`. Noch kein Service-Eintrag.
+Manifest: permissions `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`, `WAKE_LOCK`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`, `POST_NOTIFICATIONS`, `RECEIVE_BOOT_COMPLETED`, `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`. Inside `<application>`: `uses-native-library` for `libvndksupport.so`, `libOpenCL.so`, `libOpenCL-pixel.so`, each with `android:required="false"`. `android:allowBackup="false"`. No service entry yet.
 
-`MainActivity`: Compose-Bildschirm mit dem Text „PocketNode“ und der Zeile „Stufe 1: Server-Kern, noch ohne Engine“.
+`MainActivity`: Compose screen with the text "PocketNode" and the line "Stage 1: server core, no engine yet".
 
-- [ ] **Step 5: CI anlegen**
+- [ ] **Step 5: Create CI**
 
-`ci.yml`: Auslöser `push` und `pull_request`. Ein Job auf `ubuntu-latest` mit JDK 17 und `gradle/actions/setup-gradle`: `./gradlew :core:test :app:assembleDebug`, danach Upload von `app/build/outputs/apk/debug/*.apk` als Artefakt und der Testberichte bei Fehlschlag.
+`ci.yml`: triggers `push` and `pull_request`. One job on `ubuntu-latest` with JDK 17 and `gradle/actions/setup-gradle`: `./gradlew :core:test :app:assembleDebug`, then upload `app/build/outputs/apk/debug/*.apk` as an artifact and the test reports on failure.
 
 - [ ] **Step 6: Commit**
 
 ```bash
-git add -A && git commit -m "chore: Projektgerüst mit :core, :app und CI"
+git add -A && git commit -m "chore: project skeleton with :core, :app and CI"
 ```
 
-Hinweis: `:app:assembleDebug` braucht das Android SDK und wird nur in der CI geprüft. Lokal reicht `./gradlew :core:test`.
+Note: `:app:assembleDebug` needs the Android SDK and is only checked in CI. Locally `./gradlew :core:test` is enough.
 
 ---
 
-### Task 2: Engine-Verträge, Limits und FakeBackend
+### Task 2: Engine contracts, limits and FakeBackend
 
 **Files:**
 - Create: `engine/Types.kt`, `engine/InferenceBackend.kt`, `engine/EngineException.kt`, `engine/GenerationLimits.kt`, `engine/FakeBackend.kt`
@@ -150,15 +150,15 @@ interface InferenceBackend {
     val name: String
     val supported: Set<Accelerator>
     suspend fun load(model: ModelFile, preferred: Accelerator, cpuThreads: Int): LoadedModel
-    fun generate(request: GenerationRequest): Flow<GenerationEvent>   // endet immer mit genau einem Done
+    fun generate(request: GenerationRequest): Flow<GenerationEvent>   // always ends with exactly one Done
     suspend fun unload()
 }
 
 sealed class EngineException(message: String) : Exception(message) {
     class QueueFull(val retryAfterSeconds: Int) : EngineException
     class ModelNotFound(val modelId: String) : EngineException
-    class ModelNotLoaded(val modelId: String) : EngineException      // anderes Modell verlangt, Wechsel aus
-    class NoModelAvailable : EngineException                          // nichts geladen, nichts installiert
+    class ModelNotLoaded(val modelId: String) : EngineException      // another model requested, switching off
+    class NoModelAvailable : EngineException                          // nothing loaded, nothing installed
     class ModelLoadFailed(val modelId: String, cause: Throwable) : EngineException
     class Unavailable(val reason: String, val retryAfterSeconds: Int) : EngineException
     class ContextLengthExceeded(val limitTokens: Int) : EngineException
@@ -167,54 +167,54 @@ sealed class EngineException(message: String) : Exception(message) {
 fun Flow<GenerationEvent>.withLimits(maxTokens: Int?, stop: List<String>): Flow<GenerationEvent>
 
 class FakeBackend(
-    val tokens: List<String> = listOf("Hallo", " von", " PocketNode", "."),
+    val tokens: List<String> = listOf("Hello", " from", " PocketNode", "."),
     val tokenDelayMs: Long = 0,
-    val failLoadFor: Set<String> = emptySet(),        // Modell-IDs, deren Laden wirft
-    val failAfterTokens: Int? = null,                 // wirft IllegalStateException nach n Tokens
+    val failLoadFor: Set<String> = emptySet(),        // model IDs whose load throws
+    val failAfterTokens: Int? = null,                 // throws IllegalStateException after n tokens
     override val supported: Set<Accelerator> = setOf(Accelerator.CPU, Accelerator.GPU),
 ) : InferenceBackend {
-    val loadCalls: List<String>                       // geladene Modell-IDs in Reihenfolge
-    val activeGenerations: Int                        // gerade laufende generate-Flows
+    val loadCalls: List<String>                       // loaded model IDs in order
+    val activeGenerations: Int                        // currently running generate flows
 }
 ```
 
-`FakeBackend.load` gibt den gewünschten Beschleuniger zurück, wenn er in `supported` liegt, sonst `CPU`. `contextTokens = 4096`. `Usage` im `Done`: `promptTokens` = Summe der Wortanzahl aller Nachrichten, `completionTokens` = Anzahl ausgegebener Tokens.
+`FakeBackend.load` returns the requested accelerator if it is in `supported`, otherwise `CPU`. `contextTokens = 4096`. `Usage` in `Done`: `promptTokens` = sum of the word counts of all messages, `completionTokens` = number of emitted tokens.
 
-`withLimits` zählt jedes `Token`-Event als ein Token.
+`withLimits` counts every `Token` event as one token.
 
-- [ ] **Step 1: Tests für `withLimits` schreiben**
+- [ ] **Step 1: Write tests for `withLimits`**
 
 ```kotlin
-@Test fun `stops after maxTokens with LENGTH`()        // 4 Tokens, maxTokens=2 → 2 Tokens, Done(LENGTH)
-@Test fun `passes through without limits`()            // 4 Tokens, Done(STOP) unverändert
-@Test fun `cuts at stop sequence inside one token`()   // ["ab", "cXd"], stop=["X"] → Text "abc", Done(STOP)
-@Test fun `cuts at stop sequence spanning two tokens`()// ["Hal", "lo EN", "D mehr"], stop=["END"] → Text "Hallo ", Done(STOP)
-@Test fun `does not hold back text forever`()          // stop=["XYZ"], Tokens ohne Treffer → voller Text kommt an
+@Test fun `stops after maxTokens with LENGTH`()        // 4 tokens, maxTokens=2 → 2 tokens, Done(LENGTH)
+@Test fun `passes through without limits`()            // 4 tokens, Done(STOP) unchanged
+@Test fun `cuts at stop sequence inside one token`()   // ["ab", "cXd"], stop=["X"] → text "abc", Done(STOP)
+@Test fun `cuts at stop sequence spanning two tokens`()// ["Hel", "lo EN", "D more"], stop=["END"] → text "Hello ", Done(STOP)
+@Test fun `does not hold back text forever`()          // stop=["XYZ"], tokens without a match → full text arrives
 @Test fun `maxTokens zero yields only Done LENGTH`()
 ```
 
-Geprüft wird jeweils der zusammengesetzte Text aller `Token`-Events und das letzte Event.
+Each test checks the concatenated text of all `Token` events and the last event.
 
-- [ ] **Step 2: Fehlschlag prüfen**
+- [ ] **Step 2: Verify the failure**
 
 Run: `./gradlew :core:test --tests '*GenerationLimitsTest'`
-Expected: FAIL, `withLimits` nicht definiert
+Expected: FAIL, `withLimits` not defined
 
-- [ ] **Step 3: Typen, Schnittstelle, Exceptions und `withLimits` implementieren**
+- [ ] **Step 3: Implement types, interface, exceptions and `withLimits`**
 
-Ansatz für `stop`: Text puffern und nur den Teil weitergeben, der sicher kein Anfang einer Stop-Sequenz mehr sein kann (Pufferlänge höchstens längste Stop-Sequenz minus 1). Am Ende den Rest ausgeben. Das `Usage` des ursprünglichen `Done` bleibt erhalten; bei vorzeitigem Ende ist `usage = null`.
+Approach for `stop`: buffer text and pass on only the part that can no longer be the start of a stop sequence (buffer length at most the longest stop sequence minus 1). Emit the remainder at the end. The `Usage` of the original `Done` is kept; on an early end, `usage = null`.
 
-- [ ] **Step 4: Tests für `FakeBackend` schreiben und implementieren**
+- [ ] **Step 4: Write and implement tests for `FakeBackend`**
 
 ```kotlin
 @Test fun `emits configured tokens then Done STOP`()
 @Test fun `load records calls and reports accelerator`()      // preferred=NPU → CPU
 @Test fun `load throws for ids in failLoadFor`()
 @Test fun `throws after failAfterTokens`()
-@Test fun `activeGenerations returns to zero after cancel`()  // tokenDelayMs=50, nach erstem Token abbrechen
+@Test fun `activeGenerations returns to zero after cancel`()  // tokenDelayMs=50, cancel after the first token
 ```
 
-- [ ] **Step 5: Alle Tests ausführen**
+- [ ] **Step 5: Run all tests**
 
 Run: `./gradlew :core:test`
 Expected: PASS
@@ -222,19 +222,19 @@ Expected: PASS
 - [ ] **Step 6: Commit**
 
 ```bash
-git add -A && git commit -m "feat: Engine-Verträge, Limits und FakeBackend"
+git add -A && git commit -m "feat: engine contracts, limits and FakeBackend"
 ```
 
 ---
 
-### Task 3: ModelCatalog und EngineManager
+### Task 3: ModelCatalog and EngineManager
 
 **Files:**
 - Create: `engine/ModelCatalog.kt`, `engine/EngineManager.kt`
 - Test: `engine/EngineManagerTest.kt`
 
 **Interfaces:**
-- Consumes: alles aus Task 2
+- Consumes: everything from Task 2
 - Produces:
 
 ```kotlin
@@ -245,7 +245,7 @@ interface ModelCatalog {
 class InMemoryModelCatalog(models: List<ModelFile>) : ModelCatalog
 
 fun interface AdmissionGate {
-    fun rejection(): EngineException.Unavailable?     // null = Anfrage zulassen
+    fun rejection(): EngineException.Unavailable?     // null = admit the request
     companion object { val Open = AdmissionGate { null } }
 }
 
@@ -259,7 +259,7 @@ data class EngineConfig(
 
 data class EngineState(
     val loaded: LoadedModel? = null,
-    val loading: String? = null,       // Modell-ID während des Ladens
+    val loading: String? = null,       // model ID while loading
     val running: Boolean = false,
     val waiting: Int = 0,
     val lastError: String? = null,
@@ -278,50 +278,50 @@ class EngineManager(
 }
 ```
 
-Regeln für `generate` (kalter Flow, alle Prüfungen beim Einsammeln):
+Rules for `generate` (cold flow, all checks happen on collection):
 
-1. `gate.rejection()` liefert etwas → werfen.
-2. Läuft bereits eine Generierung und warten schon `maxWaiting` Anfragen → `QueueFull(queueRetryAfterSeconds)`.
-3. Sonst einreihen (FIFO). `state.waiting` zählt die Wartenden.
-4. Wenn dran: Zielmodell bestimmen. `modelId == null` → geladenes Modell; ist keines geladen, das erste aus `catalog.list()`; ist der Katalog leer → `NoModelAvailable`.
-5. `modelId` nicht im Katalog → `ModelNotFound`.
-6. Zielmodell ist nicht das geladene: bei `autoSwitch` laden, sonst `ModelNotLoaded`. Ist gar nichts geladen, wird unabhängig von `autoSwitch` geladen.
-7. Laden wirft → `backend.unload()`, `state.loaded = null`, `lastError` gesetzt, `ModelLoadFailed`.
-8. `backend.generate(request).withLimits(request.maxTokens, request.stop)` weiterreichen.
-9. Bei Ende, Fehler oder Abbruch den Platz freigeben, auch wenn die Anfrage noch wartete.
+1. `gate.rejection()` returns something → throw it.
+2. A generation is already running and `maxWaiting` requests are already waiting → `QueueFull(queueRetryAfterSeconds)`.
+3. Otherwise enqueue (FIFO). `state.waiting` counts the waiting requests.
+4. When its turn comes: determine the target model. `modelId == null` → the loaded model; if none is loaded, the first one from `catalog.list()`; if the catalog is empty → `NoModelAvailable`.
+5. `modelId` not in the catalog → `ModelNotFound`.
+6. Target model is not the loaded one: load it if `autoSwitch` is on, otherwise `ModelNotLoaded`. If nothing at all is loaded, load regardless of `autoSwitch`.
+7. Loading throws → `backend.unload()`, `state.loaded = null`, `lastError` set, `ModelLoadFailed`.
+8. Pass on `backend.generate(request).withLimits(request.maxTokens, request.stop)`.
+9. On end, error or cancellation, release the slot, even if the request was still waiting.
 
-- [ ] **Step 1: Tests schreiben**
+- [ ] **Step 1: Write tests**
 
-Alle Tests mit `runTest` und `FakeBackend`. Katalog: `m1`, `m2`.
+All tests use `runTest` and `FakeBackend`. Catalog: `m1`, `m2`.
 
 ```kotlin
 @Test fun `loads first catalog model when nothing loaded and model is null`()
 @Test fun `unknown model throws ModelNotFound`()
 @Test fun `empty catalog throws NoModelAvailable`()
-@Test fun `switches model when autoSwitch is on`()             // m1, dann m2 → loadCalls == [m1, m2]
+@Test fun `switches model when autoSwitch is on`()             // m1, then m2 → loadCalls == [m1, m2]
 @Test fun `autoSwitch off throws ModelNotLoaded for other model`()
-@Test fun `runs one generation at a time`()                    // 3 parallele Anfragen, activeGenerations nie > 1
+@Test fun `runs one generation at a time`()                    // 3 parallel requests, activeGenerations never > 1
 @Test fun `serves waiting requests in arrival order`()
-@Test fun `sixth concurrent request throws QueueFull`()        // 1 läuft + 4 warten, Nr. 6 → QueueFull(5)
+@Test fun `sixth concurrent request throws QueueFull`()        // 1 running + 4 waiting, no. 6 → QueueFull(5)
 @Test fun `cancelled waiting request frees its slot`()         // Review Focus 2
 @Test fun `cancelled running request stops backend and serves next`()
-@Test fun `backend failure mid stream frees the queue`()       // Review Focus 3: failAfterTokens=1, danach normale Anfrage
+@Test fun `backend failure mid stream frees the queue`()       // Review Focus 3: failAfterTokens=1, then a normal request
 @Test fun `failed load leaves no model loaded and retries later`() // Review Focus 5: failLoadFor={m2}
-@Test fun `gate rejection throws Unavailable before queueing`() // state.waiting bleibt 0
+@Test fun `gate rejection throws Unavailable before queueing`() // state.waiting stays 0
 @Test fun `applies maxTokens and stop from request`()
 @Test fun `state reflects loading running and waiting`()
 ```
 
-- [ ] **Step 2: Fehlschlag prüfen**
+- [ ] **Step 2: Verify the failure**
 
 Run: `./gradlew :core:test --tests '*EngineManagerTest'`
-Expected: FAIL, `EngineManager` nicht definiert
+Expected: FAIL, `EngineManager` not defined
 
-- [ ] **Step 3: `ModelCatalog`, `InMemoryModelCatalog` und `EngineManager` implementieren**
+- [ ] **Step 3: Implement `ModelCatalog`, `InMemoryModelCatalog` and `EngineManager`**
 
-Ansatz: ein `Mutex` für die laufende Generierung plus ein Zähler für Wartende, der vor dem `lock()` erhöht und in `finally` gesenkt wird. Kotlins `Mutex` ist fair, das ergibt die FIFO-Reihenfolge.
+Approach: a `Mutex` for the running generation plus a counter for waiters, incremented before `lock()` and decremented in `finally`. Kotlin's `Mutex` is fair, which gives the FIFO order.
 
-- [ ] **Step 4: Tests ausführen**
+- [ ] **Step 4: Run tests**
 
 Run: `./gradlew :core:test --tests '*EngineManagerTest'`
 Expected: PASS
@@ -329,12 +329,12 @@ Expected: PASS
 - [ ] **Step 5: Commit**
 
 ```bash
-git add -A && git commit -m "feat: EngineManager mit Warteschlange und Modellwechsel"
+git add -A && git commit -m "feat: EngineManager with queue and model switching"
 ```
 
 ---
 
-### Task 4: API-Typen und Request-Zuordnung
+### Task 4: API types and request mapping
 
 **Files:**
 - Create: `api/Dto.kt`, `api/RequestMapper.kt`, `api/Errors.kt`
@@ -356,7 +356,7 @@ val ApiJson: Json   // ignoreUnknownKeys = true, encodeDefaults = true, explicit
     val temperature: Double? = null,
     @SerialName("top_p") val topP: Double? = null,
     @SerialName("top_k") val topK: Int? = null,
-    val stop: JsonElement? = null,              // String oder Array von Strings
+    val stop: JsonElement? = null,              // string or array of strings
     val n: Int? = null,
     val tools: JsonElement? = null,
     @SerialName("stream_options") val streamOptions: StreamOptions? = null,
@@ -364,68 +364,68 @@ val ApiJson: Json   // ignoreUnknownKeys = true, encodeDefaults = true, explicit
 @Serializable data class MessageDto(val role: String, val content: JsonElement? = null)
 @Serializable data class StreamOptions(@SerialName("include_usage") val includeUsage: Boolean = false)
 
-// Antworttypen: ChatCompletionResponse, Choice, AssistantMessage, UsageDto,
+// Response types: ChatCompletionResponse, Choice, AssistantMessage, UsageDto,
 // ChatCompletionChunk, ChunkChoice, Delta, ModelList, ModelItem, HealthResponse,
 // ErrorBody(error: ErrorDetail(message, type, code))
 
 class ApiError(val status: Int, val type: String, val code: String, message: String,
                val retryAfterSeconds: Int? = null) : Exception(message)
 
-fun ChatCompletionRequest.toGenerationRequest(): GenerationRequest   // wirft ApiError(400, …)
+fun ChatCompletionRequest.toGenerationRequest(): GenerationRequest   // throws ApiError(400, …)
 fun Throwable.toApiError(): ApiError
 ```
 
-Feste Werte in den Antworten: `object` ist `chat.completion`, `chat.completion.chunk`, `list` oder `model`; `owned_by` ist `pocketnode`; `id` ist `chatcmpl-<UUID>`; `created` ist die Unix-Zeit in Sekunden.
+Fixed values in the responses: `object` is `chat.completion`, `chat.completion.chunk`, `list` or `model`; `owned_by` is `pocketnode`; `id` is `chatcmpl-<UUID>`; `created` is the Unix time in seconds.
 
-`HealthResponse`: `status` (`ok`, `loading`, `no_model`, `unavailable`), `model`, `accelerator` (klein geschrieben), `queue`, `thermal` (nullable), `version`.
+`HealthResponse`: `status` (`ok`, `loading`, `no_model`, `unavailable`), `model`, `accelerator` (lowercase), `queue`, `thermal` (nullable), `version`.
 
-Regeln für `toGenerationRequest`:
+Rules for `toGenerationRequest`:
 
-| Eingabe | Ergebnis |
+| Input | Result |
 |---|---|
-| `messages` leer | 400 `invalid_request_error` / `messages_required` |
-| Rolle nicht `system`, `user`, `assistant` | 400 / `unsupported_role` |
-| `content` ist String | Text |
-| `content` ist Array aus `{"type":"text","text":…}` | Texte mit `\n` verbunden |
-| `content` enthält anderen Typ oder fehlt | 400 / `unsupported_content` |
+| `messages` empty | 400 `invalid_request_error` / `messages_required` |
+| Role not `system`, `user`, `assistant` | 400 / `unsupported_role` |
+| `content` is a string | Text |
+| `content` is an array of `{"type":"text","text":…}` | Texts joined with `\n` |
+| `content` contains another type or is missing | 400 / `unsupported_content` |
 | `n > 1` | 400 / `unsupported_parameter` |
-| `tools` gesetzt und kein leeres Array | 400 / `unsupported_parameter` |
-| `max_tokens` und `max_completion_tokens` | `max_completion_tokens` gewinnt |
-| Token-Limit negativ | 400 / `invalid_max_tokens` |
-| `stop` String | Liste mit einem Eintrag; leere Strings werden entfernt |
-| `stop` Array mit mehr als 4 Einträgen | 400 / `invalid_stop` |
-| `temperature` außerhalb 0..2, `top_p` außerhalb 0..1 | 400 / `invalid_sampling` |
+| `tools` set and not an empty array | 400 / `unsupported_parameter` |
+| `max_tokens` and `max_completion_tokens` | `max_completion_tokens` wins |
+| Token limit negative | 400 / `invalid_max_tokens` |
+| `stop` string | List with one entry; empty strings are removed |
+| `stop` array with more than 4 entries | 400 / `invalid_stop` |
+| `temperature` outside 0..2, `top_p` outside 0..1 | 400 / `invalid_sampling` |
 
-Zuordnung in `toApiError`:
+Mapping in `toApiError`:
 
 | Exception | Status | type | code | Retry-After |
 |---|---|---|---|---|
-| `ApiError` | unverändert | | | |
-| `QueueFull` | 429 | `rate_limit_error` | `queue_full` | ja |
+| `ApiError` | unchanged | | | |
+| `QueueFull` | 429 | `rate_limit_error` | `queue_full` | yes |
 | `ModelNotFound` | 404 | `invalid_request_error` | `model_not_found` | |
 | `ModelNotLoaded` | 400 | `invalid_request_error` | `model_not_loaded` | |
 | `NoModelAvailable` | 503 | `server_error` | `no_model` | |
 | `ModelLoadFailed` | 503 | `server_error` | `model_load_failed` | |
-| `Unavailable` | 503 | `server_error` | `unavailable` | ja |
+| `Unavailable` | 503 | `server_error` | `unavailable` | yes |
 | `ContextLengthExceeded` | 400 | `invalid_request_error` | `context_length_exceeded` | |
-| `SerializationException` und Ktors `BadRequestException` | 400 | `invalid_request_error` | `invalid_json` | |
-| alles andere | 500 | `server_error` | `internal_error` | |
+| `SerializationException` and Ktor's `BadRequestException` | 400 | `invalid_request_error` | `invalid_json` | |
+| anything else | 500 | `server_error` | `internal_error` | |
 
-Die Meldung bei 500 lautet fest „Interner Fehler“, die Ursache geht nur ins Log.
+The message for 500 is fixed as "Internal error"; the cause goes only to the log.
 
-- [ ] **Step 1: Tests schreiben**
+- [ ] **Step 1: Write tests**
 
-`RequestMapperTest`: je ein Test pro Zeile der Regeltabelle, dazu `maps roles and sampling into GenerationRequest` und `ignores unknown fields`.
-`DtoTest`: `chunk serializes without null fields`, `response has fixed object values`, `toApiError` je Zeile der Zuordnungstabelle.
+`RequestMapperTest`: one test per row of the rules table, plus `maps roles and sampling into GenerationRequest` and `ignores unknown fields`.
+`DtoTest`: `chunk serializes without null fields`, `response has fixed object values`, `toApiError` for each row of the mapping table.
 
-- [ ] **Step 2: Fehlschlag prüfen**
+- [ ] **Step 2: Verify the failure**
 
 Run: `./gradlew :core:test --tests '*api*'`
-Expected: FAIL, Typen nicht definiert
+Expected: FAIL, types not defined
 
-- [ ] **Step 3: `Dto.kt`, `RequestMapper.kt`, `Errors.kt` implementieren**
+- [ ] **Step 3: Implement `Dto.kt`, `RequestMapper.kt`, `Errors.kt`**
 
-- [ ] **Step 4: Tests ausführen**
+- [ ] **Step 4: Run tests**
 
 Run: `./gradlew :core:test --tests '*api*'`
 Expected: PASS
@@ -433,26 +433,26 @@ Expected: PASS
 - [ ] **Step 5: Commit**
 
 ```bash
-git add -A && git commit -m "feat: API-Typen, Validierung und Fehlerzuordnung"
+git add -A && git commit -m "feat: API types, validation and error mapping"
 ```
 
 ---
 
-### Task 5: Ktor-Modul mit Auth, Health, Models und nicht gestreamtem Chat
+### Task 5: Ktor module with auth, health, models and non-streamed chat
 
 **Files:**
 - Create: `api/Auth.kt`, `api/Module.kt`
 - Test: `api/ModuleTest.kt`
 
 **Interfaces:**
-- Consumes: `EngineManager`, `ModelCatalog`, alles aus Task 4
+- Consumes: `EngineManager`, `ModelCatalog`, everything from Task 4
 - Produces:
 
 ```kotlin
 class ApiDeps(
     val engine: EngineManager,
     val catalog: ModelCatalog,
-    val apiKey: () -> String?,              // null = Auth abgeschaltet
+    val apiKey: () -> String?,              // null = auth disabled
     val corsEnabled: () -> Boolean = { false },
     val thermal: () -> String? = { null },
     val version: String = "0.1.0",
@@ -463,29 +463,29 @@ fun Application.pocketNodeModule(deps: ApiDeps)
 fun checkBearer(header: String?, expected: String): Boolean
 ```
 
-`checkBearer`: Schema ohne Beachtung der Großschreibung, beliebig viele Leerzeichen zwischen Schema und Token, Vergleich mit `MessageDigest.isEqual` auf den UTF-8-Bytes.
+`checkBearer`: scheme compared case-insensitively, any number of spaces between scheme and token, comparison with `MessageDigest.isEqual` on the UTF-8 bytes.
 
-Fehlt der Token oder ist er falsch: 401, `type = "authentication_error"`, `code = "invalid_api_key"`, Header `WWW-Authenticate: Bearer`.
+If the token is missing or wrong: 401, `type = "authentication_error"`, `code = "invalid_api_key"`, header `WWW-Authenticate: Bearer`.
 
-Größenlimit für Request-Bodies: 4 MiB, darüber 413 mit `code = "request_too_large"`.
+Size limit for request bodies: 4 MiB, above that 413 with `code = "request_too_large"`.
 
-`/health`-Status: `loading`, wenn `state.loading != null`; sonst `ok`, wenn ein Modell geladen ist; sonst `no_model`.
+`/health` status: `loading` if `state.loading != null`; otherwise `ok` if a model is loaded; otherwise `no_model`.
 
-CORS: Ist `corsEnabled()` wahr, werden alle Origins sowie die Header `Authorization` und `Content-Type` erlaubt.
+CORS: If `corsEnabled()` is true, all origins and the headers `Authorization` and `Content-Type` are allowed.
 
-- [ ] **Step 1: Tests schreiben**
+- [ ] **Step 1: Write tests**
 
-Mit `testApplication`, `FakeBackend`, Katalog `m1`/`m2`, API-Key `test-key`.
+With `testApplication`, `FakeBackend`, catalog `m1`/`m2`, API key `test-key`.
 
 ```kotlin
 @Test fun `health works without token and reports no_model`()
 @Test fun `health reports ok model and accelerator after first chat`()
-@Test fun `models requires token`()                              // 401 + Fehlerformat + WWW-Authenticate
+@Test fun `models requires token`()                              // 401 + error format + WWW-Authenticate
 @Test fun `models lists catalog`()                               // ids [m1, m2], owned_by pocketnode
 @Test fun `auth accepts lowercase scheme and extra spaces`()     // Review Focus 4
-@Test fun `auth rejects wrong scheme empty token and wrong key`()// Review Focus 4, jeweils 401
+@Test fun `auth rejects wrong scheme empty token and wrong key`()// Review Focus 4, 401 each
 @Test fun `auth disabled when apiKey is null`()
-@Test fun `chat returns completion`()                            // content "Hallo von PocketNode.", finish_reason stop, usage gesetzt
+@Test fun `chat returns completion`()                            // content "Hello from PocketNode.", finish_reason stop, usage set
 @Test fun `chat with max_tokens 2 returns finish_reason length`()
 @Test fun `chat with unknown model returns 404 model_not_found`()
 @Test fun `invalid json returns 400 invalid_json`()              // Review Focus 1
@@ -498,16 +498,16 @@ Mit `testApplication`, `FakeBackend`, Katalog `m1`/`m2`, API-Key `test-key`.
 @Test fun `cors headers only when enabled`()
 ```
 
-- [ ] **Step 2: Fehlschlag prüfen**
+- [ ] **Step 2: Verify the failure**
 
 Run: `./gradlew :core:test --tests '*ModuleTest'`
-Expected: FAIL, `pocketNodeModule` nicht definiert
+Expected: FAIL, `pocketNodeModule` not defined
 
-- [ ] **Step 3: `Auth.kt` und `Module.kt` implementieren**
+- [ ] **Step 3: Implement `Auth.kt` and `Module.kt`**
 
-Ansatz: `ContentNegotiation` mit `ApiJson`, `StatusPages` ruft `toApiError()` und setzt bei Bedarf `Retry-After`. Die Auth-Prüfung läuft als Routen-Interceptor für `/v1`. Der nicht gestreamte Chat sammelt `engine.generate(...)` ein. Bei `stream = true` antwortet diese Task noch mit 400 `unsupported_parameter`; Task 6 ersetzt das.
+Approach: `ContentNegotiation` with `ApiJson`, `StatusPages` calls `toApiError()` and sets `Retry-After` where needed. The auth check runs as a route interceptor for `/v1`. The non-streamed chat collects `engine.generate(...)`. With `stream = true` this task still answers 400 `unsupported_parameter`; Task 6 replaces that.
 
-- [ ] **Step 4: Tests ausführen**
+- [ ] **Step 4: Run tests**
 
 Run: `./gradlew :core:test --tests '*ModuleTest'`
 Expected: PASS
@@ -515,16 +515,16 @@ Expected: PASS
 - [ ] **Step 5: Commit**
 
 ```bash
-git add -A && git commit -m "feat: HTTP-API mit Auth, Health, Models und Chat"
+git add -A && git commit -m "feat: HTTP API with auth, health, models and chat"
 ```
 
 ---
 
-### Task 6: Streaming per SSE
+### Task 6: Streaming via SSE
 
 **Files:**
 - Create: `api/Sse.kt`
-- Modify: `api/Module.kt` (Zweig `stream = true`)
+- Modify: `api/Module.kt` (`stream = true` branch)
 - Test: `api/SseTest.kt`
 
 **Interfaces:**
@@ -540,23 +540,23 @@ suspend fun ApplicationCall.respondChatStream(
 )
 ```
 
-Ablauf des Streams, jede Zeile als `data: <json>\n\n`:
+Flow of the stream, each line as `data: <json>\n\n`:
 
-1. Chunk mit `delta = {"role":"assistant","content":""}`
-2. Je Token ein Chunk mit `delta = {"content":"…"}`
-3. Chunk mit leerem `delta` und `finish_reason` (`stop` oder `length`)
-4. Nur bei `includeUsage`: Chunk mit `choices = []` und `usage`
+1. Chunk with `delta = {"role":"assistant","content":""}`
+2. One chunk per token with `delta = {"content":"…"}`
+3. Chunk with empty `delta` and `finish_reason` (`stop` or `length`)
+4. Only with `includeUsage`: chunk with `choices = []` and `usage`
 5. `data: [DONE]`
 
-Header: `Content-Type: text/event-stream`, `Cache-Control: no-cache`, `X-Accel-Buffering: no`. Nach jedem Event wird geflusht.
+Headers: `Content-Type: text/event-stream`, `Cache-Control: no-cache`, `X-Accel-Buffering: no`. Flush after every event.
 
-Fehler **vor** dem ersten Event (Warteschlange voll, Modell fehlt) ergeben eine normale Fehlerantwort mit Statuscode. Dazu wird das erste Event eingesammelt, bevor die Antwort beginnt. Fehler **nach** Beginn des Streams ergeben ein Event `data: {"error":{…}}` im Fehlerformat, danach endet der Stream ohne `[DONE]`.
+Errors **before** the first event (queue full, model missing) produce a normal error response with a status code. To achieve this, the first event is collected before the response begins. Errors **after** the stream has begun produce an event `data: {"error":{…}}` in the error format, after which the stream ends without `[DONE]`.
 
-- [ ] **Step 1: Tests schreiben**
+- [ ] **Step 1: Write tests**
 
 ```kotlin
 @Test fun `stream has role chunk content chunks finish chunk and DONE`()
-@Test fun `stream content concatenates to full text`()            // "Hallo von PocketNode."
+@Test fun `stream content concatenates to full text`()            // "Hello from PocketNode."
 @Test fun `all chunks share id and model`()
 @Test fun `stream with max_tokens 2 ends with finish_reason length`()
 @Test fun `include_usage adds usage chunk before DONE`()
@@ -565,18 +565,18 @@ Fehler **vor** dem ersten Event (Warteschlange voll, Modell fehlt) ergeben eine 
 @Test fun `unknown model before stream start returns 404 json`()
 @Test fun `backend failure mid stream emits error event and no DONE`()   // Review Focus 3
 @Test fun `request after mid stream failure succeeds`()                   // Review Focus 3
-@Test fun `client disconnect stops generation`()   // tokenDelayMs=50, Antwort nach erstem Chunk abbrechen,
-                                                   // danach backend.activeGenerations == 0
+@Test fun `client disconnect stops generation`()   // tokenDelayMs=50, abort the response after the first chunk,
+                                                   // then backend.activeGenerations == 0
 ```
 
-- [ ] **Step 2: Fehlschlag prüfen**
+- [ ] **Step 2: Verify the failure**
 
 Run: `./gradlew :core:test --tests '*SseTest'`
-Expected: FAIL (`stream = true` liefert noch 400)
+Expected: FAIL (`stream = true` still returns 400)
 
-- [ ] **Step 3: `Sse.kt` implementieren und in `Module.kt` einhängen**
+- [ ] **Step 3: Implement `Sse.kt` and hook it into `Module.kt`**
 
-- [ ] **Step 4: Alle Tests ausführen**
+- [ ] **Step 4: Run all tests**
 
 Run: `./gradlew :core:test`
 Expected: PASS
@@ -584,16 +584,16 @@ Expected: PASS
 - [ ] **Step 5: Commit**
 
 ```bash
-git add -A && git commit -m "feat: SSE-Streaming mit Abbruch und Fehler-Events"
+git add -A && git commit -m "feat: SSE streaming with cancellation and error events"
 ```
 
 ---
 
-### Task 7: Server-Start, Desktop-Lauf und README
+### Task 7: Server start, desktop run and README
 
 **Files:**
 - Create: `api/PocketNodeServer.kt`, `DevMain.kt`, `README.md`
-- Modify: `core/build.gradle.kts` (Plugin `application`, `mainClass = "com.pocketnode.server.DevMainKt"`)
+- Modify: `core/build.gradle.kts` (plugin `application`, `mainClass = "com.pocketnode.server.DevMainKt"`)
 - Test: `api/PocketNodeServerTest.kt`
 
 **Interfaces:**
@@ -603,38 +603,38 @@ git add -A && git commit -m "feat: SSE-Streaming mit Abbruch und Fehler-Events"
 ```kotlin
 class PocketNodeServer(private val deps: ApiDeps, private val host: String = "0.0.0.0", private val port: Int = 8080) {
     val isRunning: Boolean
-    fun start()          // zweiter Aufruf ohne Wirkung
-    fun stop()           // Schonfrist 1 s, Timeout 3 s; ohne laufenden Server ohne Wirkung
-    val boundPort: Int   // tatsächlicher Port, wichtig bei port = 0
+    fun start()          // second call has no effect
+    fun stop()           // grace period 1 s, timeout 3 s; no effect without a running server
+    val boundPort: Int   // actual port, important with port = 0
 }
 
-fun generateApiKey(): String   // "pn-" + 32 zufällige Bytes als URL-sicheres Base64 ohne Padding (SecureRandom)
+fun generateApiKey(): String   // "pn-" + 32 random bytes as URL-safe Base64 without padding (SecureRandom)
 ```
 
-`DevMain`: startet den Server mit `FakeBackend(tokenDelayMs = 40)` und dem Katalog `fake-small`, `fake-large`. Port aus `POCKETNODE_PORT` (Standard 8080), Key aus `POCKETNODE_API_KEY` oder neu erzeugt. Gibt Adresse und Key auf der Konsole aus.
+`DevMain`: starts the server with `FakeBackend(tokenDelayMs = 40)` and the catalog `fake-small`, `fake-large`. Port from `POCKETNODE_PORT` (default 8080), key from `POCKETNODE_API_KEY` or newly generated. Prints address and key to the console.
 
-- [ ] **Step 1: Tests schreiben**
+- [ ] **Step 1: Write tests**
 
 ```kotlin
-@Test fun `starts on free port and answers health`()     // port = 0, echter HTTP-Aufruf mit java.net.http.HttpClient
+@Test fun `starts on free port and answers health`()     // port = 0, real HTTP call with java.net.http.HttpClient
 @Test fun `start twice is a no-op`()
-@Test fun `stop releases the port`()                     // danach neuer Server auf demselben Port startbar
-@Test fun `generateApiKey has prefix and is unique`()    // beginnt mit "pn-", Länge ≥ 40, zwei Aufrufe verschieden
+@Test fun `stop releases the port`()                     // afterwards a new server can start on the same port
+@Test fun `generateApiKey has prefix and is unique`()    // starts with "pn-", length ≥ 40, two calls differ
 ```
 
-- [ ] **Step 2: Fehlschlag prüfen**
+- [ ] **Step 2: Verify the failure**
 
 Run: `./gradlew :core:test --tests '*PocketNodeServerTest'`
-Expected: FAIL, `PocketNodeServer` nicht definiert
+Expected: FAIL, `PocketNodeServer` not defined
 
-- [ ] **Step 3: `PocketNodeServer`, `generateApiKey` und `DevMain` implementieren**
+- [ ] **Step 3: Implement `PocketNodeServer`, `generateApiKey` and `DevMain`**
 
-- [ ] **Step 4: Tests ausführen**
+- [ ] **Step 4: Run tests**
 
 Run: `./gradlew :core:test`
 Expected: PASS
 
-- [ ] **Step 5: Von Hand gegenprüfen**
+- [ ] **Step 5: Cross-check by hand**
 
 ```bash
 POCKETNODE_API_KEY=dev ./gradlew :core:run &
@@ -645,25 +645,25 @@ curl -sN localhost:8080/v1/chat/completions -H "Authorization: Bearer dev" \
   -d '{"model":"fake-small","stream":true,"messages":[{"role":"user","content":"Hi"}]}'
 ```
 
-Expected: `/health` liefert JSON mit `"status":"no_model"`, `/v1/models` zwei Einträge, der Stream endet mit `data: [DONE]`.
+Expected: `/health` returns JSON with `"status":"no_model"`, `/v1/models` two entries, the stream ends with `data: [DONE]`.
 
-- [ ] **Step 6: README schreiben**
+- [ ] **Step 6: Write the README**
 
-Englisch. Inhalt: Kurzbeschreibung aus der Vorlage, Projektstatus („Stage 1 of 5: server core with a fake backend, no on-device inference yet“), Aufbau der Module, Desktop-Start mit den drei `curl`-Befehlen, Tabelle der Endpunkte und Fehlercodes, Verweis auf Spec und Plan, Hinweis zur NPU auf dem Tensor G2 mit Verweis auf Abschnitt 9 der Spec.
+In English. Contents: short description from the template, project status ("Stage 1 of 5: server core with a fake backend, no on-device inference yet"), module layout, desktop start with the three `curl` commands, table of endpoints and error codes, pointer to spec and plan, note on the NPU on the Tensor G2 with a pointer to section 9 of the spec.
 
 - [ ] **Step 7: Commit**
 
 ```bash
-git add -A && git commit -m "feat: Server-Start, Desktop-Lauf und README"
+git add -A && git commit -m "feat: server start, desktop run and README"
 ```
 
 ---
 
-## Abschluss der Stufe
+## End of the stage
 
-- [ ] `./gradlew :core:test` ist grün
-- [ ] CI ist grün, das Debug-APK liegt als Artefakt vor
-- [ ] Der Desktop-Lauf aus Task 7 funktioniert
-- [ ] Optional: Open WebUI gegen den Desktop-Lauf verbinden und einen Chat führen
+- [ ] `./gradlew :core:test` is green
+- [ ] CI is green, the debug APK is available as an artifact
+- [ ] The desktop run from Task 7 works
+- [ ] Optional: connect Open WebUI to the desktop run and hold a chat
 
-Danach folgt der Plan für Stufe 2 (LiteRT-LM-Backend, Service, Übersicht).
+The plan for Stage 2 follows (LiteRT-LM backend, service, overview).

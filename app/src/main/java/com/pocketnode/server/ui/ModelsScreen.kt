@@ -25,6 +25,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import com.pocketnode.server.models.FileNotReadableException
 import kotlinx.coroutines.delay
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.KeyboardType
@@ -52,7 +53,7 @@ fun ModelsScreen(viewModel: ModelsViewModel, modifier: Modifier = Modifier) {
     var confirmDelete by remember { mutableStateOf<String?>(null) }
     var showDownload by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { viewModel.refresh() }
-    // Fortschritt nur abfragen, solange der Bildschirm sichtbar ist.
+    // Only query the progress while the screen is visible.
     LaunchedEffect(Unit) {
         while (true) {
             viewModel.pollDownloads()
@@ -64,12 +65,12 @@ fun ModelsScreen(viewModel: ModelsViewModel, modifier: Modifier = Modifier) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            // Der ContentResolver kann bei Cloud-Anbietern blockieren.
+            // The ContentResolver can block with cloud providers.
             val name = withContext(Dispatchers.IO) {
                 context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                     ?.use { if (it.moveToFirst()) it.getString(0) else null }
             } ?: uri.lastPathSegment.orEmpty()
-            viewModel.import(name) { context.contentResolver.openInputStream(uri) ?: error("Datei nicht lesbar") }
+            viewModel.import(name) { context.contentResolver.openInputStream(uri) ?: throw FileNotReadableException() }
         }
     }
 
@@ -189,12 +190,12 @@ private const val MIB = 1024L * 1024
 private fun messageText(message: ModelsMessage): String = when (message) {
     is ModelsMessage.Imported -> stringResource(R.string.msg_imported, message.id)
     is ModelsMessage.NameTaken -> stringResource(R.string.msg_name_taken, message.id)
-    is ModelsMessage.ImportFailed -> stringResource(R.string.msg_import_failed, message.reason)
+    is ModelsMessage.ImportFailed -> stringResource(R.string.msg_import_failed, reasonString(message.reason))
     is ModelsMessage.DeleteLoaded -> stringResource(R.string.msg_delete_loaded, message.id)
-    is ModelsMessage.LoadFailed -> stringResource(R.string.msg_load_failed, message.id, message.reason)
+    is ModelsMessage.LoadFailed -> stringResource(R.string.msg_load_failed, message.id, engineErrorString(message.error, loadFailureContext = true))
     ModelsMessage.ServerStopped -> stringResource(R.string.msg_server_stopped)
     is ModelsMessage.DownloadStarted -> stringResource(R.string.msg_download_started, message.id)
-    is ModelsMessage.DownloadRejected -> stringResource(R.string.msg_download_rejected, message.reason)
+    is ModelsMessage.DownloadRejected -> stringResource(R.string.msg_download_rejected, reasonString(message.reason))
     is ModelsMessage.Downloaded -> stringResource(R.string.msg_downloaded, message.id)
-    is ModelsMessage.DownloadFailed -> stringResource(R.string.msg_download_failed, message.id, message.reason)
+    is ModelsMessage.DownloadFailed -> stringResource(R.string.msg_download_failed, message.id, reasonString(message.reason))
 }

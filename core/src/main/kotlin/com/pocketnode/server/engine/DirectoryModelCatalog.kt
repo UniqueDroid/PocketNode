@@ -5,8 +5,8 @@ import java.io.File
 private const val EXTENSION = ".litertlm"
 
 /**
- * Die Modelle in einem Ordner: alle nicht leeren `.litertlm`-Dateien. Der Ordner wird bei jedem Aufruf
- * neu gelesen, damit Dateien aus `adb push` oder einem Import sofort erscheinen und gelöschte verschwinden.
+ * The models in a directory: all non-empty `.litertlm` files. The directory is re-read on every call
+ * so that files from `adb push` or an import appear immediately and deleted ones disappear.
  */
 class DirectoryModelCatalog(private val directory: File) : ModelCatalog {
     override fun list(): List<ModelFile> =

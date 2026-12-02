@@ -47,7 +47,7 @@ class TestChatClientTest {
 
     private fun freePort(): Int = ServerSocket(0).use { it.localPort }
 
-    /** Startet einen echten Server mit [backend] und liefert ihn samt Port. */
+    /** Starts a real server with [backend] and returns it together with its port. */
     private suspend fun server(backend: FakeBackend = FakeBackend()): Pair<ServerController, Int> {
         val port = freePort()
         store.update { it.copy(port = port) }
@@ -69,7 +69,7 @@ class TestChatClientTest {
     fun `streams the answer and reports metrics`() = runBlocking<Unit> {
         server()
         val events = client().ask("Hi").toList()
-        assertEquals("Hallo von PocketNode.", events.filterIsInstance<TestChatEvent.Text>().joinToString("") { it.delta })
+        assertEquals("Hello from PocketNode.", events.filterIsInstance<TestChatEvent.Text>().joinToString("") { it.delta })
         val finished = assertIs<TestChatEvent.Finished>(events.last())
         assertEquals(200, finished.metrics.httpStatus)
         assertEquals("m1", finished.metrics.model)
@@ -116,7 +116,7 @@ class TestChatClientTest {
         val (controller, _) = server(FakeBackend(tokens = List(50) { "x" }, tokenDelayMs = 100))
         client().ask("Hi").first { it is TestChatEvent.Text && it.delta.isNotEmpty() }
         withTimeout(3_000) {
-            // 50 Token à 100 ms dauern 5 s; vorher fertig heißt: abgebrochen.
+            // 50 tokens at 100 ms take 5 s; finishing earlier means: cancelled.
             controller.status.first { (it as? ServerStatus.Running)?.engine?.let { e -> !e.running && e.finished >= 1 } == true }
         }
         Unit
@@ -136,7 +136,7 @@ class TestChatClientTest {
         val job = launch(Dispatchers.Default) { client().ask("Hi").toList() }
         delay(500)
         val took = measureTimeMillis { job.cancelAndJoin() }
-        assertTrue(took < 1_000, "Abbruch dauerte $took ms")
+        assertTrue(took < 1_000, "Cancel took $took ms")
     }
 
     @Test

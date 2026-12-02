@@ -24,7 +24,7 @@ import kotlin.test.assertTrue
 import kotlin.test.assertFailsWith
 
 /**
- * Läuft nur mit `POCKETNODE_TEST_MODEL=/pfad/zum/modell.litertlm`. Prüft das Backend gegen die echte Engine auf der CPU.
+ * Runs only with `POCKETNODE_TEST_MODEL=/path/to/model.litertlm`. Checks the backend against the real engine on the CPU.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class LiteRtRealModelTest {
@@ -34,7 +34,7 @@ class LiteRtRealModelTest {
 
     @BeforeAll
     fun loadModel() {
-        assumeTrue(path != null && File(path).isFile, "POCKETNODE_TEST_MODEL nicht gesetzt")
+        assumeTrue(path != null && File(path).isFile, "POCKETNODE_TEST_MODEL not set")
         backend = LiteRtLmBackend(cacheDir = System.getProperty("java.io.tmpdir"), log = ServerLog.Stderr)
         runBlocking {
             val loaded = backend.load(ModelFile("test", path!!, File(path).length()), Accelerator.CPU, 4)
@@ -57,7 +57,7 @@ class LiteRtRealModelTest {
     @Test
     fun `real model answers on CPU`() = runBlocking {
         val events = backend.generate(ask(ChatMessage(Role.USER, "Say hello in one short sentence."))).toList()
-        println("Antwort: ${events.text()}")
+        println("Answer: ${events.text()}")
         assertTrue(events.text().isNotBlank())
         assertTrue(events.last() is GenerationEvent.Done)
         assertTrue(contextTokens > 0, "contextTokens = $contextTokens")
@@ -67,17 +67,17 @@ class LiteRtRealModelTest {
     fun `real model respects maxTokens`() = runBlocking {
         val events = backend.generate(ask(ChatMessage(Role.USER, "Count from one to one hundred."), maxTokens = 5)).toList()
         val done = events.last() as GenerationEvent.Done
-        println("Gekürzt: '${events.text()}' usage=${done.usage}")
+        println("Truncated: '${events.text()}' usage=${done.usage}")
         assertEquals(FinishReason.LENGTH, done.reason)
         assertTrue((done.usage?.completionTokens ?: 0) <= 5)
     }
 
     @Test
     fun `real model receives the system instruction`() = runBlocking {
-        // Ein sehr kleines Testmodell befolgt Anweisungen nicht zuverlässig. Geprüft wird deshalb, dass die
-        // Systemanweisung in den Prompt eingeht. Der Vergleich ohne Systemanweisung taugt nicht: Manche
-        // Chat-Templates setzen dann eine eigene Standardanweisung ein. Verglichen werden zwei Anweisungen
-        // unterschiedlicher Länge.
+        // A very small test model does not follow instructions reliably. So what is checked is that the
+        // system instruction makes it into the prompt. Comparing against no system instruction does not work:
+        // some chat templates then insert their own default instruction. Two instructions of
+        // different length are compared.
         suspend fun promptTokens(system: String) = (
             backend.generate(
                 ask(ChatMessage(Role.SYSTEM, system), ChatMessage(Role.USER, "Is the sky blue?"), maxTokens = 4),
@@ -85,8 +85,8 @@ class LiteRtRealModelTest {
             ).usage!!.promptTokens
         val short = promptTokens("Answer briefly.")
         val long = promptTokens("Answer briefly. " + "Be precise, friendly and calm in every reply. ".repeat(5))
-        println("Prompt-Tokens kurze/lange Systemanweisung: $short/$long")
-        assertTrue(long >= short + 30, "kurz=$short lang=$long")
+        println("Prompt tokens short/long system instruction: $short/$long")
+        assertTrue(long >= short + 30, "short=$short long=$long")
     }
 
     @Test
@@ -105,11 +105,11 @@ class LiteRtRealModelTest {
                 ChatMessage(Role.ASSISTANT, "Nice to meet you, Jan. I will remember your name."),
                 ChatMessage(Role.USER, "What is my name? Answer with the name only."),
                 maxTokens = 8,
-                // Gierig, damit der Test nicht vom Zufall abhängt.
+                // Greedy, so that the test does not depend on chance.
                 sampling = Sampling(topK = 1),
             ),
         ).toList()
-        println("Verlauf: ${events.text()}")
+        println("History: ${events.text()}")
         assertTrue("jan" in events.text().lowercase())
     }
 
@@ -132,11 +132,11 @@ class LiteRtRealModelTest {
 
     @Test
     fun `corrupt model file fails to load`() = runBlocking<Unit> {
-        val broken = File.createTempFile("kaputt", ".litertlm").apply { writeText("kein modell") }
-        val empty = File.createTempFile("leer", ".litertlm")
+        val broken = File.createTempFile("broken", ".litertlm").apply { writeText("not a model") }
+        val empty = File.createTempFile("empty", ".litertlm")
         val other = LiteRtLmBackend(log = ServerLog { _, _, _ -> })
         for (file in listOf(broken, empty)) {
-            assertFailsWith<IllegalStateException> { other.load(ModelFile("kaputt", file.path, file.length()), Accelerator.CPU, 2) }
+            assertFailsWith<IllegalStateException> { other.load(ModelFile("broken", file.path, file.length()), Accelerator.CPU, 2) }
         }
         broken.delete()
         empty.delete()
@@ -146,7 +146,7 @@ class LiteRtRealModelTest {
     fun `answers vary without sampling values`() = runBlocking {
         val prompt = ChatMessage(Role.USER, "Invent a name for a cat. Answer with the name only.")
         val answers = List(4) { backend.generate(ask(prompt, maxTokens = 12)).toList().text() }
-        println("Antworten ohne Sampling-Werte: $answers")
-        assertTrue(answers.toSet().size > 1, "immer dieselbe Antwort: $answers")
+        println("Answers without sampling values: $answers")
+        assertTrue(answers.toSet().size > 1, "always the same answer: $answers")
     }
 }

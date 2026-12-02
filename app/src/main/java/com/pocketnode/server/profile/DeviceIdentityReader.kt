@@ -2,7 +2,7 @@ package com.pocketnode.server.profile
 
 import android.os.Build
 
-/** Liest die Gerätekennung aus android.os.Build. */
+/** Reads the device identity from android.os.Build. */
 object DeviceIdentityReader {
     fun current(): DeviceIdentity = DeviceIdentity(
         manufacturer = clean(Build.MANUFACTURER),
@@ -12,7 +12,7 @@ object DeviceIdentityReader {
         socModel = clean(Build.SOC_MODEL),
     )
 
-    /** Leere Werte und "unknown" (so meldet Build fehlende Angaben) werden zu "". */
+    /** Empty values and "unknown" (how Build reports missing data) become "". */
     private fun clean(value: String?): String {
         val v = value?.trim().orEmpty()
         return if (v.equals("unknown", ignoreCase = true)) "" else v

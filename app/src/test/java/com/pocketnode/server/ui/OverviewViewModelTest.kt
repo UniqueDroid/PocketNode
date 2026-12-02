@@ -1,6 +1,7 @@
 package com.pocketnode.server.ui
 
 import com.pocketnode.server.engine.Accelerator
+import com.pocketnode.server.engine.EngineError
 import com.pocketnode.server.engine.EngineState
 import com.pocketnode.server.engine.LoadedModel
 import com.pocketnode.server.hardware.DeviceSnapshot
@@ -62,6 +63,13 @@ class OverviewViewModelTest {
         assertEquals("pn-key", state.apiKey)
     }
 
+    @Test
+    fun `the typed last error is passed through`() {
+        val error = EngineError("model_load_failed", "Model 'gemma' could not be loaded", modelId = "gemma", causeMessage = "x")
+        val state = overviewState(ServerStatus.Running(8080, EngineState(lastError = error)), settings, device)
+        assertEquals(error, state.lastError)
+    }
+
     private fun running(loaded: Accelerator, requested: Accelerator) = ServerStatus.Running(
         8080,
         EngineState(loaded = LoadedModel("gemma", loaded, 4096), requestedAccelerator = requested),
@@ -69,7 +77,7 @@ class OverviewViewModelTest {
 
     @Test
     fun `fallback notice when the requested accelerator was not available`() {
-        // GPU von Hand oder „Automatisch“ ohne Profil: Die Engine fordert die GPU an, das Backend fiel auf die CPU zurück.
+        // GPU by hand or "Automatic" without a profile: the engine requests the GPU, the backend fell back to the CPU.
         val gpu = overviewState(running(Accelerator.CPU, requested = Accelerator.GPU), settings, device)
         assertTrue(gpu.fallbackNotice)
         assertEquals("GPU", gpu.requestedAccelerator)

@@ -50,14 +50,16 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val app = container
         val factory = viewModelFactory(app, applicationContext)
-        // Auto-open server mode only while this activity is visible (STARTED); never from the background or BootReceiver.
+        // Auto-open server mode only while this activity is resumed (never from the background or BootReceiver).
+        // RESUMED rather than STARTED: the battery exemption dialog only pauses this activity, so collecting again
+        // on resume re-evaluates once the user returns from it.
         lifecycleScope.launch {
-            repeatOnLifecycle(Lifecycle.State.STARTED) {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 combine(app.controller.status, app.settingsStore.settings.map { it.serverModeOnStart }) { status, on -> status to on }
                     .collect { (status, on) ->
-                        // Without the battery exemption the dialog/overview card must stay visible; checked on every emission.
-                        val exempt = BatteryExemption.isExempt(this@MainActivity)
-                        if (app.serverModeAutoOpen.shouldOpen(status, on, exempt)) startActivity(ServerModeActivity.intent(this@MainActivity))
+                        if (app.serverModeAutoOpen.shouldOpen(status, on) { BatteryExemption.isExempt(this@MainActivity) }) {
+                            startActivity(ServerModeActivity.intent(this@MainActivity))
+                        }
                     }
             }
         }
@@ -69,15 +71,15 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Eine Messung bei gestopptem Server läuft ohne Vordergrunddienst; im Hintergrund könnte Android sie einfrieren.
-     * Der Controller bricht sie dann ohne Speichern ab. Beim Drehen des Bildschirms nicht.
+     * A measurement with the server stopped runs without a foreground service; in the background Android could freeze it.
+     * The controller then cancels it without saving. Not when the screen is rotated.
      */
     override fun onStop() {
         super.onStop()
         if (!isChangingConfigurations) container.controller.appMovedToBackground()
     }
 
-    /** Die ViewModels überleben die Activity. Sie bekommen deshalb nur den Application-Context und den Controller-Scope. */
+    /** The ViewModels outlive the activity. They therefore get only the application context and the controller scope. */
     private fun viewModelFactory(app: AppContainer, appContext: android.content.Context) = object : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T = when (modelClass) {
@@ -130,7 +132,7 @@ class MainActivity : ComponentActivity() {
                 status = app.controller.status,
                 restart = { app.controller.restartInBackground() },
             )
-            else -> error("Unbekanntes ViewModel $modelClass")
+            else -> error("Unknown ViewModel $modelClass")
         } as T
     }
 }
@@ -149,9 +151,9 @@ private fun PocketNodeUi(factory: ViewModelProvider.Factory, openServerMode: () 
     val askPermissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {}
     LaunchedEffect(Unit) {
         val wanted = buildList {
-            // Ab Android 13 braucht die Benachrichtigung des Dienstes eine Erlaubnis.
+            // From Android 13 the notification of the service needs a permission.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) add(Manifest.permission.POST_NOTIFICATIONS)
-            // Ab Android 17 ohne diese Erlaubnis kein Zugriff aus dem lokalen Netz.
+            // From Android 17 without this permission there is no access from the local network.
             if (LocalNetworkAccess.isEnforced) add(LocalNetworkAccess.PERMISSION)
         }.filter { context.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (wanted.isNotEmpty()) askPermissions.launch(wanted.toTypedArray())

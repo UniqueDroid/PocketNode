@@ -19,9 +19,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 
-/** Die einzige Stelle, die LiteRT-LM-Klassen anfasst. Für Tests ersetzbar. */
+/** The only place that touches LiteRT-LM classes. Replaceable in tests. */
 interface LiteRtRuntime {
-    /** Lädt das Modell. Blockiert und wirft bei Fehlern. [npuLibraryDir] ist der Ordner mit den NPU-Bibliotheken des Herstellers. */
+    /** Loads the model. Blocks and throws on errors. [npuLibraryDir] is the directory with the vendor's NPU libraries. */
     fun open(
         modelPath: String,
         accelerator: Accelerator,
@@ -33,12 +33,12 @@ interface LiteRtRuntime {
 }
 
 interface LiteRtSession : AutoCloseable {
-    /** Größe des Kontextfensters in Tokens, 0 wenn unbekannt. */
+    /** Size of the context window in tokens, 0 if unknown. */
     val contextTokens: Int
 
     /**
-     * Kalter Flow mit Textstücken. Abbruch stoppt die Generierung in der Engine.
-     * Nach dem letzten Stück wird [onDone] mit den Token-Zahlen aufgerufen (`null`, wenn unbekannt).
+     * Cold flow of text chunks. Cancellation stops the generation in the engine.
+     * After the last chunk [onDone] is called with the token counts (`null` if unknown).
      */
     fun generate(plan: ConversationPlan, onDone: (promptTokens: Int?, completionTokens: Int?) -> Unit): Flow<String>
 }
@@ -53,13 +53,13 @@ object RealLiteRtRuntime : LiteRtRuntime {
         maxTokens: Int?,
         npuLibraryDir: String?,
     ): LiteRtSession {
-        // Ohne diesen Schalter liefert die Engine keine Token-Zahlen (geprüft mit 0.20.0).
+        // Without this switch the engine reports no token counts (checked with 0.20.0).
         ExperimentalFlags.enableBenchmark = true
         val backend = when (accelerator) {
             Accelerator.CPU -> Backend.CPU(threadCount = cpuThreads)
             Accelerator.GPU -> Backend.GPU()
             Accelerator.NPU -> Backend.NPU(
-                nativeLibraryDir = npuLibraryDir ?: throw IllegalArgumentException("Kein NPU-Bibliotheksordner gesetzt"),
+                nativeLibraryDir = npuLibraryDir ?: throw IllegalArgumentException("No NPU library directory set"),
             )
         }
         val modelContext = runCatching { ModelInfo.from(modelPath).use { it.maxContextTokens() } }.getOrDefault(0)
@@ -77,7 +77,7 @@ object RealLiteRtRuntime : LiteRtRuntime {
     }
 }
 
-// Token-Zahlen gibt es nur über die experimentelle Benchmark-API.
+// Token counts are only available through the experimental benchmark API.
 @OptIn(ExperimentalApi::class)
 private class RealSession(private val engine: Engine, override val contextTokens: Int) : LiteRtSession {
     override fun generate(plan: ConversationPlan, onDone: (Int?, Int?) -> Unit): Flow<String> = flow {
@@ -100,7 +100,7 @@ private class RealSession(private val engine: Engine, override val contextTokens
             runCatching { conversation.cancelProcess() }
             throw e
         } catch (e: LiteRtLmJniException) {
-            // 0.20.0 meldet zu lange Eingaben als "Input token ids are too long. Exceeding the maximum number of tokens …".
+            // 0.20.0 reports inputs that are too long as "Input token ids are too long. Exceeding the maximum number of tokens …".
             if (e.message.orEmpty().contains("too long", ignoreCase = true)) {
                 throw EngineException.ContextLengthExceeded(contextTokens)
             }

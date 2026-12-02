@@ -5,7 +5,7 @@ import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 
-/** QR-Code als Matrix, `true` = dunkles Modul. Ohne Rand, Fehlerkorrektur M. */
+/** QR code as a matrix, `true` = dark module. No border, error correction M. */
 fun qrMatrix(text: String): Array<BooleanArray> {
     val bits = QRCodeWriter().encode(
         text,

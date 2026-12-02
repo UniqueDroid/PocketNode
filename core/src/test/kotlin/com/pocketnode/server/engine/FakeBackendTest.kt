@@ -48,7 +48,7 @@ class FakeBackendTest {
     @Test
     fun `activeGenerations returns to zero after cancel`() = runTest {
         val backend = FakeBackend(tokenDelayMs = 50)
-        assertEquals(Token("Hallo"), backend.generate(request).first())
+        assertEquals(Token("Hello"), backend.generate(request).first())
         assertEquals(0, backend.activeGenerations)
     }
 }

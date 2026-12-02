@@ -55,7 +55,7 @@ class DiagnosisViewModelTest {
     private fun viewModel() = DiagnosisViewModel(
         ask = { asked += it; answer() },
         log = ServerLog { level, message, _ -> logLines += level to message },
-        // Kein echter IO-Thread: der Init-Refresh liefe sonst nach resetMain weiter und träfe den nächsten Test.
+        // No real IO thread: the init refresh would otherwise continue after resetMain and hit the next test.
         io = io,
     )
 
@@ -77,7 +77,7 @@ class DiagnosisViewModelTest {
 
     @Test
     fun `failure keeps text and shows the error`() {
-        answer = { flowOf(TestChatEvent.Text("a"), TestChatEvent.Failed("too_hot", "heiß", 503)) }
+        answer = { flowOf(TestChatEvent.Text("a"), TestChatEvent.Failed("too_hot", "hot", 503)) }
         val state = viewModel().apply { ask("Hi") }.testChat.value
         assertEquals("a", state.answer)
         assertEquals("too_hot", state.error?.code)
@@ -92,12 +92,12 @@ class DiagnosisViewModelTest {
 
     @Test
     fun `new question clears the previous answer`() {
-        answer = { flowOf(TestChatEvent.Text("alt"), TestChatEvent.Failed("too_hot", "heiß", 503)) }
-        val vm = viewModel().apply { ask("eins") }
-        answer = { flowOf(TestChatEvent.Text("neu")) }
-        vm.ask("zwei")
+        answer = { flowOf(TestChatEvent.Text("old"), TestChatEvent.Failed("too_hot", "hot", 503)) }
+        val vm = viewModel().apply { ask("one") }
+        answer = { flowOf(TestChatEvent.Text("new")) }
+        vm.ask("two")
         val state = vm.testChat.value
-        assertEquals("neu", state.answer)
+        assertEquals("new", state.answer)
         assertNull(state.error)
         assertNull(state.metrics)
     }
@@ -122,11 +122,11 @@ class DiagnosisViewModelTest {
     @Test
     fun `each test writes one log line`() {
         val vm = viewModel().apply { ask("Hi") }
-        answer = { flowOf(TestChatEvent.Failed("no_model", "kein Modell", 503)) }
+        answer = { flowOf(TestChatEvent.Failed("no_model", "no model", 503)) }
         vm.ask("Hi")
         assertEquals(2, logLines.size)
         assertEquals(ServerLog.Level.INFO, logLines[0].first)
-        assertTrue("20 Token" in logLines[0].second && "10.5" in logLines[0].second, logLines[0].second)
+        assertTrue("20 tokens" in logLines[0].second && "10.5" in logLines[0].second, logLines[0].second)
         assertEquals(ServerLog.Level.WARN, logLines[1].first)
         assertTrue("no_model" in logLines[1].second, logLines[1].second)
     }
@@ -136,20 +136,20 @@ class DiagnosisViewModelTest {
         val gate = CompletableDeferred<Unit>()
         answer = {
             flow {
-                emit(TestChatEvent.Text("alt"))
+                emit(TestChatEvent.Text("old"))
                 try { awaitCancellation() } finally { withContext(NonCancellable) { gate.await() } }
             }
         }
         val vm = viewModel().apply { ask("eins") }
         vm.stop()
-        answer = { flow { emit(TestChatEvent.Text("neu")); awaitCancellation() } }
+        answer = { flow { emit(TestChatEvent.Text("new")); awaitCancellation() } }
         vm.ask("zwei")
         gate.complete(Unit)
         assertTrue(vm.testChat.value.running)
-        assertEquals("neu", vm.testChat.value.answer)
+        assertEquals("new", vm.testChat.value.answer)
     }
 
-    // --- Stufe 4: Optimierung und NPU-Bibliotheken ---
+    // --- Stage 4: optimization and NPU libraries ---
 
     private val io = UnconfinedTestDispatcher()
     private var started = 0
@@ -179,8 +179,8 @@ class DiagnosisViewModelTest {
         exportFile = { exported },
         listNpu = { if (listFails) throw java.io.IOException("weg"); npuFiles.toList() },
         importNpuFile = { name, _ -> importResult(name) },
-        removeAllNpu = { if (removeFails) throw java.io.IOException("gesperrt"); npuFiles.clear(); fingerprint = null },
-        npuFingerprint = { _ -> if (fingerprintFails) throw java.io.IOException("unlesbar"); fingerprint },
+        removeAllNpu = { if (removeFails) throw java.io.IOException("locked"); npuFiles.clear(); fingerprint = null },
+        npuFingerprint = { _ -> if (fingerprintFails) throw java.io.IOException("unreadable"); fingerprint },
         prefs = prefs,
         io = io,
     )
@@ -291,7 +291,7 @@ class DiagnosisViewModelTest {
         val vm = profileVm()
         assertTrue(vm.npuChanged.value)
         profile.value = success().copy(optimizing = OptimizationProgress(1, 2, Candidate(Accelerator.CPU, 4)))
-        prefs.recordedFingerprint = "lib-a" // wie vom Koordinator nach einer erfolgreichen Messung gesetzt
+        prefs.recordedFingerprint = "lib-a" // as set by the coordinator after a successful measurement
         profile.value = success()
         assertFalse(vm.npuChanged.value)
     }

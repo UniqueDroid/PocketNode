@@ -5,7 +5,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
 
-/** Markenfarben aus branding/README.md. Auf hellem Grund das dunklere Grün, damit Text lesbar bleibt. */
+/** Brand colors from branding/README.md. The darker green on a light background so that text stays legible. */
 private val Green = Color(0xFF2BD67B)
 private val GreenOnLight = Color(0xFF0B8A4E)
 private val Ink = Color(0xFF0F1F1A)

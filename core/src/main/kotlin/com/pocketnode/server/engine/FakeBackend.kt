@@ -6,18 +6,18 @@ import kotlinx.coroutines.flow.flow
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 
-/** Backend ohne echte Inferenz: für Tests und den Desktop-Lauf. */
+/** Backend without real inference: for tests and the desktop run. */
 class FakeBackend(
-    val tokens: List<String> = listOf("Hallo", " von", " PocketNode", "."),
+    val tokens: List<String> = listOf("Hello", " from", " PocketNode", "."),
     val tokenDelayMs: Long = 0,
     val loadDelayMs: Long = 0,
     val failLoadFor: Set<String> = emptySet(),
     @Volatile var failAfterTokens: Int? = null,
     override val supported: Set<Accelerator> = setOf(Accelerator.CPU, Accelerator.GPU),
     override val enforcesMaxTokens: Boolean = false,
-    /** Diese Beschleuniger schlagen beim Laden fehl. Ohne `strict` fällt das Backend auf die CPU zurück. */
+    /** These accelerators fail on load. Without `strict` the backend falls back to the CPU. */
     val failAccelerators: Set<Accelerator> = emptySet(),
-    /** Token-Verzögerung je Beschleuniger des geladenen Modells; ersetzt [tokenDelayMs]. */
+    /** Token delay per accelerator of the loaded model; replaces [tokenDelayMs]. */
     val tokenDelayMsFor: Map<Accelerator, Long> = emptyMap(),
 ) : InferenceBackend {
     override val name: String = "Fake"
@@ -27,19 +27,19 @@ class FakeBackend(
     private val unloads = AtomicInteger(0)
     private val generations = AtomicInteger(0)
 
-    /** Geladene Modell-IDs in Reihenfolge, auch fehlgeschlagene Versuche. */
+    /** Loaded model IDs in order, including failed attempts. */
     val loadCalls: List<String> get() = recordedLoads.toList()
 
-    /** Anzahl der Aufrufe von [unload]. */
+    /** Number of calls to [unload]. */
     val unloadCalls: Int get() = unloads.get()
 
-    /** Anzahl der gestarteten Generierungen (eingesammelte Flows von [generate]). */
+    /** Number of started generations (collected flows of [generate]). */
     val generateCalls: Int get() = generations.get()
 
-    /** Anzahl der gerade laufenden Generierungen. */
+    /** Number of currently running generations. */
     val activeGenerations: Int get() = active.get()
 
-    /** Werte des letzten Aufrufs von [load], auch wenn er fehlschlug. */
+    /** Values of the last call to [load], even if it failed. */
     @Volatile var lastPreferred: Accelerator? = null
         private set
 
@@ -49,7 +49,7 @@ class FakeBackend(
     @Volatile var lastStrict: Boolean? = null
         private set
 
-    /** Beschleuniger des geladenen Modells, `null` ohne Modell. */
+    /** Accelerator of the loaded model, `null` without a model. */
     @Volatile private var loadedAccelerator: Accelerator? = null
 
     override suspend fun load(model: ModelFile, preferred: Accelerator, cpuThreads: Int, strict: Boolean): LoadedModel {
@@ -59,11 +59,11 @@ class FakeBackend(
         lastStrict = strict
         loadedAccelerator = null
         if (loadDelayMs > 0) delay(loadDelayMs)
-        check(model.id !in failLoadFor) { "Laden von '${model.id}' schlägt im FakeBackend absichtlich fehl" }
+        check(model.id !in failLoadFor) { "Loading '${model.id}' intentionally fails in the FakeBackend" }
         val usable = preferred in supported && preferred !in failAccelerators
-        check(usable || !strict) { "$preferred ist im FakeBackend nicht nutzbar" }
+        check(usable || !strict) { "$preferred is not usable in the FakeBackend" }
         val accelerator = if (usable) preferred else Accelerator.CPU
-        check(accelerator !in failAccelerators) { "Auch die CPU ist im FakeBackend absichtlich kaputt" }
+        check(accelerator !in failAccelerators) { "The CPU is intentionally broken in the FakeBackend too" }
         loadedAccelerator = accelerator
         return LoadedModel(model.id, accelerator, contextTokens = 4096)
     }
@@ -76,11 +76,11 @@ class FakeBackend(
             val limit = request.maxTokens?.takeIf { enforcesMaxTokens }
             val output = if (limit != null) tokens.take(limit) else tokens
             output.forEachIndexed { index, token ->
-                check(failAfterTokens != index) { "FakeBackend bricht nach $index Tokens absichtlich ab" }
+                check(failAfterTokens != index) { "FakeBackend intentionally aborts after $index tokens" }
                 if (delayMs > 0) delay(delayMs)
                 emit(GenerationEvent.Token(token))
             }
-            check(failAfterTokens != output.size) { "FakeBackend bricht nach ${output.size} Tokens absichtlich ab" }
+            check(failAfterTokens != output.size) { "FakeBackend intentionally aborts after ${output.size} tokens" }
             val promptTokens = request.messages.sumOf { it.text.split(Regex("\\s+")).count(String::isNotBlank) }
             val reason = if (limit != null && output.size < tokens.size) FinishReason.LENGTH else FinishReason.STOP
             emit(GenerationEvent.Done(reason, Usage(promptTokens, output.size)))

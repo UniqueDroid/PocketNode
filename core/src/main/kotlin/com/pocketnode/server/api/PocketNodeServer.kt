@@ -8,7 +8,7 @@ import kotlinx.coroutines.runBlocking
 import java.security.SecureRandom
 import java.util.Base64
 
-/** Startet und stoppt den HTTP-Server. Ein Objekt lässt sich nach [stop] erneut starten. */
+/** Starts and stops the HTTP server. An instance can be started again after [stop]. */
 class PocketNodeServer(
     private val deps: ApiDeps,
     private val host: String = "0.0.0.0",
@@ -19,12 +19,12 @@ class PocketNodeServer(
     val isRunning: Boolean
         @Synchronized get() = server != null
 
-    /** Der tatsächlich gebundene Port. Unterscheidet sich von [port], wenn dieser 0 ist. */
+    /** The port actually bound. Differs from [port] when that is 0. */
     @get:Synchronized
     var boundPort: Int = port
         private set
 
-    /** Startet den Server. Wirft, wenn der Port nicht gebunden werden kann. Ein zweiter Aufruf bleibt ohne Wirkung. */
+    /** Starts the server. Throws if the port cannot be bound. A second call has no effect. */
     @Synchronized
     fun start() {
         if (server != null) return
@@ -39,7 +39,7 @@ class PocketNodeServer(
         server = created
     }
 
-    /** Stoppt den Server. Ohne laufenden Server ohne Wirkung. */
+    /** Stops the server. No effect when it is not running. */
     @Synchronized
     fun stop() {
         server?.stop(gracePeriodMillis = 1000, timeoutMillis = 3000)
@@ -47,7 +47,7 @@ class PocketNodeServer(
     }
 }
 
-/** Erzeugt einen neuen API-Key: `pn-` plus 32 zufällige Bytes als URL-sicheres Base64. */
+/** Generates a new API key: `pn-` plus 32 random bytes as URL-safe Base64. */
 fun generateApiKey(): String {
     val bytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
     return "pn-" + Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)

@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.update
 
 data class LogEntry(val timeMillis: Long, val level: ServerLog.Level, val message: String, val detail: String?)
 
-/** Server-Protokoll der App: schreibt nach Logcat (Tag "PocketNode") und hält die letzten Einträge für die Oberfläche. */
+/** Server log of the app: writes to Logcat (tag "PocketNode") and keeps the latest entries for the UI. */
 class EventLog(private val capacity: Int = 200) : ServerLog {
     private val mutableEntries = MutableStateFlow<List<LogEntry>>(emptyList())
     val entries: StateFlow<List<LogEntry>> = mutableEntries.asStateFlow()
