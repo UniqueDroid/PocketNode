@@ -19,6 +19,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.async
+import kotlinx.coroutines.asCoroutineDispatcher
 import com.pocketnode.server.hardware.HeatReading
 import com.pocketnode.server.hardware.ThermalAction
 import com.pocketnode.server.hardware.ThermalLevel
@@ -299,6 +300,73 @@ class ServerControllerTest {
         controller.loadModel("m2")
         assertEquals("m2", (controller.status.value as ServerStatus.Running).engine.loaded?.id)
         assertEquals("m2", settings.current().selectedModel)
+    }
+
+    /** Records the thread of every `find(id)` for [watched] while delegating to [catalog]. */
+    private class ThreadRecordingCatalog(private val inner: ModelCatalog, private val watched: String) : ModelCatalog {
+        val findThreads = java.util.concurrent.CopyOnWriteArrayList<Thread>()
+        override fun list() = inner.list()
+        override fun find(id: String): ModelFile? {
+            if (id == watched) findThreads += Thread.currentThread()
+            return inner.find(id)
+        }
+    }
+
+    /** Runs [body] on a single-threaded stand-in for the main thread and returns that thread. */
+    private fun <T> withMainLike(body: suspend (Thread) -> T): T {
+        val executor = java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, "main-like") }
+        try {
+            val dispatcher = executor.asCoroutineDispatcher()
+            return runBlocking(dispatcher) { body(Thread.currentThread()) }
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `loadModel without a coordinator looks the model up off the calling thread`() = runBlocking<Unit> {
+        settings.update { it.copy(port = freePort()) }
+        val recording = ThreadRecordingCatalog(catalog, "m2")
+        val controller = controller(catalog = recording)
+        controller.start()
+        val caller = withMainLike { main -> controller.loadModel("m2"); main }
+        assertEquals("m2", (controller.status.value as ServerStatus.Running).engine.loaded?.id)
+        assertTrue(recording.findThreads.isNotEmpty())
+        assertTrue(recording.findThreads.none { it === caller }, "catalog.find ran on the calling thread")
+    }
+
+    @Test
+    fun `loadModel with an existing profile looks the model up off the calling thread`() = runBlocking<Unit> {
+        val store = profileStore()
+        store.recordAttempt(pixel, "m2", 1, AttemptOutcome.CANCELLED)
+        settings.update { it.copy(port = freePort()) }
+        val recording = ThreadRecordingCatalog(catalog, "m2")
+        val profiles = coordinator(store)
+        assertTrue(!profiles.shouldAutoOptimize(catalog.find("m2")!!))
+        val controller = controller(profiles = profiles, catalog = recording)
+        controller.start()
+        recording.findThreads.clear()
+        val caller = withMainLike { main -> controller.loadModel("m2"); main }
+        assertEquals("m2", (controller.status.value as ServerStatus.Running).engine.loaded?.id)
+        assertTrue(recording.findThreads.isNotEmpty())
+        assertTrue(recording.findThreads.none { it === caller }, "catalog.find ran on the calling thread")
+    }
+
+    @Test
+    fun `startOptimization on a running server looks the target up off the calling thread`() = runBlocking<Unit> {
+        // A load delay makes the run really suspend, so its continuation resumes on the pool and not inline on the caller.
+        backend = FakeBackend(loadDelayMs = 100)
+        settings.update { it.copy(port = freePort()) }
+        val recording = ThreadRecordingCatalog(catalog, "m2")
+        val controller = controller(profiles = coordinator(), catalog = recording)
+        controller.start()
+        // Let the automatic optimization of the unknown device (m1) finish, so a manual run is accepted.
+        controller.awaitStatus { val e = (it as? ServerStatus.Running)?.engine; e?.loaded != null && !e.optimizing }
+        recording.findThreads.clear()
+        val (caller, job) = withMainLike { main -> main to controller.startOptimization("m2") }
+        job?.join()
+        assertTrue(recording.findThreads.isNotEmpty())
+        assertTrue(recording.findThreads.none { it === caller }, "catalog.find ran on the calling thread")
     }
 
     @Test

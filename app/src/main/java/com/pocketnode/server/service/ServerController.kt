@@ -336,7 +336,8 @@ class ServerController(
                 }
             }
         }
-        active.load(id)
+        // EngineManager.load looks the model up in the catalog (lists the model folders): never on the calling (main) thread.
+        withContext(Dispatchers.IO) { active.load(id) }
         settingsStore.update { it.copy(selectedModel = id) }
     }
 
@@ -386,7 +387,8 @@ class ServerController(
                 return@launchOptimization
             }
             try {
-                val file = optimizationTarget(modelId, target)
+                // The catalog lookup lists the model folders: the run starts UNDISPATCHED, possibly on the calling (main) thread.
+                val file = withContext(Dispatchers.IO) { optimizationTarget(modelId, target) }
                 if (file == null) {
                     val reason = if (modelId != null) "Model '$modelId' not found" else "no model installed"
                     log.log(ServerLog.Level.WARN, "Optimization not started: $reason", null)
