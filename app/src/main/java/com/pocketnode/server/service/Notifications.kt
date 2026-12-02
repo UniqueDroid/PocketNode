@@ -27,8 +27,12 @@ fun notificationText(status: ServerStatus, address: String?, texts: Notification
 /** The single action the notification offers. */
 enum class NotificationAction { START, STOP }
 
-/** Stopped and failed offer "Start" (retry); everything that is on its way up or serving offers "Stop". */
-fun notificationAction(status: ServerStatus): NotificationAction = when (status) {
-    ServerStatus.Stopped, is ServerStatus.Failed -> NotificationAction.START
-    ServerStatus.Starting, is ServerStatus.Running, ServerStatus.BlockedByOptimization -> NotificationAction.STOP
+/**
+ * Stopped offers "Start". Failed offers "Start" (retry) and "Stop", because a failed server still holds the foreground
+ * service and the locks. Everything on its way up or serving offers "Stop".
+ */
+fun notificationActions(status: ServerStatus): List<NotificationAction> = when (status) {
+    ServerStatus.Stopped -> listOf(NotificationAction.START)
+    is ServerStatus.Failed -> listOf(NotificationAction.START, NotificationAction.STOP)
+    ServerStatus.Starting, is ServerStatus.Running, ServerStatus.BlockedByOptimization -> listOf(NotificationAction.STOP)
 }
