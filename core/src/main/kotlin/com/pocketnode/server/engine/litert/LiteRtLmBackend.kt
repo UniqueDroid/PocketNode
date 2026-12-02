@@ -2,6 +2,7 @@ package com.pocketnode.server.engine.litert
 
 import com.pocketnode.server.api.ServerLog
 import com.pocketnode.server.engine.Accelerator
+import com.pocketnode.server.engine.BackendLoadException
 import com.pocketnode.server.engine.FinishReason
 import com.pocketnode.server.engine.GenerationEvent
 import com.pocketnode.server.engine.GenerationRequest
@@ -64,8 +65,9 @@ class LiteRtLmBackend(
                     }
                 }
             }
-            if (strict) throw IllegalStateException("Model '${model.id}' could not be loaded on $preferred", lastError)
-            throw IllegalStateException("Model '${model.id}' could not be loaded on the CPU either", lastError)
+            // A single-entry order (strict, or CPU preferred) means nothing else was tried, so "either" would be wrong.
+            throw if (order.size == 1) BackendLoadException(model.id, order.single(), strict = true, cause = lastError)
+            else BackendLoadException(model.id, order.last(), strict = false, cause = lastError)
         }
 
     override fun generate(request: GenerationRequest): Flow<GenerationEvent> = flow {

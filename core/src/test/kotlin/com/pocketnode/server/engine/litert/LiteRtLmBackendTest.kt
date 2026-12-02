@@ -2,6 +2,7 @@ package com.pocketnode.server.engine.litert
 
 import com.pocketnode.server.api.ServerLog
 import com.pocketnode.server.engine.Accelerator
+import com.pocketnode.server.engine.BackendLoadException
 import com.pocketnode.server.engine.ChatMessage
 import com.pocketnode.server.engine.FinishReason
 import com.pocketnode.server.engine.GenerationEvent
@@ -125,6 +126,42 @@ class LiteRtLmBackendTest {
             backend(runtime, StandardTestDispatcher(testScheduler)).load(model, Accelerator.GPU, 4, strict = true)
         }
         assertEquals(listOf(Accelerator.GPU), runtime.opened.map { it.second })
+    }
+
+    @Test
+    fun `fallback chain failure throws a typed non-strict BackendLoadException ending in the root cause`() = runTest {
+        val runtime = FakeRuntime(failOn = setOf(Accelerator.GPU, Accelerator.CPU))
+        val error = assertFailsWith<BackendLoadException> {
+            backend(runtime, StandardTestDispatcher(testScheduler)).load(model, Accelerator.GPU, 4)
+        }
+        assertEquals(model.id, error.modelId)
+        assertEquals(Accelerator.CPU, error.accelerator)
+        assertEquals(false, error.strict)
+        assertEquals("Model '${model.id}' could not be loaded on the CPU either", error.message)
+        assertEquals("CPU intentionally broken", error.cause?.message)
+    }
+
+    @Test
+    fun `strict failure throws a typed strict BackendLoadException with the preferred accelerator`() = runTest {
+        val runtime = FakeRuntime(failOn = setOf(Accelerator.GPU))
+        val error = assertFailsWith<BackendLoadException> {
+            backend(runtime, StandardTestDispatcher(testScheduler)).load(model, Accelerator.GPU, 4, strict = true)
+        }
+        assertEquals(Accelerator.GPU, error.accelerator)
+        assertEquals(true, error.strict)
+        assertEquals("Model '${model.id}' could not be loaded on GPU", error.message)
+        assertEquals("GPU intentionally broken", error.cause?.message)
+    }
+
+    @Test
+    fun `CPU-only load that fails is reported as strict because nothing else was tried`() = runTest {
+        val runtime = FakeRuntime(failOn = setOf(Accelerator.CPU))
+        val error = assertFailsWith<BackendLoadException> {
+            backend(runtime, StandardTestDispatcher(testScheduler)).load(model, Accelerator.CPU, 4)
+        }
+        assertEquals(Accelerator.CPU, error.accelerator)
+        assertEquals(true, error.strict)
+        assertEquals("Model '${model.id}' could not be loaded on CPU", error.message)
     }
 
     @Test

@@ -192,7 +192,10 @@ private fun messageText(message: ModelsMessage): String = when (message) {
     is ModelsMessage.NameTaken -> stringResource(R.string.msg_name_taken, message.id)
     is ModelsMessage.ImportFailed -> stringResource(R.string.msg_import_failed, reasonString(message.reason))
     is ModelsMessage.DeleteLoaded -> stringResource(R.string.msg_delete_loaded, message.id)
-    is ModelsMessage.LoadFailed -> stringResource(R.string.msg_load_failed, message.id, engineErrorString(message.error, loadFailureContext = true))
+    is ModelsMessage.LoadFailed ->
+        // A typed failure is a full sentence already; others keep the generic prefix.
+        if (isTypedLoadFailure(message.error)) engineErrorString(message.error, loadFailureContext = true)
+        else stringResource(R.string.msg_load_failed, message.id, engineErrorString(message.error, loadFailureContext = true))
     ModelsMessage.ServerStopped -> stringResource(R.string.msg_server_stopped)
     is ModelsMessage.DownloadStarted -> stringResource(R.string.msg_download_started, message.id)
     is ModelsMessage.DownloadRejected -> stringResource(R.string.msg_download_rejected, reasonString(message.reason))

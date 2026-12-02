@@ -57,6 +57,15 @@
     <string name="engine_error_no_model">No model is loaded and none is installed</string>
     <string name="engine_error_model_load_failed" formatted="true">Model \'%1$s\' could not be loaded</string>
     <string name="engine_error_model_load_failed_cause" formatted="true">Model \'%1$s\' could not be loaded: %2$s</string>
+    <string name="engine_error_load_failed_on" formatted="true">Model \'%1$s\' could not be loaded on %2$s</string>
+    <string name="engine_error_load_failed_on_cause" formatted="true">Model \'%1$s\' could not be loaded on %2$s: %3$s</string>
+    <string name="engine_error_load_failed_cpu_either" formatted="true">Model \'%1$s\' could not be loaded on the CPU either</string>
+    <string name="engine_error_load_failed_cpu_either_cause" formatted="true">Model \'%1$s\' could not be loaded on the CPU either: %2$s</string>
+    <!-- Models screen: full sentence for typed load failures (no generic prefix) -->
+    <string name="engine_error_load_detail_on" formatted="true">%1$s could not be loaded on %2$s</string>
+    <string name="engine_error_load_detail_on_cause" formatted="true">%1$s could not be loaded on %2$s: %3$s</string>
+    <string name="engine_error_load_detail_cpu_either" formatted="true">%1$s could not be loaded on the CPU either</string>
+    <string name="engine_error_load_detail_cpu_either_cause" formatted="true">%1$s could not be loaded on the CPU either: %2$s</string>
     <string name="engine_error_insufficient_memory" formatted="true">Not enough free memory for \'%1$s\': %2$d MB needed, %3$d MB free</string>
     <string name="engine_error_too_hot">The device is too hot</string>
     <string name="engine_error_optimizing">The engine is currently being optimized for this device</string>
