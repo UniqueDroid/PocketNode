@@ -1,30 +1,30 @@
-# PocketNode Stufe 2 (Engine) Implementation Plan
+# PocketNode Stage 2 (Engine) Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Ein echtes Modell antwortet über die API: zuerst auf dem Desktop (CPU), dann als Android-App mit Foreground Service und Übersicht auf dem Pixel 7 Pro (GPU, CPU als Rückfallebene).
+**Goal:** A real model answers through the API: first on the desktop (CPU), then as an Android app with a foreground service and an overview on the Pixel 7 Pro (GPU, CPU as fallback).
 
-**Architecture:** `LiteRtLmBackend` liegt in `:core` und wird gegen `litertlm-jvm` kompiliert. Die Android-Bibliothek `litertlm-android` hat dieselben Klassen, `:app` bringt sie zur Laufzeit mit. Dadurch läuft dasselbe Backend auf dem Desktop und lässt sich dort mit einem echten Modell prüfen. `:app` bekommt Einstellungen (DataStore), einen App-Container, den Foreground Service und drei Bildschirme.
+**Architecture:** `LiteRtLmBackend` lives in `:core` and is compiled against `litertlm-jvm`. The Android library `litertlm-android` has the same classes, and `:app` brings it along at runtime. This way the same backend runs on the desktop and can be verified there with a real model. `:app` gets settings (DataStore), an app container, the foreground service and three screens.
 
-**Tech Stack:** wie Stufe 1, dazu LiteRT-LM 0.20.0 (`litertlm-jvm`, `litertlm-android`), AndroidX DataStore, Lifecycle/ViewModel, Navigation Compose, ZXing Core (QR-Code).
+**Tech Stack:** as in Stage 1, plus LiteRT-LM 0.20.0 (`litertlm-jvm`, `litertlm-android`), AndroidX DataStore, Lifecycle/ViewModel, Navigation Compose, ZXing Core (QR code).
 
-**Spec:** `docs/superpowers/specs/2026-11-27-pocketnode-design.md` (Abschnitte 5, 6, 7, 10, 11, 13)
+**Spec:** `docs/superpowers/specs/2026-11-27-pocketnode-design.md` (sections 5, 6, 7, 10, 11, 13)
 
-**Umfang:** Stufe 2 der Spec, dazu die offenen Punkte aus dem Review von Stufe 1. Nicht enthalten: RAM-Prüfung, Thermik, Autostart, Akku-Ausnahme, Download, Leerlauf-Entladen (Stufe 3), NPU-Test (Stufe 4).
+**Scope:** Stage 2 of the spec, plus the open items from the Stage 1 review. Not included: RAM check, thermals, autostart, battery exemption, download, idle unloading (Stage 3), NPU test (Stage 4).
 
 ## Global Constraints
 
-- Alle Constraints aus dem Plan zu Stufe 1 gelten weiter (Paket `com.pocketnode.server`, `minSdk = 31`, nur `arm64-v8a`, gepinnte Versionen, `:core` ohne `android.*`, JSON nur über kotlinx.serialization, OpenAI-Fehlerformat).
-- LiteRT-LM ist auf **0.20.0** gepinnt, für `litertlm-jvm` und `litertlm-android` dieselbe Version.
-- Die UI, die Benachrichtigung und `/health` zeigen immer den **tatsächlich aktiven** Beschleuniger, nie den gewünschten.
-- Der Server startet nie ohne API-Key, außer der Schalter „Auth abschalten“ ist bewusst gesetzt.
-- JNI-Aufrufe von LiteRT-LM blockieren. Sie laufen nie auf dem Main-Thread und nie auf Ktors Threads.
-- UI-Texte liegen in `strings.xml`, Deutsch (`values-de`) und Englisch (`values`).
-- Alles, was sich ohne Gerät prüfen lässt, hat JVM-Tests. Was nur auf dem Gerät prüfbar ist, steht in der Checkliste in Task 7.
+- All constraints from the Stage 1 plan still apply (package `com.pocketnode.server`, `minSdk = 31`, `arm64-v8a` only, pinned versions, `:core` without `android.*`, JSON only via kotlinx.serialization, OpenAI error format).
+- LiteRT-LM is pinned to **0.20.0**, the same version for `litertlm-jvm` and `litertlm-android`.
+- The UI, the notification and `/health` always show the accelerator that is **actually active**, never the requested one.
+- The server never starts without an API key, unless the "Turn off authentication" switch has been set deliberately.
+- JNI calls of LiteRT-LM block. They never run on the main thread and never on Ktor's threads.
+- UI texts live in `strings.xml`, German (`values-de`) and English (`values`).
+- Everything that can be verified without a device has JVM tests. What can only be verified on the device is in the checklist in Task 7.
 
-## Geprüfte Fakten zu LiteRT-LM 0.20.0
+## Verified facts about LiteRT-LM 0.20.0
 
-Aus den Klassen der Bibliothek gelesen, nicht aus der Dokumentation:
+Read from the library's classes, not from the documentation:
 
 ```kotlin
 EngineConfig(modelPath: String, backend: Backend, visionBackend: Backend?, audioBackend: Backend?,
@@ -35,21 +35,21 @@ ConversationConfig(systemInstruction: Contents?, initialMessages: List<Message>,
                    …, maxOutputToken: Int?, …)
 SamplerConfig(topK: Int, topP: Double, temperature: Double, seed: Int)
 Message.system(String)  Message.user(String)  Message.model(String)       Role: SYSTEM, USER, MODEL, TOOL
-conversation.sendMessageAsync(message: Message): Flow<Message>            // Text in contents als Content.Text
+conversation.sendMessageAsync(message: Message): Flow<Message>            // text in contents as Content.Text
 conversation.cancelProcess()        conversation.close()
 conversation.getBenchmarkInfo(): BenchmarkInfo   // lastPrefillTokenCount, lastDecodeTokenCount,
                                                  // lastDecodeTokensPerSecond, maxNumTokens
 ```
 
-`litertlm-jvm` enthält native Bibliotheken für Linux x86_64 und aarch64, macOS und Windows. Auf Hugging Face gibt es unter `litert-community` frei ladbare Modelle (z. B. `granite-4.0-350m-litert-lm`, `gemma-4-E2B-it-litert-lm`).
+`litertlm-jvm` contains native libraries for Linux x86_64 and aarch64, macOS and Windows. On Hugging Face, `litert-community` offers freely downloadable models (e.g. `granite-4.0-350m-litert-lm`, `gemma-4-E2B-it-litert-lm`).
 
 ## Review Focus
 
-1. **GPU-Start scheitert:** `Backend.GPU()` wirft beim Initialisieren → Laden auf der CPU, `LoadedModel.accelerator == CPU`, die Anfrage wird beantwortet. Scheitert auch die CPU → `ModelLoadFailed`. (Test in Task 2)
-2. **Letzte Nachricht ist nicht vom Nutzer** (z. B. endet mit `assistant`, oder nur `system`) → 400 `last_message_must_be_user`, kein Absturz der Engine. (Tests in Task 1 und Task 2)
-3. **Modelldatei verschwindet oder ist kaputt:** Datei nach dem Start gelöscht, 0 Bytes, falsches Format → 503 `model_load_failed` ohne Dateipfad in der Meldung, der Server läuft weiter. (Tests in Task 1 und Task 3)
-4. **Service-Neustart durch das System** (`onStartCommand` mit `intent == null`) → der Server startet mit den gespeicherten Einstellungen, nicht mit Standardwerten. Port belegt → Benachrichtigung zeigt den Fehler, kein Absturz. (Test in Task 5)
-5. **Import bricht ab oder Name kollidiert:** abgebrochene Kopie hinterlässt keine halbe `.litertlm`-Datei im Katalog; eine gleichnamige Datei wird nicht still überschrieben. (Test in Task 4)
+1. **GPU start fails:** `Backend.GPU()` throws during initialization → load on the CPU, `LoadedModel.accelerator == CPU`, the request is answered. If the CPU fails too → `ModelLoadFailed`. (Test in Task 2)
+2. **Last message is not from the user** (e.g. ends with `assistant`, or only `system`) → 400 `last_message_must_be_user`, no engine crash. (Tests in Task 1 and Task 2)
+3. **Model file disappears or is broken:** file deleted after startup, 0 bytes, wrong format → 503 `model_load_failed` without a file path in the message, the server keeps running. (Tests in Task 1 and Task 3)
+4. **Service restart by the system** (`onStartCommand` with `intent == null`) → the server starts with the stored settings, not with default values. Port in use → the notification shows the error, no crash. (Test in Task 5)
+5. **Import aborts or name collides:** an aborted copy leaves no half-written `.litertlm` file in the catalog; a file of the same name is not silently overwritten. (Test in Task 4)
 
 ---
 
@@ -58,82 +58,82 @@ conversation.getBenchmarkInfo(): BenchmarkInfo   // lastPrefillTokenCount, lastD
 ```text
 core/src/main/kotlin/com/pocketnode/server/
   engine/Types.kt                 + GenerationEvent.Started
-  engine/EngineManager.kt         Started-Event, Token/s, unload bei Abbruch des Ladens
-  engine/DirectoryModelCatalog.kt Modellordner als Katalog
-  engine/litert/LiteRtMapping.kt  GenerationRequest → ConversationConfig + letzte Nachricht
-  engine/litert/LiteRtRuntime.kt  dünne Schnittstelle über Engine/Conversation (für Tests ersetzbar)
+  engine/EngineManager.kt         Started event, tokens/s, unload when loading is cancelled
+  engine/DirectoryModelCatalog.kt model folder as a catalog
+  engine/litert/LiteRtMapping.kt  GenerationRequest → ConversationConfig + last message
+  engine/litert/LiteRtRuntime.kt  thin interface over Engine/Conversation (replaceable for tests)
   engine/litert/LiteRtLmBackend.kt
-  hardware/CpuTopology.kt         schnelle Kerne aus Maximalfrequenzen
-  api/Module.kt, Sse.kt, RequestMapper.kt, Errors.kt   Review-Punkte aus Stufe 1
-  api/ServerLog.kt                Log-Schnittstelle
-  DevMain.kt                      echter Modellordner per POCKETNODE_MODELS_DIR
+  hardware/CpuTopology.kt         fast cores from maximum frequencies
+  api/Module.kt, Sse.kt, RequestMapper.kt, Errors.kt   review items from Stage 1
+  api/ServerLog.kt                log interface
+  DevMain.kt                      real model folder via POCKETNODE_MODELS_DIR
 app/src/main/java/com/pocketnode/server/
   PocketNodeApp.kt                Application + AppContainer
   settings/Settings.kt, SettingsStore.kt
   models/ModelImporter.kt
-  hardware/DeviceInfo.kt          SoC, RAM, Adressen, Kernfrequenzen lesen
+  hardware/DeviceInfo.kt          read SoC, RAM, addresses, core frequencies
   service/PocketNodeService.kt, ServerController.kt, Notifications.kt
   ui/MainActivity.kt, OverviewScreen.kt, ModelsScreen.kt, SettingsScreen.kt, viewmodels, QrCode.kt
 app/src/main/res/values/strings.xml, values-de/strings.xml
-app/src/test/java/…               JVM-Tests für SettingsStore, ModelImporter, ServerController
-docs/geraetetest-stufe-2.md       Checkliste für das Pixel 7 Pro
+app/src/test/java/…               JVM tests for SettingsStore, ModelImporter, ServerController
+docs/geraetetest-stufe-2.md       checklist for the Pixel 7 Pro
 ```
 
 ---
 
-### Task 1: Offene Punkte aus dem Review von Stufe 1
+### Task 1: Open items from the Stage 1 review
 
 **Files:**
 - Modify: `engine/Types.kt`, `engine/EngineManager.kt`, `engine/GenerationLimits.kt`, `engine/FakeBackend.kt`
 - Modify: `api/Module.kt`, `api/Sse.kt`, `api/RequestMapper.kt`, `api/Errors.kt`, `DevMain.kt`
 - Create: `api/ServerLog.kt`
 - Modify: `.github/workflows/ci.yml`
-- Test: bestehende Testdateien erweitern
+- Test: extend existing test files
 
 **Interfaces:**
 - Produces:
 
 ```kotlin
-// Types.kt: erstes Event jeder Generierung, nach dem Laden und vor dem ersten Token
+// Types.kt: first event of every generation, after loading and before the first token
 data class Started(val model: LoadedModel) : GenerationEvent
 
-// EngineState: neu
-val lastTokensPerSecond: Double? = null     // der letzten abgeschlossenen Generierung
+// EngineState: new
+val lastTokensPerSecond: Double? = null     // of the last completed generation
 
 // ServerLog.kt
 fun interface ServerLog {
     fun log(level: Level, message: String, error: Throwable?)
     enum class Level { INFO, WARN, ERROR }
-    companion object { val Stderr: ServerLog }      // schreibt "LEVEL message" und den Stacktrace nach System.err
+    companion object { val Stderr: ServerLog }      // writes "LEVEL message" and the stack trace to System.err
 }
-// ApiDeps: neu
+// ApiDeps: new
 val log: ServerLog = ServerLog.Stderr
 ```
 
-Änderungen im Einzelnen:
+Changes in detail:
 
-| Punkt | Festlegung |
+| Item | Decision |
 |---|---|
-| Auth | Alle Routen unter `/v1` liegen in einem Block mit einem routenweiten Plugin, das bei fehlendem Key `ApiError(401, …)` **wirft**. `requireAuth` je Route entfällt. |
-| Modellname | `EngineManager.generate` sendet `Started(model)` als erstes Event. `Module.kt` und `Sse.kt` nehmen den Modellnamen daraus. Der Parameter `model: () -> String` von `respondChatStream` entfällt. `withLimits` reicht `Started` unverändert durch und zählt es nicht. |
-| Usage bei Kürzung | Bleibt wie in Stufe 1: Kürzt `withLimits` wegen einer Stop-Sequenz, fehlt `usage`. Für `max_tokens` setzt `LiteRtLmBackend` das Limit in der Engine selbst durch und liefert `usage` (Task 2). Die Einschränkung kommt in die README. |
-| Ladefehler | `model_load_failed` antwortet mit der festen Meldung „Das Modell '<id>' konnte nicht geladen werden“. Die Ursache geht an `ServerLog`. |
-| Abbruch beim Laden | Wird `backend.load` abgebrochen, ruft `EngineManager` `backend.unload()` auf (in `NonCancellable`). |
+| Auth | All routes under `/v1` live in one block with a route-wide plugin that **throws** `ApiError(401, …)` when the key is missing. `requireAuth` per route is dropped. |
+| Model name | `EngineManager.generate` sends `Started(model)` as the first event. `Module.kt` and `Sse.kt` take the model name from it. The parameter `model: () -> String` of `respondChatStream` is dropped. `withLimits` passes `Started` through unchanged and does not count it. |
+| Usage when truncated | Stays as in Stage 1: if `withLimits` truncates because of a stop sequence, `usage` is missing. For `max_tokens`, `LiteRtLmBackend` enforces the limit in the engine itself and delivers `usage` (Task 2). The limitation goes into the README. |
+| Load error | `model_load_failed` answers with the fixed message "Model '<id>' could not be loaded". The cause goes to `ServerLog`. |
+| Cancel while loading | If `backend.load` is cancelled, `EngineManager` calls `backend.unload()` (in `NonCancellable`). |
 | `n` | `n < 1` → 400 `unsupported_parameter`. |
-| Rolle `developer` | wird wie `system` behandelt. |
-| Letzte Nachricht | Ist die letzte Nachricht nicht von `user` → 400 `last_message_must_be_user`. |
-| Logging | `application.log` wird durch `deps.log` ersetzt. |
-| Token/s | `EngineManager` misst Tokens und Dauer vom ersten Token bis `Done` und schreibt `lastTokensPerSecond`. Bei weniger als 2 Tokens bleibt der alte Wert. |
-| `DevMain` | bindet an `127.0.0.1`, außer `POCKETNODE_HOST` ist gesetzt. |
-| CI | `actions/checkout`, `setup-java`, `upload-artifact`, `gradle/actions/setup-gradle` auf die aktuelle Hauptversion. Auslöser: `push` nur auf `main`, dazu `pull_request`. Zusätzlich `:app:testDebugUnitTest`. |
+| Role `developer` | is treated like `system`. |
+| Last message | If the last message is not from `user` → 400 `last_message_must_be_user`. |
+| Logging | `application.log` is replaced by `deps.log`. |
+| Tokens/s | `EngineManager` measures tokens and duration from the first token to `Done` and writes `lastTokensPerSecond`. With fewer than 2 tokens the old value stays. |
+| `DevMain` | binds to `127.0.0.1` unless `POCKETNODE_HOST` is set. |
+| CI | `actions/checkout`, `setup-java`, `upload-artifact`, `gradle/actions/setup-gradle` to the current major version. Triggers: `push` only on `main`, plus `pull_request`. Additionally `:app:testDebugUnitTest`. |
 
-- [ ] **Step 1: Tests schreiben**
+- [ ] **Step 1: Write tests**
 
 ```kotlin
 // EngineManagerTest
 @Test fun `first event is Started with the loaded model`()
-@Test fun `cancelled load unloads the backend`()            // FakeBackend bekommt loadDelayMs und unloadCalls
-@Test fun `lastTokensPerSecond is set after a generation`() // tokenDelayMs=10, 4 Tokens → Wert zwischen 50 und 200
+@Test fun `cancelled load unloads the backend`()            // FakeBackend gets loadDelayMs and unloadCalls
+@Test fun `lastTokensPerSecond is set after a generation`() // tokenDelayMs=10, 4 tokens → value between 50 and 200
 // GenerationLimitsTest
 @Test fun `Started passes through and is not counted`()
 // RequestMapperTest
@@ -142,29 +142,29 @@ val log: ServerLog = ServerLog.Stderr
 @Test fun `last message from assistant is rejected`()       // code last_message_must_be_user
 @Test fun `only system message is rejected`()
 // ModuleTest
-@Test fun `every v1 route rejects a missing key`()          // geht alle registrierten Routen unter /v1 durch, erwartet 401
-@Test fun `model load failure hides the cause and logs it`()// Meldung enthält weder "absichtlich" noch einen Pfad; Log hat 1 ERROR
+@Test fun `every v1 route rejects a missing key`()          // walks through all registered routes under /v1, expects 401
+@Test fun `model load failure hides the cause and logs it`()// message contains neither "intentionally" nor a path; log has 1 ERROR
 @Test fun `response model name comes from the Started event`()
 ```
 
-`every v1 route rejects a missing key` liest die Routen aus dem Routing-Baum der Anwendung, damit eine neue Route ohne Auth den Test bricht.
+`every v1 route rejects a missing key` reads the routes from the application's routing tree, so that a new route without auth breaks the test.
 
-- [ ] **Step 2: Fehlschlag prüfen**
-
-Run: `./gradlew :core:test`
-Expected: FAIL, die neuen Tests schlagen fehl oder kompilieren nicht
-
-- [ ] **Step 3: Änderungen umsetzen**
-
-- [ ] **Step 4: Tests ausführen**
+- [ ] **Step 2: Verify the failure**
 
 Run: `./gradlew :core:test`
-Expected: PASS, alle bisherigen 107 Tests plus die neuen
+Expected: FAIL, the new tests fail or do not compile
 
-- [ ] **Step 5: CI-Datei anpassen und committen**
+- [ ] **Step 3: Implement the changes**
+
+- [ ] **Step 4: Run tests**
+
+Run: `./gradlew :core:test`
+Expected: PASS, all 107 existing tests plus the new ones
+
+- [ ] **Step 5: Adjust the CI file and commit**
 
 ```bash
-git add -A && git commit -m "fix: offene Punkte aus dem Review von Stufe 1"
+git add -A && git commit -m "fix: open items from the Stage 1 review"
 ```
 
 ---
@@ -172,7 +172,7 @@ git add -A && git commit -m "fix: offene Punkte aus dem Review von Stufe 1"
 ### Task 2: LiteRtLmBackend
 
 **Files:**
-- Modify: `gradle/libs.versions.toml`, `core/build.gradle.kts` (`compileOnly` und `testImplementation` für `litertlm-jvm`)
+- Modify: `gradle/libs.versions.toml`, `core/build.gradle.kts` (`compileOnly` and `testImplementation` for `litertlm-jvm`)
 - Create: `engine/litert/LiteRtMapping.kt`, `engine/litert/LiteRtRuntime.kt`, `engine/litert/LiteRtLmBackend.kt`
 - Test: `engine/litert/LiteRtMappingTest.kt`, `engine/litert/LiteRtLmBackendTest.kt`, `engine/litert/LiteRtRealModelTest.kt`
 
@@ -181,25 +181,25 @@ git add -A && git commit -m "fix: offene Punkte aus dem Review von Stufe 1"
 - Produces:
 
 ```kotlin
-// LiteRtMapping.kt: reine Funktionen
+// LiteRtMapping.kt: pure functions
 data class ConversationPlan(
-    val systemInstruction: String?,           // alle system-Nachrichten, mit "\n\n" verbunden
-    val history: List<ChatMessage>,           // alle nicht-system-Nachrichten außer der letzten
+    val systemInstruction: String?,           // all system messages, joined with "\n\n"
+    val history: List<ChatMessage>,           // all non-system messages except the last one
     val lastUserText: String,
-    val sampler: SamplerValues?,              // null = Vorgaben des Modells
+    val sampler: SamplerValues?,              // null = model defaults
     val maxOutputTokens: Int?,
 )
 data class SamplerValues(val topK: Int, val topP: Double, val temperature: Double, val seed: Int)
-fun GenerationRequest.toConversationPlan(): ConversationPlan   // wirft IllegalArgumentException, wenn die letzte Nachricht nicht USER ist
+fun GenerationRequest.toConversationPlan(): ConversationPlan   // throws IllegalArgumentException if the last message is not USER
 
-// LiteRtRuntime.kt: die einzige Stelle, die LiteRT-LM-Klassen anfasst
+// LiteRtRuntime.kt: the only place that touches LiteRT-LM classes
 interface LiteRtRuntime {
-    /** Blockiert. Wirft bei Fehlern. */
+    /** Blocking. Throws on errors. */
     fun open(modelPath: String, accelerator: Accelerator, cpuThreads: Int, cacheDir: String?, maxTokens: Int?): LiteRtSession
 }
 interface LiteRtSession : AutoCloseable {
     val contextTokens: Int
-    /** Kalter Flow mit Textstücken. Abbruch ruft cancelProcess(). Liefert am Ende die Token-Zahlen. */
+    /** Cold flow of text chunks. Cancellation calls cancelProcess(). At the end delivers the token counts. */
     fun generate(plan: ConversationPlan, onDone: (promptTokens: Int?, completionTokens: Int?) -> Unit): Flow<String>
 }
 object RealLiteRtRuntime : LiteRtRuntime
@@ -217,34 +217,34 @@ class LiteRtLmBackend(
 }
 ```
 
-Regeln:
+Rules:
 
-- **Sampler:** Sind `temperature`, `topP` und `topK` alle `null`, ist `sampler = null`. Sonst werden fehlende Werte ergänzt: `topK = 40`, `topP = 0.95`, `temperature = 1.0`, `seed = 0`.
-- **Laden:** Erst der gewünschte Beschleuniger. Wirft `open` bei `GPU`, wird der Fehler als WARN geloggt und `CPU` versucht. Wirft auch das, fliegt die zweite Ausnahme. `NPU` wird wie `GPU` behandelt (nicht in `supported`, also zuerst GPU).
-- **Entladen:** schließt die Session. Ein vorher geladenes Modell wird vor dem neuen Laden geschlossen.
-- **Generieren:** Pro Anfrage eine neue Conversation, am Ende geschlossen. `maxOutputTokens` geht als `maxOutputToken` an die Engine. `Done.usage` kommt aus `onDone`, wenn beide Werte da sind, sonst `null`. `Done.reason` ist `LENGTH`, wenn `completionTokens >= maxOutputTokens`, sonst `STOP`. `withLimits` im `EngineManager` bleibt als Sicherheitsnetz dahinter.
-- **Kontext zu lang:** Meldet die Engine das, wird `ContextLengthExceeded(contextTokens)` geworfen. Welche Ausnahme die Engine dafür wirft, wird in Step 5 am echten Modell festgestellt und im Code vermerkt.
-- **Threads:** Alle Aufrufe von `runtime` und der Flow laufen auf `dispatcher`.
+- **Sampler:** If `temperature`, `topP` and `topK` are all `null`, then `sampler = null`. Otherwise missing values are filled in: `topK = 40`, `topP = 0.95`, `temperature = 1.0`, `seed = 0`.
+- **Loading:** The requested accelerator first. If `open` throws on `GPU`, the error is logged as WARN and `CPU` is tried. If that throws too, the second exception propagates. `NPU` is treated like `GPU` (not in `supported`, so GPU first).
+- **Unloading:** closes the session. A previously loaded model is closed before the new one loads.
+- **Generating:** One new conversation per request, closed at the end. `maxOutputTokens` goes to the engine as `maxOutputToken`. `Done.usage` comes from `onDone` if both values are present, otherwise `null`. `Done.reason` is `LENGTH` if `completionTokens >= maxOutputTokens`, otherwise `STOP`. `withLimits` in `EngineManager` stays behind it as a safety net.
+- **Context too long:** If the engine reports this, `ContextLengthExceeded(contextTokens)` is thrown. Which exception the engine throws for this is determined in Step 5 with the real model and noted in the code.
+- **Threads:** All calls to `runtime` and the flow run on `dispatcher`.
 
-- [ ] **Step 1: Tests für die Zuordnung schreiben**
+- [ ] **Step 1: Write tests for the mapping**
 
 ```kotlin
-@Test fun `single user message`()                         // system=null, history leer, lastUserText="Hi"
-@Test fun `system messages are joined`()                  // zwei system → "A\n\nB"
+@Test fun `single user message`()                         // system=null, history empty, lastUserText="Hi"
+@Test fun `system messages are joined`()                  // two system → "A\n\nB"
 @Test fun `history keeps order and drops the last user message`()
 @Test fun `no sampling values means model defaults`()     // sampler == null
-@Test fun `partial sampling is filled with defaults`()    // nur temperature=0.2 → SamplerValues(40, 0.95, 0.2, 0)
+@Test fun `partial sampling is filled with defaults`()    // only temperature=0.2 → SamplerValues(40, 0.95, 0.2, 0)
 @Test fun `maxTokens is passed through`()
 @Test fun `last message from assistant throws`()
 ```
 
-- [ ] **Step 2: Tests für das Backend mit einer Test-Runtime schreiben**
+- [ ] **Step 2: Write tests for the backend with a test runtime**
 
-Eine `FakeRuntime` im Testcode zeichnet `open`-Aufrufe auf und kann pro Beschleuniger werfen.
+A `FakeRuntime` in the test code records `open` calls and can throw per accelerator.
 
 ```kotlin
 @Test fun `loads on GPU when it works`()                          // accelerator == GPU
-@Test fun `falls back to CPU when GPU fails and logs a warning`() // Review Focus 1: open-Aufrufe [GPU, CPU], accelerator == CPU, 1 WARN
+@Test fun `falls back to CPU when GPU fails and logs a warning`() // Review Focus 1: open calls [GPU, CPU], accelerator == CPU, 1 WARN
 @Test fun `throws when CPU fails too`()                           // Review Focus 1
 @Test fun `CPU preference never tries GPU`()
 @Test fun `load closes the previous session`()
@@ -252,52 +252,52 @@ Eine `FakeRuntime` im Testcode zeichnet `open`-Aufrufe auf und kann pro Beschleu
 @Test fun `generate without usage yields Done with null usage`()
 @Test fun `cancelling the flow cancels the session`()
 @Test fun `generate before load throws`()
-@Test fun `last message from assistant throws ApiError-compatible exception`() // Review Focus 2: IllegalArgumentException → über Task 1 schon 400
+@Test fun `last message from assistant throws ApiError-compatible exception`() // Review Focus 2: IllegalArgumentException → already 400 via Task 1
 ```
 
-- [ ] **Step 3: Fehlschlag prüfen**
+- [ ] **Step 3: Verify the failure**
 
 Run: `./gradlew :core:test --tests '*litert*'`
-Expected: FAIL, Typen nicht definiert
+Expected: FAIL, types not defined
 
-- [ ] **Step 4: `LiteRtMapping`, `LiteRtRuntime`, `RealLiteRtRuntime` und `LiteRtLmBackend` implementieren**
+- [ ] **Step 4: Implement `LiteRtMapping`, `LiteRtRuntime`, `RealLiteRtRuntime` and `LiteRtLmBackend`**
 
-`RealLiteRtRuntime` baut `EngineConfig`, `ConversationConfig` und `Message` aus dem Abschnitt „Geprüfte Fakten“. Token-Zahlen kommen aus `getBenchmarkInfo()`; wirft der Aufruf, sind beide `null`.
+`RealLiteRtRuntime` builds `EngineConfig`, `ConversationConfig` and `Message` from the "Verified facts" section. Token counts come from `getBenchmarkInfo()`; if the call throws, both are `null`.
 
-- [ ] **Step 5: Test mit echtem Modell**
+- [ ] **Step 5: Test with a real model**
 
-`LiteRtRealModelTest` läuft nur, wenn `POCKETNODE_TEST_MODEL` auf eine `.litertlm`-Datei zeigt (`assumeTrue`).
+`LiteRtRealModelTest` only runs if `POCKETNODE_TEST_MODEL` points to a `.litertlm` file (`assumeTrue`).
 
 ```kotlin
-@Test fun `real model answers on CPU`()                 // nicht leerer Text, Done am Ende, contextTokens > 0
-@Test fun `real model respects maxTokens`()             // maxTokens=5 → höchstens 5 Tokens, finish LENGTH
-@Test fun `real model honours a system instruction`()   // System: "Antworte nur mit dem Wort JA." → Antwort enthält "JA"
-@Test fun `real model can be cancelled`()               // Abbruch nach dem ersten Token, danach neue Anfrage erfolgreich
-@Test fun `real model reports usage`()                  // promptTokens > 0, completionTokens > 0, sonst im Ledger vermerken
-@Test fun `corrupt model file fails to load`()          // Review Focus 3: 0-Byte-Datei → Ausnahme, kein Absturz der JVM
+@Test fun `real model answers on CPU`()                 // non-empty text, Done at the end, contextTokens > 0
+@Test fun `real model respects maxTokens`()             // maxTokens=5 → at most 5 tokens, finish LENGTH
+@Test fun `real model honours a system instruction`()   // System: "Answer only with the word YES." → answer contains "YES"
+@Test fun `real model can be cancelled`()               // cancel after the first token, then a new request succeeds
+@Test fun `real model reports usage`()                  // promptTokens > 0, completionTokens > 0, otherwise note in the ledger
+@Test fun `corrupt model file fails to load`()          // Review Focus 3: 0-byte file → exception, no JVM crash
 ```
 
-Ein frei ladbares kleines Modell von Hugging Face (`litert-community/granite-4.0-350m-litert-lm` oder kleiner) nach `/tmp` laden und die Tests damit ausführen. Die Modelldatei wird **nicht** committet.
+Download a small, freely available model from Hugging Face (`litert-community/granite-4.0-350m-litert-lm` or smaller) to `/tmp` and run the tests with it. The model file is **not** committed.
 
 Run: `POCKETNODE_TEST_MODEL=/tmp/model.litertlm ./gradlew :core:test --tests '*LiteRtRealModelTest'`
-Expected: PASS. Schlägt ein Test fehl, weil die Bibliothek sich anders verhält als angenommen, wird der Befund im Ledger festgehalten und das Backend angepasst.
+Expected: PASS. If a test fails because the library behaves differently than assumed, the finding is recorded in the ledger and the backend is adjusted.
 
-- [ ] **Step 6: Alle Tests ausführen und committen**
+- [ ] **Step 6: Run all tests and commit**
 
 Run: `./gradlew :core:test`
-Expected: PASS (die Tests mit echtem Modell werden ohne Variable übersprungen)
+Expected: PASS (the real-model tests are skipped without the variable)
 
 ```bash
-git add -A && git commit -m "feat: LiteRtLmBackend mit GPU/CPU-Rückfall"
+git add -A && git commit -m "feat: LiteRtLmBackend with GPU/CPU fallback"
 ```
 
 ---
 
-### Task 3: Modellordner und echter Desktop-Lauf
+### Task 3: Model folder and real desktop run
 
 **Files:**
 - Create: `engine/DirectoryModelCatalog.kt`
-- Modify: `DevMain.kt`, `core/build.gradle.kts` (`runtimeOnly` `litertlm-jvm` für den Desktop-Lauf), `README.md`
+- Modify: `DevMain.kt`, `core/build.gradle.kts` (`runtimeOnly` `litertlm-jvm` for the desktop run), `README.md`
 - Test: `engine/DirectoryModelCatalogTest.kt`
 
 **Interfaces:**
@@ -305,19 +305,19 @@ git add -A && git commit -m "feat: LiteRtLmBackend mit GPU/CPU-Rückfall"
 
 ```kotlin
 class DirectoryModelCatalog(private val directory: File) : ModelCatalog
-// list(): alle regulären Dateien mit Endung ".litertlm" (ohne Beachtung der Großschreibung), Größe > 0,
-//         nach Name sortiert. id = Dateiname ohne Endung. Liest das Verzeichnis bei jedem Aufruf neu.
-// find(id): Eintrag mit genau dieser id. Enthält id einen Pfadtrenner oder "..", ist das Ergebnis null.
+// list(): all regular files with the extension ".litertlm" (case-insensitive), size > 0,
+//         sorted by name. id = file name without extension. Re-reads the directory on every call.
+// find(id): entry with exactly this id. If id contains a path separator or "..", the result is null.
 ```
 
-`DevMain`: Ist `POCKETNODE_MODELS_DIR` gesetzt, laufen `DirectoryModelCatalog` und `LiteRtLmBackend` (CPU), sonst wie bisher das `FakeBackend`.
+`DevMain`: If `POCKETNODE_MODELS_DIR` is set, `DirectoryModelCatalog` and `LiteRtLmBackend` (CPU) run, otherwise `FakeBackend` as before.
 
-- [ ] **Step 1: Tests schreiben**
+- [ ] **Step 1: Write tests**
 
 ```kotlin
 @Test fun `lists litertlm files sorted by name`()
 @Test fun `id is the file name without extension`()
-@Test fun `ignores other extensions directories and empty files`()   // Review Focus 3 und 5
+@Test fun `ignores other extensions directories and empty files`()   // Review Focus 3 and 5
 @Test fun `ignores temporary import files`()                         // "x.litertlm.part"
 @Test fun `missing directory yields an empty list`()
 @Test fun `sees files added after construction`()
@@ -325,37 +325,37 @@ class DirectoryModelCatalog(private val directory: File) : ModelCatalog
 @Test fun `deleted file disappears from the list`()                  // Review Focus 3
 ```
 
-- [ ] **Step 2: Fehlschlag prüfen, implementieren, Tests ausführen**
+- [ ] **Step 2: Verify the failure, implement, run tests**
 
 Run: `./gradlew :core:test --tests '*DirectoryModelCatalogTest'`
-Expected: erst FAIL (Klasse fehlt), nach der Implementierung PASS
+Expected: first FAIL (class missing), PASS after the implementation
 
-- [ ] **Step 3: Echter Desktop-Lauf von Hand**
+- [ ] **Step 3: Real desktop run by hand**
 
 ```bash
 POCKETNODE_MODELS_DIR=/tmp/models POCKETNODE_API_KEY=dev ./gradlew :core:run &
 curl -s localhost:8080/v1/models -H "Authorization: Bearer dev"
 curl -sN localhost:8080/v1/chat/completions -H "Authorization: Bearer dev" \
-  -d '{"stream":true,"messages":[{"role":"user","content":"Sag Hallo."}]}'
+  -d '{"stream":true,"messages":[{"role":"user","content":"Say hello."}]}'
 curl -s localhost:8080/health
 ```
 
-Expected: `/v1/models` listet das Modell, der Stream liefert echten Text und endet mit `[DONE]`, `/health` zeigt `"status":"ok"` und `"accelerator":"cpu"`. Zusätzlich: Modelldatei im laufenden Betrieb löschen und ein anderes Modell anfragen → 404; Datei durch eine kaputte ersetzen → 503 ohne Pfad (Review Focus 3).
+Expected: `/v1/models` lists the model, the stream delivers real text and ends with `[DONE]`, `/health` shows `"status":"ok"` and `"accelerator":"cpu"`. Additionally: delete the model file while running and request a different model → 404; replace the file with a broken one → 503 without a path (Review Focus 3).
 
-- [ ] **Step 4: README ergänzen und committen**
+- [ ] **Step 4: Extend the README and commit**
 
-README: Abschnitt „Run a real model on a desktop“ mit `POCKETNODE_MODELS_DIR` und einem Hinweis, woher Modelle kommen.
+README: section "Run a real model on a desktop" with `POCKETNODE_MODELS_DIR` and a note on where models come from.
 
 ```bash
-git add -A && git commit -m "feat: Modellordner und Desktop-Lauf mit echtem Modell"
+git add -A && git commit -m "feat: model folder and desktop run with a real model"
 ```
 
 ---
 
-### Task 4: Einstellungen, App-Container, Geräteinfo, Import
+### Task 4: Settings, app container, device info, import
 
 **Files:**
-- Modify: `gradle/libs.versions.toml`, `app/build.gradle.kts` (LiteRT-LM Android, DataStore, Lifecycle, Navigation, ZXing, Test-Abhängigkeiten)
+- Modify: `gradle/libs.versions.toml`, `app/build.gradle.kts` (LiteRT-LM Android, DataStore, Lifecycle, Navigation, ZXing, test dependencies)
 - Create: `core/…/hardware/CpuTopology.kt`
 - Create: `app/…/PocketNodeApp.kt`, `settings/Settings.kt`, `settings/SettingsStore.kt`, `models/ModelImporter.kt`, `hardware/DeviceInfo.kt`
 - Modify: `AndroidManifest.xml` (`android:name=".PocketNodeApp"`)
@@ -366,118 +366,118 @@ git add -A && git commit -m "feat: Modellordner und Desktop-Lauf mit echtem Mode
 
 ```kotlin
 // core: CpuTopology.kt
-/** maxFreqKhz: Maximalfrequenz je Kern. Ergebnis: Anzahl der Kerne oberhalb der langsamsten Gruppe, mindestens 1, höchstens 4.
-    Sind alle Kerne gleich schnell oder die Liste leer: min(Kernzahl, 4), mindestens 1. */
+/** maxFreqKhz: maximum frequency per core. Result: number of cores above the slowest group, at least 1, at most 4.
+    If all cores are equally fast or the list is empty: min(core count, 4), at least 1. */
 fun recommendedThreads(maxFreqKhz: List<Long>): Int
 // Tensor G2: [1803000×4, 2348000×2, 2850000×2] → 4
 
 // app: Settings.kt
-enum class AcceleratorPreference { AUTO, GPU, CPU }      // AUTO = GPU mit CPU-Rückfall
+enum class AcceleratorPreference { AUTO, GPU, CPU }      // AUTO = GPU with CPU fallback
 data class Settings(
     val port: Int = 8080,
-    val apiKey: String,                                  // beim ersten Lesen erzeugt und gespeichert
+    val apiKey: String,                                  // generated and stored on first read
     val authDisabled: Boolean = false,
     val selectedModel: String? = null,
     val accelerator: AcceleratorPreference = AcceleratorPreference.AUTO,
     val autoSwitch: Boolean = true,
     val corsEnabled: Boolean = false,
-    val serverWanted: Boolean = false,                   // true, solange der Nutzer den Server laufen lassen will
+    val serverWanted: Boolean = false,                   // true as long as the user wants the server to keep running
 )
 
-// SettingsStore.kt (Preferences DataStore, Datei "settings")
+// SettingsStore.kt (Preferences DataStore, file "settings")
 class SettingsStore(private val dataStore: DataStore<Preferences>, private val newKey: () -> String = ::generateApiKey) {
     val settings: Flow<Settings>
     suspend fun current(): Settings
     suspend fun update(transform: (Settings) -> Settings)
     suspend fun regenerateApiKey(): String
 }
-// Port außerhalb 1024..65535 wird beim Schreiben abgelehnt (IllegalArgumentException).
+// A port outside 1024..65535 is rejected on write (IllegalArgumentException).
 
 // ModelImporter.kt
 class ModelImporter(private val modelsDir: File) {
     sealed interface Result { data class Imported(val id: String) : Result
                               data class NameTaken(val id: String) : Result
                               data class Failed(val reason: String) : Result }
-    /** Kopiert nach "<name>.litertlm.part" und benennt erst nach vollständiger Kopie um.
-        displayName ohne ".litertlm" → Failed. Vorhandene Datei gleichen Namens → NameTaken, nichts wird überschrieben.
-        Bei Abbruch oder Fehler wird die .part-Datei gelöscht. */
+    /** Copies to "<name>.litertlm.part" and renames only after the copy is complete.
+        displayName without ".litertlm" → Failed. An existing file of the same name → NameTaken, nothing is overwritten.
+        On cancellation or error the .part file is deleted. */
     suspend fun import(displayName: String, source: InputStream, onProgress: (copiedBytes: Long) -> Unit = {}): Result
     fun delete(id: String): Boolean
 }
-// Der Dateiname wird bereinigt: nur der letzte Pfadbestandteil, Zeichen außerhalb [A-Za-z0-9._-] werden zu "_".
+// The file name is sanitized: only the last path component, characters outside [A-Za-z0-9._-] become "_".
 
 // DeviceInfo.kt
 data class DeviceSnapshot(val socModel: String, val cpuCores: Int, val recommendedThreads: Int,
                           val totalRamMb: Long, val availableRamMb: Long, val addresses: List<NetworkAddress>)
-data class NetworkAddress(val label: String, val ip: String)   // label: "WLAN", "Tailscale", "Ethernet", sonst der Interface-Name
+data class NetworkAddress(val label: String, val ip: String)   // label: "Wi-Fi", "Tailscale", "Ethernet", otherwise the interface name
 class DeviceInfo(private val context: Context) { fun snapshot(): DeviceSnapshot }
-// Adressen: IPv4 des aktiven Netzes über ConnectivityManager/LinkProperties, dazu IPv4 von Interfaces namens "tailscale*" oder "tun*"
-//           mit Adresse in 100.64.0.0/10. Keine Loopback-, keine Mobilfunk-Adressen.
+// Addresses: IPv4 of the active network via ConnectivityManager/LinkProperties, plus IPv4 of interfaces named "tailscale*" or "tun*"
+//            with an address in 100.64.0.0/10. No loopback, no mobile-data addresses.
 
 // PocketNodeApp.kt
 class AppContainer(context: Context) {
     val settingsStore: SettingsStore
-    val modelsDir: File                       // getExternalFilesDir(null)/models, wird angelegt
+    val modelsDir: File                       // getExternalFilesDir(null)/models, is created
     val catalog: DirectoryModelCatalog
     val importer: ModelImporter
     val deviceInfo: DeviceInfo
-    val eventLog: EventLog                    // ServerLog, hält die letzten 200 Einträge und schreibt nach Logcat
+    val eventLog: EventLog                    // ServerLog, keeps the last 200 entries and writes to Logcat
     val controller: ServerController          // Task 5
 }
 class PocketNodeApp : Application() { lateinit var container: AppContainer }
 ```
 
-- [ ] **Step 1: Tests schreiben**
+- [ ] **Step 1: Write tests**
 
 ```kotlin
 // CpuTopologyTest
 @Test fun `tensor g2 layout recommends four threads`()
-@Test fun `uniform cores are capped at four`()         // 8 gleiche → 4, 2 gleiche → 2
+@Test fun `uniform cores are capped at four`()         // 8 identical → 4, 2 identical → 2
 @Test fun `empty list recommends one`()
 @Test fun `single fast core recommends one`()          // [1800×7, 3000×1] → 1
-// SettingsStoreTest (DataStore mit Temp-Datei, runTest)
-@Test fun `first read creates and persists an api key`()   // zwei Lesevorgänge, derselbe Key, beginnt mit "pn-"
+// SettingsStoreTest (DataStore with temp file, runTest)
+@Test fun `first read creates and persists an api key`()   // two reads, same key, starts with "pn-"
 @Test fun `update persists across instances`()
 @Test fun `regenerateApiKey changes the key`()
 @Test fun `rejects ports outside 1024 to 65535`()
 @Test fun `defaults are safe`()                            // authDisabled=false, corsEnabled=false, serverWanted=false
-// ModelImporterTest (Temp-Verzeichnis)
+// ModelImporterTest (temp directory)
 @Test fun `imports a file and reports progress`()
 @Test fun `rejects names without litertlm extension`()
-@Test fun `does not overwrite an existing model`()         // Review Focus 5: NameTaken, alter Inhalt bleibt
-@Test fun `failed copy leaves no file behind`()            // Review Focus 5: InputStream wirft nach 10 Bytes
+@Test fun `does not overwrite an existing model`()         // Review Focus 5: NameTaken, old content stays
+@Test fun `failed copy leaves no file behind`()            // Review Focus 5: InputStream throws after 10 bytes
 @Test fun `cancelled copy leaves no file behind`()         // Review Focus 5
-@Test fun `sanitizes the file name`()                      // "../../böse name.litertlm" → "b_se_name.litertlm" im Modellordner
+@Test fun `sanitizes the file name`()                      // "../../bøse name.litertlm" → "b_se_name.litertlm" in the model folder
 @Test fun `delete removes the model`()
 ```
 
-- [ ] **Step 2: Fehlschlag prüfen**
+- [ ] **Step 2: Verify the failure**
 
 Run: `./gradlew :core:test :app:testDebugUnitTest`
-Expected: FAIL, Typen nicht definiert
+Expected: FAIL, types not defined
 
-- [ ] **Step 3: Implementieren**
+- [ ] **Step 3: Implement**
 
-`DeviceInfo` liest die Frequenzen aus `/sys/devices/system/cpu/cpu<N>/cpufreq/cpuinfo_max_freq` und gibt sie an `recommendedThreads`. Nicht lesbare Dateien werden übersprungen.
+`DeviceInfo` reads the frequencies from `/sys/devices/system/cpu/cpu<N>/cpufreq/cpuinfo_max_freq` and passes them to `recommendedThreads`. Unreadable files are skipped.
 
-- [ ] **Step 4: Tests und Build**
+- [ ] **Step 4: Tests and build**
 
 Run: `./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug`
-Expected: PASS und `BUILD SUCCESSFUL`
+Expected: PASS and `BUILD SUCCESSFUL`
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add -A && git commit -m "feat: Einstellungen, App-Container, Geräteinfo und Modell-Import"
+git add -A && git commit -m "feat: settings, app container, device info and model import"
 ```
 
 ---
 
-### Task 5: ServerController und Foreground Service
+### Task 5: ServerController and foreground service
 
 **Files:**
 - Create: `service/ServerController.kt`, `service/PocketNodeService.kt`, `service/Notifications.kt`
-- Modify: `AndroidManifest.xml` (Service mit `foregroundServiceType="specialUse"` und `<property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="local_llm_inference_server" />`), `strings.xml`
+- Modify: `AndroidManifest.xml` (service with `foregroundServiceType="specialUse"` and `<property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="local_llm_inference_server" />`), `strings.xml`
 - Test: `app/src/test/…/ServerControllerTest.kt`
 
 **Interfaces:**
@@ -492,7 +492,7 @@ sealed interface ServerStatus {
     data class Failed(val reason: String) : ServerStatus
 }
 
-/** Besitzt Engine und HTTP-Server. Kennt keine Android-Klassen, damit es als JVM-Test läuft. */
+/** Owns the engine and the HTTP server. Knows no Android classes, so that it runs as a JVM test. */
 class ServerController(
     private val settingsStore: SettingsStore,
     private val catalog: ModelCatalog,
@@ -503,77 +503,77 @@ class ServerController(
     private val host: String = "0.0.0.0",
 ) {
     val status: StateFlow<ServerStatus>
-    suspend fun start()     // liest die Einstellungen; ohne Wirkung, wenn schon Running oder Starting
-    suspend fun stop()      // stoppt den Server, entlädt das Modell
+    suspend fun start()     // reads the settings; no effect if already Running or Starting
+    suspend fun stop()      // stops the server, unloads the model
     suspend fun restart()
-    suspend fun loadModel(id: String)   // nur im Zustand Running; setzt selectedModel
+    suspend fun loadModel(id: String)   // only in state Running; sets selectedModel
 }
 ```
 
-Regeln für `start`:
+Rules for `start`:
 
 1. Status `Starting`.
-2. `EngineManager` mit `EngineConfig(autoSwitch, preferred, cpuThreads)`. `AUTO` und `GPU` → `Accelerator.GPU`, `CPU` → `Accelerator.CPU`.
-3. `PocketNodeServer` mit `ApiDeps(apiKey = { if (authDisabled) null else apiKey }, corsEnabled, log)`. Der Key wird bei jeder Anfrage frisch aus den Einstellungen gelesen, ein neu erzeugter Key gilt sofort.
-4. Server starten. Wirft das (Port belegt), Status `Failed("Port <n> ist belegt")`, nichts bleibt offen.
-5. Status `Running`. Der Zustand der Engine wird laufend in `Running.engine` gespiegelt.
-6. Ist `selectedModel` gesetzt und installiert, wird es im Hintergrund geladen. Ein Fehler dabei lässt den Server laufen (`EngineState.lastError`).
+2. `EngineManager` with `EngineConfig(autoSwitch, preferred, cpuThreads)`. `AUTO` and `GPU` → `Accelerator.GPU`, `CPU` → `Accelerator.CPU`.
+3. `PocketNodeServer` with `ApiDeps(apiKey = { if (authDisabled) null else apiKey }, corsEnabled, log)`. The key is read fresh from the settings on every request, so a newly generated key applies immediately.
+4. Start the server. If that throws (port in use), status `Failed("Port <n> is in use")`, nothing stays open.
+5. Status `Running`. The engine state is continuously mirrored into `Running.engine`.
+6. If `selectedModel` is set and installed, it is loaded in the background. An error there leaves the server running (`EngineState.lastError`).
 
-Ändern sich `port`, `corsEnabled`, `accelerator` oder `autoSwitch` im Zustand `Running`, ruft die UI `restart()`.
+If `port`, `corsEnabled`, `accelerator` or `autoSwitch` change in state `Running`, the UI calls `restart()`.
 
 `PocketNodeService`:
 
-- `onStartCommand`: `ACTION_STOP` → `serverWanted = false`, `controller.stop()`, `stopSelf()`, `START_NOT_STICKY`. Sonst (auch `intent == null`): Benachrichtigungskanal anlegen, `startForeground` mit `FOREGROUND_SERVICE_TYPE_SPECIAL_USE`, Locks holen, `controller.start()`, `START_STICKY`.
-- Locks: `PARTIAL_WAKE_LOCK` („PocketNode:Wake“) und `WifiLock` (`WIFI_MODE_FULL_HIGH_PERF`, „PocketNode:Wifi“). In `onDestroy` freigeben.
-- Die Benachrichtigung folgt `controller.status`: „Startet …“, „Läuft auf <ip>:<port> · <Modell> · <GPU|CPU>“ (ohne Modell: „kein Modell geladen“), „Fehler: <Grund>“. Aktion „Stoppen“.
-- `Notifications.kt` enthält eine reine Funktion `notificationText(status: ServerStatus, address: String?, strings: (Int) -> String): String`.
+- `onStartCommand`: `ACTION_STOP` → `serverWanted = false`, `controller.stop()`, `stopSelf()`, `START_NOT_STICKY`. Otherwise (also `intent == null`): create the notification channel, `startForeground` with `FOREGROUND_SERVICE_TYPE_SPECIAL_USE`, acquire locks, `controller.start()`, `START_STICKY`.
+- Locks: `PARTIAL_WAKE_LOCK` ("PocketNode:Wake") and `WifiLock` (`WIFI_MODE_FULL_HIGH_PERF`, "PocketNode:Wifi"). Released in `onDestroy`.
+- The notification follows `controller.status`: "Starting …", "Running on <ip>:<port> · <model> · <GPU|CPU>" (without a model: "no model loaded"), "Error: <reason>". Action "Stop".
+- `Notifications.kt` contains a pure function `notificationText(status: ServerStatus, address: String?, strings: (Int) -> String): String`.
 
-- [ ] **Step 1: Tests schreiben**
+- [ ] **Step 1: Write tests**
 
-`ServerControllerTest` mit `FakeBackend`, `InMemoryModelCatalog`, `SettingsStore` auf Temp-Datei, Port 0 über die Einstellungen ist nicht erlaubt, deshalb ein freier Port aus `ServerSocket(0)`.
+`ServerControllerTest` with `FakeBackend`, `InMemoryModelCatalog`, `SettingsStore` on a temp file; port 0 via the settings is not allowed, so a free port from `ServerSocket(0)` is used.
 
 ```kotlin
 @Test fun `start runs the server and answers health`()
 @Test fun `start twice keeps one server`()
-@Test fun `start uses stored settings not defaults`()             // Review Focus 4: gespeicherter Port und Key gelten
+@Test fun `start uses stored settings not defaults`()             // Review Focus 4: stored port and key apply
 @Test fun `taken port yields Failed and leaves nothing running`() // Review Focus 4
 @Test fun `stop releases the port and unloads the model`()
 @Test fun `selected model is loaded after start`()
-@Test fun `failing selected model keeps the server running`()     // FakeBackend(failLoadFor), Status Running, lastError gesetzt
+@Test fun `failing selected model keeps the server running`()     // FakeBackend(failLoadFor), status Running, lastError set
 @Test fun `missing selected model is ignored`()
-@Test fun `regenerated key applies without restart`()             // alter Key 401, neuer Key 200
+@Test fun `regenerated key applies without restart`()             // old key 401, new key 200
 @Test fun `authDisabled allows requests without key`()
 @Test fun `restart applies a changed port`()
 @Test fun `loadModel switches the model and stores the selection`()
-@Test fun `status mirrors engine state`()                         // nach einer Anfrage: Running.engine.loaded != null
+@Test fun `status mirrors engine state`()                         // after a request: Running.engine.loaded != null
 // NotificationsTest
-@Test fun `notification text for each status`()                   // vier Zustände, mit und ohne Modell
+@Test fun `notification text for each status`()                   // four states, with and without a model
 ```
 
-- [ ] **Step 2: Fehlschlag prüfen**
+- [ ] **Step 2: Verify the failure**
 
 Run: `./gradlew :app:testDebugUnitTest`
-Expected: FAIL, `ServerController` nicht definiert
+Expected: FAIL, `ServerController` not defined
 
-- [ ] **Step 3: `ServerController`, `Notifications`, `PocketNodeService` und Manifest umsetzen**
+- [ ] **Step 3: Implement `ServerController`, `Notifications`, `PocketNodeService` and the manifest**
 
-- [ ] **Step 4: Tests und Build**
+- [ ] **Step 4: Tests and build**
 
 Run: `./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug`
-Expected: PASS und `BUILD SUCCESSFUL`
+Expected: PASS and `BUILD SUCCESSFUL`
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add -A && git commit -m "feat: ServerController und Foreground Service"
+git add -A && git commit -m "feat: ServerController and foreground service"
 ```
 
 ---
 
-### Task 6: Oberfläche
+### Task 6: User interface
 
 **Files:**
-- Create: `ui/MainActivity.kt` (ersetzt die bisherige), `ui/OverviewScreen.kt`, `ui/ModelsScreen.kt`, `ui/SettingsScreen.kt`, `ui/OverviewViewModel.kt`, `ui/ModelsViewModel.kt`, `ui/SettingsViewModel.kt`, `ui/QrCode.kt`
+- Create: `ui/MainActivity.kt` (replaces the previous one), `ui/OverviewScreen.kt`, `ui/ModelsScreen.kt`, `ui/SettingsScreen.kt`, `ui/OverviewViewModel.kt`, `ui/ModelsViewModel.kt`, `ui/SettingsViewModel.kt`, `ui/QrCode.kt`
 - Modify: `res/values/strings.xml`, `res/values-de/strings.xml`, `AndroidManifest.xml`
 - Test: `app/src/test/…/OverviewViewModelTest.kt`, `ModelsViewModelTest.kt`, `SettingsViewModelTest.kt`, `QrCodeTest.kt`
 
@@ -584,9 +584,9 @@ git add -A && git commit -m "feat: ServerController und Foreground Service"
 ```kotlin
 data class OverviewUiState(
     val status: ServerStatus,
-    val addresses: List<String>,          // "http://<ip>:<port>", WLAN zuerst, dann Tailscale
-    val modelId: String?, val accelerator: String?,      // "GPU" / "CPU", aus EngineState.loaded
-    val fallbackNotice: Boolean,          // true, wenn GPU gewünscht war und CPU aktiv ist
+    val addresses: List<String>,          // "http://<ip>:<port>", Wi-Fi first, then Tailscale
+    val modelId: String?, val accelerator: String?,      // "GPU" / "CPU", from EngineState.loaded
+    val fallbackNotice: Boolean,          // true if GPU was requested and CPU is active
     val tokensPerSecond: Double?, val queue: Int, val loading: String?, val lastError: String?,
     val ramAvailableMb: Long, val ramTotalMb: Long,
     val apiKey: String, val authDisabled: Boolean,
@@ -594,17 +594,17 @@ data class OverviewUiState(
 data class ModelRow(val id: String, val sizeMb: Long, val loaded: Boolean, val loading: Boolean)
 data class ModelsUiState(val models: List<ModelRow>, val importProgressMb: Long?, val message: String?)
 
-fun qrMatrix(text: String): Array<BooleanArray>   // ZXing QRCodeWriter, Fehlerkorrektur M
+fun qrMatrix(text: String): Array<BooleanArray>   // ZXing QRCodeWriter, error correction M
 ```
 
-Bildschirme (Navigation mit unterer Leiste: Übersicht, Modelle, Einstellungen):
+Screens (navigation with a bottom bar: Overview, Models, Settings):
 
-- **Übersicht:** Aufbau wie in Abschnitt 11 der Spec. Start/Stopp startet bzw. stoppt den Service und setzt `serverWanted`. „API-Key zeigen“ öffnet einen Dialog mit Key, „Kopieren“ und QR-Code. Bei `fallbackNotice` steht ein deutlich sichtbarer Hinweis „GPU nicht verfügbar, rechnet auf der CPU“. `RAM` wird alle 5 s aktualisiert, solange der Bildschirm sichtbar ist.
-- **Modelle:** Liste aus dem Katalog mit Größe. „Importieren“ öffnet `ACTION_OPEN_DOCUMENT` (`*/*`), kopiert über `ModelImporter` und zeigt den Fortschritt. `NameTaken` und `Failed` erscheinen als Meldung. „Laden“ ruft `controller.loadModel`, „Löschen“ fragt nach und ist für das geladene Modell gesperrt. Leere Liste: Hinweis mit dem Pfad des Modellordners und `adb push`.
-- **Einstellungen:** Port, Beschleuniger (Automatisch, GPU, CPU), automatischer Modellwechsel, CORS, „API-Key neu erzeugen“ (mit Rückfrage), „Auth abschalten“ (mit Warnhinweis und Rückfrage). Änderungen an Port, Beschleuniger, Modellwechsel und CORS starten einen laufenden Server neu.
-- Beim ersten Start fragt die App die Berechtigung `POST_NOTIFICATIONS` an.
+- **Overview:** Layout as in section 11 of the spec. "Start server" starts or stops the service and sets `serverWanted`. "Show API key" opens a dialog with the key, "Copy" and a QR code. With `fallbackNotice`, a clearly visible notice "GPU not available, running on the CPU" is shown. `RAM` is refreshed every 5 s while the screen is visible.
+- **Models:** List from the catalog with sizes. "Import model" opens `ACTION_OPEN_DOCUMENT` (`*/*`), copies via `ModelImporter` and shows the progress. `NameTaken` and `Failed` appear as a message. "Load" calls `controller.loadModel`, "Delete" asks for confirmation and is disabled for the loaded model. Empty list: notice with the path of the model folder and `adb push`.
+- **Settings:** Port, accelerator (Automatic, GPU, CPU), automatic model switching, CORS, "Generate new API key" (with confirmation), "Turn off authentication" (with a warning and confirmation). Changes to port, accelerator, model switching and CORS restart a running server.
+- On first start the app requests the `POST_NOTIFICATIONS` permission.
 
-- [ ] **Step 1: Tests schreiben**
+- [ ] **Step 1: Write tests**
 
 ```kotlin
 // OverviewViewModelTest
@@ -625,71 +625,71 @@ Bildschirme (Navigation mit unterer Leiste: Übersicht, Modelle, Einstellungen):
 @Test fun `qr matrix is square and non trivial`()
 ```
 
-- [ ] **Step 2: Fehlschlag prüfen**
+- [ ] **Step 2: Verify the failure**
 
 Run: `./gradlew :app:testDebugUnitTest`
-Expected: FAIL, ViewModels nicht definiert
+Expected: FAIL, ViewModels not defined
 
-- [ ] **Step 3: ViewModels, Bildschirme, Texte umsetzen**
+- [ ] **Step 3: Implement ViewModels, screens, texts**
 
-- [ ] **Step 4: Tests, Lint und Build**
+- [ ] **Step 4: Tests, lint and build**
 
 Run: `./gradlew :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug`
-Expected: PASS, keine Lint-Fehler, `BUILD SUCCESSFUL`
+Expected: PASS, no lint errors, `BUILD SUCCESSFUL`
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add -A && git commit -m "feat: Übersicht, Modelle und Einstellungen"
+git add -A && git commit -m "feat: overview, models and settings"
 ```
 
 ---
 
-### Task 7: Gerätetest-Checkliste und Dokumentation
+### Task 7: Device test checklist and documentation
 
 **Files:**
 - Create: `docs/geraetetest-stufe-2.md`
-- Modify: `README.md`, `docs/superpowers/specs/2026-11-27-pocketnode-design.md` (Abschnitt 5: Backend in `:core`, `Started`-Event)
+- Modify: `README.md`, `docs/superpowers/specs/2026-11-27-pocketnode-design.md` (section 5: backend in `:core`, `Started` event)
 
-- [ ] **Step 1: Checkliste schreiben**
+- [ ] **Step 1: Write the checklist**
 
-`docs/geraetetest-stufe-2.md`, zum Abhaken auf dem Pixel 7 Pro, jeweils mit erwartetem Ergebnis:
+`docs/geraetetest-stufe-2.md`, to be ticked off on the Pixel 7 Pro, each with the expected result:
 
-1. APK aus der CI installieren, App starten, Benachrichtigungen erlauben.
-2. Modell per `adb push` in den Modellordner legen; es erscheint unter „Modelle“.
-3. Zweites Modell über „Importieren“ hinzufügen; Fortschritt sichtbar.
-4. Server starten; Benachrichtigung zeigt Adresse.
-5. Modell laden; Übersicht zeigt **GPU**. Zeigt sie CPU mit Hinweis: `adb logcat -s PocketNode` sichern (Ursache des GPU-Fehlers).
-6. `curl` vom PC: `/health`, `/v1/models`, Chat ohne und mit Streaming.
-7. Open WebUI verbinden, drei Nachrichten in einem Chat; der Verlauf wird beachtet.
-8. Stream mittendrin abbrechen; Übersicht zeigt danach keine laufende Generierung.
-9. Zweites Modell per API anfragen; der Wechsel klappt.
-10. Bildschirm aus, 10 Minuten warten, erneut anfragen.
-11. App aus der Übersicht der letzten Apps wischen; der Server antwortet weiter.
-12. Token/s und Temperaturgefühl nach 5 Minuten Dauerlast notieren.
-13. „Stoppen“; der Port ist frei, die Benachrichtigung verschwindet.
+1. Install the APK from CI, start the app, allow notifications.
+2. Put a model into the model folder with `adb push`; it appears under "Models".
+3. Add a second model via "Import model"; progress is visible.
+4. Start the server; the notification shows the address.
+5. Load a model; the overview shows **GPU**. If it shows CPU with the notice: save `adb logcat -s PocketNode` (cause of the GPU error).
+6. `curl` from the PC: `/health`, `/v1/models`, chat without and with streaming.
+7. Connect Open WebUI, three messages in one chat; the history is respected.
+8. Abort a stream midway; afterwards the overview shows no running generation.
+9. Request a second model via the API; the switch works.
+10. Screen off, wait 10 minutes, request again.
+11. Swipe the app out of the recent apps overview; the server keeps answering.
+12. Note tokens/s and how warm the device feels after 5 minutes of continuous load.
+13. "Stop"; the port is free, the notification disappears.
 
-Am Ende eine Tabelle zum Eintragen: Modell, Beschleuniger, Token/s, Ladezeit, Auffälligkeiten.
+At the end a table to fill in: model, accelerator, tokens/s, load time, observations.
 
-- [ ] **Step 2: README und Spec aktualisieren**
+- [ ] **Step 2: Update README and spec**
 
-README: Status „Stage 2 of 5“, Installation auf dem Gerät, Modellordner, Verweis auf die Checkliste, ehrlicher Hinweis, dass Stufe 2 bis zum Gerätetest nur auf dem Desktop (CPU) mit echtem Modell geprüft ist.
+README: status "Stage 2 of 5", installation on the device, model folder, pointer to the checklist, an honest note that until the device test Stage 2 has only been verified on the desktop (CPU) with a real model.
 
-- [ ] **Step 3: Gesamtlauf und Commit**
+- [ ] **Step 3: Full run and commit**
 
 Run: `./gradlew :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug`
-Expected: PASS und `BUILD SUCCESSFUL`
+Expected: PASS and `BUILD SUCCESSFUL`
 
 ```bash
-git add -A && git commit -m "docs: Gerätetest-Checkliste und Stand Stufe 2"
+git add -A && git commit -m "docs: device test checklist and Stage 2 status"
 ```
 
 ---
 
-## Abschluss der Stufe
+## End of the stage
 
-- [ ] Alle JVM-Tests grün, CI grün, APK als Artefakt
-- [ ] Echtes Modell antwortet auf dem Desktop (CPU)
-- [ ] **Offen bis zum Gerätetest durch Jan:** GPU auf der Mali-G710, Verhalten des Foreground Service im Doze, Import über den Dateidialog. Diese Punkte lassen sich in der Entwicklungsumgebung nicht prüfen.
+- [ ] All JVM tests green, CI green, APK as an artifact
+- [ ] A real model answers on the desktop (CPU)
+- [ ] **Open until the device test by Jan:** GPU on the Mali-G710, behavior of the foreground service in Doze, import through the file dialog. These items cannot be verified in the development environment.
 
-Danach folgt der Plan für Stufe 3 (Robustheit), in den die Ergebnisse des Gerätetests einfließen.
+The plan for Stage 3 (robustness) follows, into which the results of the device test will feed.

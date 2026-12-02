@@ -1,74 +1,74 @@
 # PocketNode – Design
 
-Stand: 2026-11-27 · Status: Entwurf zur Freigabe durch Jan
-Grundlage: `pocketnode_projektdokumentation.md` (Vorlage) plus Recherche zum Pixel 7 Pro
+As of: 2026-11-27 · Status: draft for approval by Jan
+Basis: `pocketnode_projektdokumentation.md` (template) plus research on the Pixel 7 Pro
 
-Kennzeichnung in diesem Dokument:
-**[Jan]** = von Jan vorgegeben oder bestätigt · **[Vorschlag]** = meine Entscheidung, bitte beim Lesen prüfen
+Markers in this document:
+**[Jan]** = specified or confirmed by Jan · **[Proposal]** = my decision, please check while reading
 
 ---
 
-## 1. Absicht
+## 1. Intent
 
-PocketNode macht ein Android-Smartphone zu einem dauerhaft laufenden KI-Server im Heimnetz. Clients wie Open WebUI, Home Assistant, Continue oder eigene Skripte sprechen das Handy über eine OpenAI-kompatible HTTP-API an, im LAN oder über Tailscale. **[Jan]**
+PocketNode turns an Android smartphone into an always-on AI server in the home network. Clients such as Open WebUI, Home Assistant, Continue or custom scripts talk to the phone through an OpenAI-compatible HTTP API, on the LAN or via Tailscale. **[Jan]**
 
-Referenzgerät ist ein **Pixel 7 Pro** (Tensor G2, Mali-G710, 12 GB RAM). **[Jan]**
+The reference device is a **Pixel 7 Pro** (Tensor G2, Mali-G710, 12 GB RAM). **[Jan]**
 
-Die Projektdokumentation ist Vorlage, kein fester Bauplan: Ideen ausarbeiten, Verbesserungen einbringen. **[Jan]**
+The project documentation is a template, not a fixed blueprint: work out the ideas, bring in improvements. **[Jan]**
 
-## 2. Ziele, Nicht-Ziele, Anti-Ziele
+## 2. Goals, non-goals, anti-goals
 
-### Ziele
+### Goals
 
-1. OpenAI-kompatible API: `/v1/models`, `/v1/chat/completions` (mit und ohne Streaming), `/health`.
-2. Dauerbetrieb am Ladekabel, der Doze, WLAN-Energiesparen und Neustarts übersteht.
-3. Chat-Modelle rechnen auf der GPU, die CPU ist Rückfallebene. **[Jan]**
-4. Zugriff nur mit API-Key.
-5. Der Server bleibt stabil: kein Absturz durch zu große Modelle, keine Überhitzung, keine ungeschützten Parallelzugriffe auf die Engine.
-6. Ein eingebauter NPU-Test klärt, ob die NPU des Geräts ohne Root erreichbar ist. Falls ja, übernimmt sie später Nebenaufgaben wie Embeddings. **[Jan]**
-7. Die Backend-Schnittstelle bleibt offen für weitere Engines und für die offizielle NPU-Unterstützung neuerer Pixel.
+1. OpenAI-compatible API: `/v1/models`, `/v1/chat/completions` (with and without streaming), `/health`.
+2. Continuous operation on the charging cable that survives Doze, Wi-Fi power saving and reboots.
+3. Chat models compute on the GPU, the CPU is the fallback. **[Jan]**
+4. Access only with an API key.
+5. The server stays stable: no crash from models that are too large, no overheating, no unprotected parallel access to the engine.
+6. A built-in NPU test clarifies whether the device's NPU is reachable without root. If so, it later takes over side tasks such as embeddings. **[Jan]**
+7. The backend interface stays open for further engines and for the official NPU support of newer Pixels.
 
-### Nicht-Ziele (erste Version)
+### Non-goals (first version)
 
-- MLC-LLM- oder llama.cpp-Backend
-- NPU-Zugriff per Root oder Reverse Engineering
-- Chat-Modelle auf der NPU
-- Bild- und Audio-Eingaben, Tool Calling
-- TLS in der App (dafür Tailscale oder ein Reverse Proxy)
-- Mehrere Modelle gleichzeitig im Speicher
-- Veröffentlichung im Play Store (Installation per Sideload)
+- MLC-LLM or llama.cpp backend
+- NPU access via root or reverse engineering
+- Chat models on the NPU
+- Image and audio input, tool calling
+- TLS in the app (use Tailscale or a reverse proxy for that)
+- Several models in memory at the same time
+- Publication in the Play Store (installation by sideload)
 
-### Anti-Ziele
+### Anti-goals
 
-Diese Dinge würden PocketNode zum Fehlschlag machen, auch wenn es technisch läuft:
+These things would make PocketNode a failure even if it runs technically:
 
-- Der Server meldet „GPU“, rechnet aber still auf der CPU.
-- Der Server ist ohne Zutun offen im Netz erreichbar.
-- Das Handy überhitzt im Dauerbetrieb oder der Akku leidet sichtbar.
-- Clients hängen ohne Fehlermeldung, weil eine Anfrage intern verloren ging.
+- The server reports "GPU" but silently computes on the CPU.
+- The server is openly reachable in the network without any action by the user.
+- The phone overheats in continuous operation or the battery visibly suffers.
+- Clients hang without an error message because a request got lost internally.
 
-## 3. Randbedingungen
+## 3. Constraints
 
-| Punkt | Festlegung |
+| Item | Decision |
 |---|---|
-| Gerät | Pixel 7 Pro, Tensor G2 (2× Cortex-X1, 2× A78, 4× A55), Mali-G710 MP7, 12 GB RAM |
-| ABI | nur `arm64-v8a` |
-| Paketname | `com.pocketnode.server` **[Jan, Vorlage]** |
-| Sprache, UI | Kotlin, Jetpack Compose **[Jan, Vorlage]** |
-| HTTP-Server | Ktor (CIO) **[Jan, Vorlage]** |
-| Engine | Google LiteRT-LM, Modelle im Format `.litertlm` **[Jan]** |
-| minSdk | 31 statt 29 **[Vorschlag]**: `Build.SOC_MODEL` und die Thermal-API sind dann ohne Sonderfälle nutzbar, das Zielgerät liegt weit darüber |
-| Modellgröße | realistisch 1 bis 4 Mrd. Parameter, quantisiert |
-| Versionen | Alle Abhängigkeiten werden fest gepinnt (Version Catalog). Kein `latest.release`. |
+| Device | Pixel 7 Pro, Tensor G2 (2× Cortex-X1, 2× A78, 4× A55), Mali-G710 MP7, 12 GB RAM |
+| ABI | `arm64-v8a` only |
+| Package name | `com.pocketnode.server` **[Jan, template]** |
+| Language, UI | Kotlin, Jetpack Compose **[Jan, template]** |
+| HTTP server | Ktor (CIO) **[Jan, template]** |
+| Engine | Google LiteRT-LM, models in `.litertlm` format **[Jan]** |
+| minSdk | 31 instead of 29 **[Proposal]**: `Build.SOC_MODEL` and the thermal API are then usable without special cases, and the target device is far above it |
+| Model size | realistically 1 to 4 billion parameters, quantized |
+| Versions | All dependencies are pinned (version catalog). No `latest.release`. |
 
-### Erkenntnisse aus der Recherche
+### Findings from the research
 
-- **Die offizielle NPU-Unterstützung fehlt.** Das Google Tensor SDK und die NPU-Modelle für LiteRT-LM gibt es nur für Tensor G5 und G6. Der EdgeTPU-Systemdienst lehnt fremde Apps ohne Freigabe ab.
-- **NNAPI ist der einzige Weg ohne Root.** Die API ist seit Android 15 als veraltet markiert, die Treiberschnittstelle darunter wird aber weiter unterstützt. Ob eine normale App den Beschleuniger `google-edgetpu` auf dem G2 erreicht, ist nicht belegt und wird gemessen (Abschnitt 9).
-- **Für Textgenerierung bringt die NPU nichts.** Ein Community-Projekt hat auf einem gerooteten Pixel 7 gemessen: Ein Transformer-Block lief auf der NPU rund 15 % langsamer als auf der CPU, weil die Textgenerierung an der Speicherbandbreite hängt. Stark ist die NPU bei kleinen, fest quantisierten Modellen (int8, Per-Tensor-Quantisierung).
-- **GPU-Zugriff braucht Manifest-Einträge:** `libvndksupport.so`, `libOpenCL.so` und auf Pixel-Geräten `libOpenCL-pixel.so`.
+- **Official NPU support is missing.** The Google Tensor SDK and the NPU models for LiteRT-LM exist only for Tensor G5 and G6. The EdgeTPU system service rejects third-party apps without approval.
+- **NNAPI is the only way without root.** The API has been marked deprecated since Android 15, but the driver interface underneath is still supported. Whether a normal app reaches the `google-edgetpu` accelerator on the G2 is not documented and will be measured (section 9).
+- **The NPU brings nothing for text generation.** A community project measured on a rooted Pixel 7: one transformer block ran about 15 % slower on the NPU than on the CPU, because text generation is bound by memory bandwidth. The NPU is strong with small, fixed-quantized models (int8, per-tensor quantization).
+- **GPU access needs manifest entries:** `libvndksupport.so`, `libOpenCL.so` and, on Pixel devices, `libOpenCL-pixel.so`.
 
-Quellen:
+Sources:
 - https://ai.google.dev/edge/litert-lm/android
 - https://ai.google.dev/edge/litert/next/litert_lm_npu
 - https://ai.google.dev/edge/litert/next/tensor-sdk
@@ -76,52 +76,52 @@ Quellen:
 - https://developer.android.com/ndk/guides/neuralnetworks/migration-guide
 - https://github.com/qbnasasn/Google-Tensor-Chips
 
-## 4. Betrachtete Wege
+## 4. Options considered
 
 ### Engine
 
-| Weg | Beschreibung | Bewertung |
+| Option | Description | Assessment |
 |---|---|---|
-| **A: nur LiteRT-LM, sauber gebaut** | GPU über OpenCL, CPU über XNNPACK, offene Backend-Schnittstelle | **Gewählt [Jan].** Schnellster funktionierender Weg auf der Mali-GPU, kleinster Aufwand. Nachteil: nur `.litertlm`-Modelle. |
-| B: llama.cpp | Fast alle GGUF-Modelle | Verworfen: auf Mali praktisch nur CPU, widerspricht dem Kern der Vorlage. |
-| C: LiteRT-LM und MLC LLM von Anfang an | Zwei GPU-Backends | Verworfen für Version 1: MLC braucht pro Modell vorab kompilierte Bibliotheken. Bleibt auf der Roadmap. |
+| **A: LiteRT-LM only, built cleanly** | GPU via OpenCL, CPU via XNNPACK, open backend interface | **Chosen [Jan].** Fastest working path on the Mali GPU, least effort. Downside: only `.litertlm` models. |
+| B: llama.cpp | Almost all GGUF models | Rejected: on Mali practically CPU only, contradicts the core of the template. |
+| C: LiteRT-LM and MLC LLM from the start | Two GPU backends | Rejected for version 1: MLC needs libraries precompiled per model. Stays on the roadmap. |
 
 ### NPU
 
-| Weg | Bewertung |
+| Option | Assessment |
 |---|---|
-| Offizielles Tensor SDK | Auf dem G2 nicht verfügbar. |
-| **NNAPI-Test in der App, NPU für Nebenaufgaben** | **Gewählt [Jan].** Kein Root, überschaubarer Aufwand, liefert eine sichere Antwort für das Gerät. |
-| Root und Reverse Engineering | Verworfen: hängt an Frida und einem fremden Prozess, langsamer als die CPU, bricht mit Updates. |
-| AICore / Gemini Nano | Verworfen: keine eigenen Modelle. |
+| Official Tensor SDK | Not available on the G2. |
+| **NNAPI test in the app, NPU for side tasks** | **Chosen [Jan].** No root, manageable effort, gives a reliable answer for the device. |
+| Root and reverse engineering | Rejected: depends on Frida and a foreign process, slower than the CPU, breaks with updates. |
+| AICore / Gemini Nano | Rejected: no custom models. |
 
-## 5. Architektur
+## 5. Architecture
 
 ```text
-Clients (Open WebUI, Home Assistant, Continue, Skripte)
-        │  HTTP, OpenAI-kompatibel, Bearer-Token
+Clients (Open WebUI, Home Assistant, Continue, scripts)
+        │  HTTP, OpenAI-compatible, bearer token
         ▼
 ┌──────────────────────────── PocketNode ────────────────────────────┐
-│ api        Ktor-Routen, DTOs, SSE, Auth, Fehlerformat              │
+│ api        Ktor routes, DTOs, SSE, auth, error format              │
 │   │                                                                │
-│ engine     EngineManager: Warteschlange, Modellwechsel, Abbruch    │
+│ engine     EngineManager: queue, model switching, cancellation     │
 │   │          └─ InferenceBackend ◄─ LiteRtLmBackend (GPU / CPU)    │
-│   │                              ◄─ FakeBackend (Tests)            │
-│ models     ModelRepository: Ordner, Import, Download               │
+│   │                              ◄─ FakeBackend (tests)            │
+│ models     ModelRepository: folder, import, download               │
 │ hardware   HardwareProfiler, MemoryGuard, ThermalMonitor, NpuProbe │
-│ service    Foreground Service, Locks, Benachrichtigung, Autostart  │
-│ settings   DataStore: Port, API-Key, Modell, Beschleuniger         │
-│ ui         Compose: Übersicht, Modelle, Einstellungen, Diagnose    │
+│ service    Foreground service, locks, notification, autostart      │
+│ settings   DataStore: port, API key, model, accelerator            │
+│ ui         Compose: overview, models, settings, diagnosis          │
 └────────────────────────────────────────────────────────────────────┘
 ```
 
-Zwei Gradle-Module **[Vorschlag]**: `:core` ist reines Kotlin ohne Android-Klassen und enthält `api`, die Engine-Verträge samt `EngineManager` und die Regeln aus `hardware` (RAM-Prüfung, Thermik-Stufen). `:app` enthält alles, was Android braucht. So laufen die Tests von `:core` ohne Android SDK, lokal wie in der CI.
+Two Gradle modules **[Proposal]**: `:core` is pure Kotlin without Android classes and contains `api`, the engine contracts including `EngineManager`, and the rules from `hardware` (RAM check, thermal levels). `:app` contains everything that needs Android. This way the tests of `:core` run without the Android SDK, locally as well as in CI.
 
-Nachtrag Stufe 2: `LiteRtLmBackend` liegt ebenfalls in `:core`. Es wird gegen `litertlm-jvm` kompiliert, die App bringt `litertlm-android` mit; beide haben dieselbe öffentliche API (0.20.0 geprüft). So läuft das Backend auch auf dem Desktop und ist dort mit einem echten Modell testbar. LiteRT-LM 0.20.0 ist für Java 25 kompiliert, der Desktop-Lauf braucht deshalb JDK 25.
+Addendum stage 2: `LiteRtLmBackend` also lives in `:core`. It is compiled against `litertlm-jvm`, the app brings `litertlm-android`; both have the same public API (checked with 0.20.0). This way the backend also runs on the desktop and can be tested there with a real model. LiteRT-LM 0.20.0 is compiled for Java 25, so the desktop run needs JDK 25.
 
-Der Zustand liegt in einem App-weiten Container statt in einer statischen Variable im Service wie in der Vorlage. Service und UI lesen denselben `StateFlow` mit dem Serverstatus.
+The state lives in an app-wide container instead of a static variable in the service as in the template. Service and UI read the same `StateFlow` with the server status.
 
-### Backend-Schnittstelle
+### Backend interface
 
 ```kotlin
 enum class Accelerator { CPU, GPU, NPU }
@@ -132,175 +132,175 @@ interface InferenceBackend {
     val name: String
     val supported: Set<Accelerator>
     suspend fun load(model: ModelFile, preferred: Accelerator, cpuThreads: Int): LoadedModel
-    fun generate(request: GenerationRequest): Flow<GenerationEvent>   // Token, Ende, Nutzung
+    fun generate(request: GenerationRequest): Flow<GenerationEvent>   // token, end, usage
     suspend fun unload()
 }
 ```
 
-- Jede Generierung über den `EngineManager` beginnt mit `GenerationEvent.Started(model)`. Daraus kommt der Modellname der Antwort.
-- Es gibt nur noch den Streaming-Weg. Die nicht gestreamte Antwort sammelt denselben Flow ein. Damit entfällt der doppelte Code der Vorlage.
-- `load` gibt zurück, welcher Beschleuniger **tatsächlich** aktiv ist. Schlägt die GPU fehl, lädt das Backend auf der CPU und meldet das. UI, Benachrichtigung und `/health` zeigen den echten Wert.
-- `Accelerator.NPU` existiert von Anfang an, wird von `LiteRtLmBackend` auf dem G2 aber nicht angeboten.
+- Every generation through the `EngineManager` begins with `GenerationEvent.Started(model)`. The model name of the response comes from it.
+- There is only the streaming path. The non-streamed response collects the same flow. This removes the duplicated code of the template.
+- `load` returns which accelerator is **actually** active. If the GPU fails, the backend loads on the CPU and reports that. UI, notification and `/health` show the real value.
+- `Accelerator.NPU` exists from the start, but `LiteRtLmBackend` does not offer it on the G2.
 
-### Verbesserungen gegenüber der Vorlage
+### Improvements over the template
 
-| Vorlage | Design |
+| Template | Design |
 |---|---|
-| Nachrichten werden zu `USER: …`-Text verklebt | System-Prompt, Verlauf und letzte Nachricht werden getrennt an LiteRT-LM übergeben, damit das Chat-Template des Modells greift |
-| `max_tokens` wird ignoriert | wird durchgesetzt, `finish_reason` ist dann `length` |
-| Keine Warteschlange | Eine Generierung zur Zeit, begrenzte Warteschlange |
-| Kein Abbruch | Trennt der Client die Verbindung, stoppt die Generierung |
-| Offen auf `0.0.0.0` | Bearer-Token Pflicht |
-| Modellpfad und Port kommen per Intent | Konfiguration liegt im DataStore. Ein vom System neu gestarteter Service findet sie wieder. |
-| IP per erstem Netzwerk-Interface | IP des aktiven WLANs über `ConnectivityManager`, Tailscale-Adresse zusätzlich |
-| Threads pauschal nach Kernzahl | Schnelle Kerne werden über die Maximalfrequenz in `/sys` erkannt |
-| Kein Subtyp für `specialUse` | Manifest-Property für den Service-Subtyp ergänzt |
-| Berechtigung für Benachrichtigungen fehlt zur Laufzeit | wird beim ersten Start angefragt |
-| `latest.release`, alte Compose-Konfiguration | gepinnte Versionen, Compose-Compiler-Plugin für Kotlin 2.x |
+| Messages are glued into `USER: …` text | System prompt, history and last message are passed to LiteRT-LM separately so that the model's chat template applies |
+| `max_tokens` is ignored | is enforced, `finish_reason` is then `length` |
+| No queue | One generation at a time, bounded queue |
+| No cancellation | If the client disconnects, the generation stops |
+| Open on `0.0.0.0` | Bearer token mandatory |
+| Model path and port come via intent | Configuration lives in the DataStore. A service restarted by the system finds it again. |
+| IP from the first network interface | IP of the active Wi-Fi via `ConnectivityManager`, plus the Tailscale address |
+| Threads flat by core count | Fast cores are detected via the maximum frequency in `/sys` |
+| No subtype for `specialUse` | Manifest property for the service subtype added |
+| Notification permission missing at runtime | is requested on first start |
+| `latest.release`, old Compose configuration | pinned versions, Compose compiler plugin for Kotlin 2.x |
 
 ## 6. API
 
-### Endpunkte
+### Endpoints
 
-| Endpunkt | Auth | Verhalten |
+| Endpoint | Auth | Behaviour |
 |---|---|---|
-| `GET /health` | nein | JSON: Status, geladenes Modell, aktiver Beschleuniger, Thermik-Stufe, Länge der Warteschlange |
-| `GET /v1/models` | ja | Alle installierten Modelle |
-| `POST /v1/chat/completions` | ja | Antwort als JSON oder als SSE-Stream |
+| `GET /health` | no | JSON: status, loaded model, active accelerator, thermal level, queue length |
+| `GET /v1/models` | yes | All installed models |
+| `POST /v1/chat/completions` | yes | Response as JSON or as SSE stream |
 
-### Chat Completions
+### Chat completions
 
-- **Unterstützt:** `model`, `messages` (Rollen `system`, `user`, `assistant`), `stream`, `max_tokens` und `max_completion_tokens`, `temperature`, `top_p`, `stop`, `stream_options.include_usage`. Zusätzlich `top_k` als Erweiterung.
-- **Ignoriert:** unbekannte Felder, damit Clients nicht scheitern.
-- **Abgelehnt mit 400:** `n > 1`, `tools`, Inhalte, die kein Text sind.
-- **Streaming:** Der erste Chunk enthält `delta.role`, danach folgen Text-Deltas, dann ein Chunk mit `finish_reason` (`stop` oder `length`), am Ende `data: [DONE]`. Alle Chunks werden über die Serialisierung erzeugt, nicht als zusammengesetzter String.
-- **`usage`:** Token-Zahlen aus der Engine, soweit sie diese liefert.
-- **Fehler** haben das OpenAI-Format `{"error": {"message", "type", "code"}}`.
+- **Supported:** `model`, `messages` (roles `system`, `user`, `assistant`), `stream`, `max_tokens` and `max_completion_tokens`, `temperature`, `top_p`, `stop`, `stream_options.include_usage`. Additionally `top_k` as an extension.
+- **Ignored:** unknown fields, so clients do not fail.
+- **Rejected with 400:** `n > 1`, `tools`, content that is not text.
+- **Streaming:** The first chunk contains `delta.role`, then text deltas follow, then a chunk with `finish_reason` (`stop` or `length`), at the end `data: [DONE]`. All chunks are produced through serialization, not as an assembled string.
+- **`usage`:** Token counts from the engine, as far as it provides them.
+- **Errors** have the OpenAI format `{"error": {"message", "type", "code"}}`.
 
-| Situation | Antwort |
+| Situation | Response |
 |---|---|
-| Token fehlt oder ist falsch | 401 |
-| Modell nicht installiert | 404 `model_not_found` |
-| Warteschlange voll | 429 mit `Retry-After` |
-| Gerät zu heiß | 503 mit `Retry-After` |
-| Kein Modell geladen, Laden schlägt fehl | 503 mit Grund |
-| Eingabe länger als das Kontextfenster | 400 `context_length_exceeded` |
+| Token missing or wrong | 401 |
+| Model not installed | 404 `model_not_found` |
+| Queue full | 429 with `Retry-After` |
+| Device too hot | 503 with `Retry-After` |
+| No model loaded, loading fails | 503 with reason |
+| Input longer than the context window | 400 `context_length_exceeded` |
 
-### Modellwahl
+### Model selection
 
-`/v1/models` listet alle installierten Modelle. Nennt eine Anfrage ein anderes installiertes Modell als das geladene, wechselt der Server das Modell. Der Wechsel läuft durch dieselbe Warteschlange. Fehlt `model`, antwortet das geladene Modell. **[Vorschlag]** Der automatische Wechsel ist in den Einstellungen abschaltbar, weil er je nach Modell viele Sekunden dauert.
+`/v1/models` lists all installed models. If a request names an installed model other than the loaded one, the server switches the model. The switch goes through the same queue. If `model` is missing, the loaded model answers. **[Proposal]** The automatic switch can be turned off in the settings, because depending on the model it takes many seconds.
 
-### Warteschlange
+### Queue
 
-Es läuft genau eine Generierung. Bis zu vier weitere Anfragen warten **[Vorschlag]**, danach kommt 429. Wartende und laufende Anfragen enden sofort, wenn der Client die Verbindung trennt.
+Exactly one generation runs. Up to four more requests wait **[Proposal]**, after that 429 is returned. Waiting and running requests end immediately when the client disconnects.
 
-### Zugriffsschutz
+### Access protection
 
-- Beim ersten Start erzeugt die App einen zufälligen API-Key. Die UI zeigt ihn zum Kopieren und als QR-Code.
-- Der Vergleich läuft in konstanter Zeit.
-- Der Key lässt sich neu erzeugen. Abschalten geht nur über einen bewusst gesetzten Schalter mit Warnhinweis.
-- CORS ist aus und lässt sich für Browser-Clients einschalten.
+- On first start the app generates a random API key. The UI shows it for copying and as a QR code.
+- The comparison runs in constant time.
+- The key can be regenerated. Turning it off is only possible through a deliberately set switch with a warning.
+- CORS is off and can be turned on for browser clients.
 
-## 7. Dauerbetrieb
+## 7. Continuous operation
 
-- **Foreground Service** vom Typ `specialUse` mit Subtyp-Property, `START_STICKY`. Nach einem Neustart durch das System liest der Service seine Konfiguration aus dem DataStore.
-- **Locks:** `PARTIAL_WAKE_LOCK` und WLAN-Lock, solange der Server läuft. Nachtrag Stufe 3: `WIFI_MODE_FULL_HIGH_PERF` ist seit Android 14 wirkungslos; die App nutzt `WIFI_MODE_FULL_LOW_LATENCY`, das Android nur bei eingeschaltetem Bildschirm und App im Vordergrund einhält. Bei ausgeschaltetem Bildschirm bleibt das WLAN-Energiesparen aktiv. Ein „Dock-Modus“ mit dauerhaft eingeschaltetem, abgedunkeltem Bildschirm hängt vom Gerätetest ab.
-- **Signatur:** Debug-Builds (lokal und CI) tragen einen festen, im Repo liegenden Schlüssel, damit Updates ohne Deinstallation und ohne Verlust der Modelle gehen. Der Schlüssel ist öffentlich; die App ist nur für die eigene Nutzung gedacht.
-- **Akku-Optimierung:** Die App fragt die Ausnahme beim ersten Start an und zeigt in der Übersicht, ob sie gesetzt ist.
-- **Autostart nach dem Booten** als Option, standardmäßig aus. **[Vorschlag]**
-- **Benachrichtigung:** Adresse, Modell, echter Beschleuniger, Thermik-Stufe, Aktion „Stoppen“.
-- **Hinweis in der UI:** Ladebegrenzung auf 80 % für den Dauerbetrieb am Kabel.
+- **Foreground service** of type `specialUse` with subtype property, `START_STICKY`. After a restart by the system, the service reads its configuration from the DataStore.
+- **Locks:** `PARTIAL_WAKE_LOCK` and Wi-Fi lock while the server runs. Addendum stage 3: `WIFI_MODE_FULL_HIGH_PERF` has had no effect since Android 14; the app uses `WIFI_MODE_FULL_LOW_LATENCY`, which Android only honours while the screen is on and the app is in the foreground. With the screen off, Wi-Fi power saving stays active. A "dock mode" with a permanently on, dimmed screen depends on the device test.
+- **Signature:** Debug builds (local and CI) carry a fixed key that lives in the repo, so updates work without uninstalling and without losing the models. The key is public; the app is intended for your own use only.
+- **Battery optimization:** The app requests the exemption on first start and shows in the overview whether it is set.
+- **Autostart after boot** as an option, off by default. **[Proposal]**
+- **Notification:** address, model, real accelerator, thermal level, "Stop" action.
+- **Hint in the UI:** charge limit of 80 % for continuous operation on the cable.
 
-### Lokales Netz ab Android 17
+### Local network from Android 17
 
-Nachtrag nach dem Gerätetest: Ab Android 17 blockiert das System für Apps mit targetSdk 37 jeden Verkehr mit dem lokalen Netz, auch eingehende TCP-Verbindungen, solange die Laufzeitberechtigung `ACCESS_LOCAL_NETWORK` (Gruppe „Geräte in der Nähe“) fehlt. Clients aus gerouteten Netzen sind nicht betroffen. PocketNode deklariert die Berechtigung, fragt sie beim ersten Start ab und zeigt in der Übersicht einen Hinweis, solange sie fehlt.
+Addendum after the device test: From Android 17, the system blocks all traffic with the local network for apps with targetSdk 37, including incoming TCP connections, as long as the runtime permission `ACCESS_LOCAL_NETWORK` (group "Nearby devices") is missing. Clients from routed networks are not affected. PocketNode declares the permission, requests it on first start and shows a hint in the overview as long as it is missing.
 
-## 8. Stabilität
+## 8. Stability
 
-### RAM-Prüfung
+### RAM check
 
-Vor dem Laden vergleicht `MemoryGuard` die Dateigröße des Modells (mit Aufschlag für Kontext und Laufzeit) mit dem freien Speicher. Reicht er nicht, lädt die App nicht und nennt die Zahlen. Umgesetzt in Stufe 3: benötigt werden 1,2 × Dateigröße + 512 MiB; der Speicher eines gerade geladenen Modells zählt als frei, weil es vor dem Wechsel entladen wird. Fehler: 503 `insufficient_memory`. Meldet Android Speicherdruck, wird das in Log und `/health` sichtbar.
+Before loading, `MemoryGuard` compares the model's file size (with a margin for context and runtime) with the free memory. If it is not enough, the app does not load and names the numbers. Implemented in stage 3: 1.2 × file size + 512 MiB is required; the memory of a model that is currently loaded counts as free, because it is unloaded before the switch. Error: 503 `insufficient_memory`. If Android reports memory pressure, it becomes visible in the log and in `/health`.
 
-### Thermik
+### Thermals
 
-Die Vorlage wollte `max_tokens` bei Hitze kürzen. Das kühlt kaum und verfälscht Antworten. Stattdessen **[Vorschlag]**:
+The template wanted to shorten `max_tokens` when hot. That hardly cools and distorts answers. Instead **[Proposal]**:
 
-| Stufe (`PowerManager`) | Verhalten |
+| Level (`PowerManager`) | Behaviour |
 |---|---|
-| bis `MODERATE` | normal |
-| `SEVERE` | Die laufende Generierung endet regulär, neue Anfragen erhalten 503 mit `Retry-After`, bis die Stufe wieder sinkt |
-| ab `CRITICAL` | Zusätzlich wird die laufende Generierung abgebrochen |
+| up to `MODERATE` | normal |
+| `SEVERE` | The running generation ends regularly, new requests get 503 with `Retry-After` until the level drops again |
+| from `CRITICAL` | In addition, the running generation is aborted |
 
-Die Akkutemperatur wird mit angezeigt. Umgesetzt in Stufe 3 mit 503 `too_hot` und `Retry-After: 30`.
+The battery temperature is shown as well. Implemented in stage 3 with 503 `too_hot` and `Retry-After: 30`.
 
-**Stage 5:** The limits in the table above are superseded. Since stage 5 the system level and the battery temperature are evaluated together (reject from `CRITICAL` or 45 °C, abort from `EMERGENCY` or 50 °C, admit again below `CRITICAL` and at 42 °C or less). See [section 3 of the stage 5 design](2026-12-01-pocketnode-server-betrieb-design.md) (English).
+**Stage 5:** The limits in the table above are superseded. Since stage 5 the system level and the battery temperature are evaluated together (reject from `CRITICAL` or 45 °C, abort from `EMERGENCY` or 50 °C, admit again below `CRITICAL` and at 42 °C or less). See [section 3 of the stage 5 design](2026-12-01-pocketnode-server-betrieb-design.md).
 
-### Leerlauf
+### Idle
 
-Optional entlädt die App das Modell nach einer einstellbaren Zeit ohne Anfragen und lädt es bei der nächsten Anfrage neu. Standardmäßig aus. Umgesetzt in Stufe 3 mit den Stufen 15, 30, 60 und 120 Minuten; solange eine Anfrage läuft oder wartet, wird nie entladen.
+Optionally the app unloads the model after a configurable time without requests and reloads it on the next request. Off by default. Implemented in stage 3 with the steps 15, 30, 60 and 120 minutes; while a request is running or waiting, nothing is ever unloaded.
 
-### GPU-Start
+### GPU start
 
-Das erste Laden auf der GPU dauert länger, weil Shader übersetzt werden. Die Engine bekommt ein Cache-Verzeichnis, damit spätere Starts schneller sind.
+The first load on the GPU takes longer because shaders are compiled. The engine gets a cache directory so that later starts are faster.
 
-## 9. NPU-Test
+## 9. NPU test
 
-Ersetzt durch [Stufe 4: Geräteprofile und Engine-Optimierung](2026-11-30-pocketnode-geraeteprofile-design.md). Statt eines NNAPI-Tests auf dem G2 misst die App, welche Recheneinheiten (CPU, GPU, NPU) auf dem Gerät mit dem Modell möglich und am schnellsten sind, und speichert das als Profil. NPU-Bibliotheken fügt der Nutzer selbst hinzu.
+Replaced by [Stage 4: Device profiles and engine optimization](2026-11-30-pocketnode-geraeteprofile-design.md). Instead of an NNAPI test on the G2, the app measures which compute units (CPU, GPU, NPU) are possible and fastest on the device with the model, and stores that as a profile. The user adds NPU libraries themselves.
 
-## 10. Modelle
+## 10. Models
 
-- **Ablage:** `Android/data/com.pocketnode.server/files/models/`. Dateien dort erscheinen automatisch in der App, auch nach `adb push`.
-- **Import:** Auswahl einer `.litertlm`-Datei über den Dateidialog, die App kopiert sie in den Modellordner.
-- **Download:** Eingabe einer URL (Hugging Face), mit Fortsetzen nach Abbruch, Prüfung des freien Speicherplatzes und optionalem Hugging-Face-Token für zugangsbeschränkte Modelle wie Gemma. **[Vorschlag]** Umgesetzt in Stufe 3 über den `DownloadManager` des Systems (setzt bei Netzabbrüchen selbst fort) nach `<id>.litertlm.part`, Umbenennen erst nach Abschluss; nur `https`-Links auf `.litertlm`. Nach dem Download muss mindestens 1 GiB frei bleiben. Der Token wird nicht gespeichert. Ein Download überlebt keinen Neustart des App-Prozesses.
-- **Empfehlung für den Start:** ein Gemma-Modell der 1B- oder E2B-Klasse aus der LiteRT-Community. Welche Dateien auf der Mali-GPU laufen, wird beim ersten Gerätetest geprüft und in der README festgehalten.
+- **Location:** `Android/data/com.pocketnode.server/files/models/`. Files there appear in the app automatically, also after `adb push`.
+- **Import:** Selecting a `.litertlm` file through the file dialog, the app copies it into the model folder.
+- **Download:** Entering a URL (Hugging Face), with resume after interruption, a check of the free storage space and an optional Hugging Face token for gated models such as Gemma. **[Proposal]** Implemented in stage 3 via the system `DownloadManager` (which resumes by itself after network interruptions) into `<id>.litertlm.part`, renamed only after completion; only `https` links to `.litertlm`. After the download at least 1 GiB must remain free. The token is not stored. A download does not survive a restart of the app process.
+- **Recommendation for the start:** a Gemma model of the 1B or E2B class from the LiteRT community. Which files run on the Mali GPU is checked in the first device test and recorded in the README.
 
-## 11. Oberfläche
+## 11. User interface
 
-Vier Bildschirme, Texte auf Deutsch und Englisch **[Vorschlag]**:
+Four screens, texts in German and English **[Proposal]**:
 
 ```text
-┌ Übersicht ────────────────────────┐
-│ ● Server läuft                    │
+┌ Overview ─────────────────────────┐
+│ ● Server running                  │
 │ http://192.168.x.x:8080           │
 │ Tailscale: 100.x.x.x              │
-│ Modell: gemma-3n-e2b   GPU        │
-│ 14,2 Token/s · Warteschlange 0    │
-│ Thermik: normal · Akku 31 °C      │
-│ RAM frei: 5,1 / 11,4 GB           │
-│ [ Stoppen ]   [ API-Key zeigen ]  │
+│ Model: gemma-3n-e2b   GPU         │
+│ 14.2 tokens/s · queue 0           │
+│ Thermal: normal · Battery 31 °C   │
+│ RAM free: 5.1 / 11.4 GB           │
+│ [ Stop ]   [ Show API key ]       │
 └───────────────────────────────────┘
 ```
 
-- **Modelle:** Liste, Import, Download, Laden, Löschen
-- **Einstellungen:** Port, API-Key, Beschleuniger (automatisch, GPU, CPU), Autostart, Leerlauf-Entladen, automatischer Modellwechsel, CORS
-- **Diagnose:** Hardwareprofil, NPU-Test, Protokoll der letzten Ereignisse
+- **Models:** list, import, download, load, delete
+- **Settings:** port, API key, accelerator (automatic, GPU, CPU), autostart, idle unload, automatic model switching, CORS
+- **Diagnosis:** hardware profile, NPU test, log of the latest events
 
 ## 12. Tests
 
-- **JVM-Tests** für die API mit Ktor-Testumgebung und `FakeBackend`: SSE-Format, Auth, Fehlerformat, Warteschlange, Abbruch, Modellwechsel.
-- **JVM-Tests** für die Regeln: Nachrichten-Zuordnung, RAM-Prüfung, Thermik-Stufen, Erkennung der schnellen Kerne.
-- **Gerätetest als Checkliste** auf dem Pixel 7 Pro: `curl` mit und ohne Streaming, Open WebUI, Abbruch mitten in der Antwort, 24 Stunden Dauerlauf, Neustart des Geräts.
-- **CI:** GitHub Actions baut, führt die JVM-Tests aus und legt ein Debug-APK ab.
+- **JVM tests** for the API with the Ktor test environment and `FakeBackend`: SSE format, auth, error format, queue, cancellation, model switching.
+- **JVM tests** for the rules: message mapping, RAM check, thermal levels, detection of the fast cores.
+- **Device test as a checklist** on the Pixel 7 Pro: `curl` with and without streaming, Open WebUI, cancellation in the middle of a response, 24-hour endurance run, device reboot.
+- **CI:** GitHub Actions builds, runs the JVM tests and stores a debug APK.
 
-## 13. Ausbaustufen
+## 13. Stages
 
-| Stufe | Inhalt | Ergebnis |
+| Stage | Content | Result |
 |---|---|---|
-| 1 Fundament | Projektgerüst, API mit `FakeBackend`, Auth, Fehlerformat, Tests, CI | API verhält sich korrekt, ohne Gerät prüfbar |
-| 2 Engine | `LiteRtLmBackend` (GPU, CPU), Modellordner und Import, Service, Übersicht | Erster echter Chat vom Pixel |
-| 3 Robustheit | RAM-Prüfung, Thermik, Akku-Ausnahme, Autostart, Download, Protokoll | Dauerbetrieb |
-| 4 Geräteprofile | Mitgelieferte und gemessene Profile, Engine-Optimierung, Export, NPU-Bibliotheken (siehe [Design](2026-11-30-pocketnode-geraeteprofile-design.md)) | Beste Einstellung je Gerät |
+| 1 Foundation | Project skeleton, API with `FakeBackend`, auth, error format, tests, CI | API behaves correctly, verifiable without a device |
+| 2 Engine | `LiteRtLmBackend` (GPU, CPU), model folder and import, service, overview | First real chat from the Pixel |
+| 3 Robustness | RAM check, thermals, battery exemption, autostart, download, log | Continuous operation |
+| 4 Device profiles | Bundled and measured profiles, engine optimization, export, NPU libraries (see [design](2026-11-30-pocketnode-geraeteprofile-design.md)) | Best setting per device |
 | 5 Server operation | Server mode with the screen on, heat limits for continuous operation, more CPU variants, charge-limit hint (see [design](2026-12-01-pocketnode-server-betrieb-design.md)) | Full performance on a dedicated server phone |
-| 6 nach Ergebnis | `/v1/embeddings` | Nebenaufgaben auf der NPU |
+| 6 depending on result | `/v1/embeddings` | Side tasks on the NPU |
 
-Stufe 4 baut auf der Engine (Stufe 2) und der Thermik- und Speicherprüfung (Stufe 3) auf.
+Stage 4 builds on the engine (stage 2) and the thermal and memory checks (stage 3).
 
-**Später:** MLC-LLM- oder llama.cpp-Backend, Tool Calling, Bild-Eingaben, `/metrics`, Wiederverwendung des Kontext-Caches bei fortgesetzten Chats, mDNS-Ankündigung im LAN.
+**Later:** MLC-LLM or llama.cpp backend, tool calling, image input, `/metrics`, reuse of the context cache for continued chats, mDNS announcement on the LAN.
 
-## 14. Dem Umsetzer überlassen
+## 14. Left to the implementer
 
-- Genaue Versionen aller Abhängigkeiten zum Zeitpunkt der Umsetzung
-- Exakte Aufrufe der LiteRT-LM-API in der gepinnten Version: Übergabe von System-Prompt und Verlauf, Sampler-Werte, Abbruch, Token-Zahlen. Bietet die API etwas nicht, wird die Lücke im Code und in der README benannt statt überspielt.
-- Technik des NPU-Tests: NNAPI-Delegate von LiteRT oder direkt die NDK-API, je nachdem, was die aktuelle Bibliothek noch anbietet
-- Art der Abhängigkeitsverwaltung im Code, Feinlayout der Bildschirme
-- Aufschlag-Faktor der RAM-Prüfung, nach Messung auf dem Gerät
+- Exact versions of all dependencies at the time of implementation
+- Exact calls of the LiteRT-LM API in the pinned version: passing system prompt and history, sampler values, cancellation, token counts. If the API does not offer something, the gap is named in the code and in the README instead of papered over.
+- Technique of the NPU test: LiteRT's NNAPI delegate or the NDK API directly, depending on what the current library still offers
+- Way of managing dependencies in the code, fine layout of the screens
+- Margin factor of the RAM check, after measurement on the device
