@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Erzeugt aus pocketnode-logo-dark.svg, nicht von Hand bearbeiten. -->
+<!-- Generated from pocketnode-logo-dark.svg, do not edit by hand. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="186dp" android:height="42.6667dp" android:viewportWidth="279" android:viewportHeight="64">
     <group android:translateX="0" android:translateY="0" android:scaleX="1" android:scaleY="1">
         <path android:pathData="M21,4 H37 A9,9 0 0 1 46,13 V51 A9,9 0 0 1 37,60 H21 A9,9 0 0 1 12,51 V13 A9,9 0 0 1 21,4 Z" android:fillColor="#FF16302A" android:strokeColor="#FF2BD67B" android:strokeWidth="2" />

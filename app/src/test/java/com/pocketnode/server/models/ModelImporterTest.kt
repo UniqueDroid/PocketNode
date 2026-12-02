@@ -22,10 +22,10 @@ class ModelImporterTest {
 
     private fun bytes(n: Int) = ByteArray(n) { (it % 251).toByte() }
 
-    /** Liefert erst [okBytes] Bytes, dann einen Fehler. */
+    /** Delivers [okBytes] bytes first, then an error. */
     private class BrokenStream(private val okBytes: Int) : InputStream() {
         private var read = 0
-        override fun read(): Int = if (read++ < okBytes) 1 else throw IOException("Lesefehler")
+        override fun read(): Int = if (read++ < okBytes) 1 else throw IOException("Read error")
     }
 
     @Test
@@ -50,10 +50,10 @@ class ModelImporterTest {
     @Test
     fun `does not overwrite an existing model`() = runTest {
         models.mkdirs()
-        File(models, "gemma.litertlm").writeText("alt")
+        File(models, "gemma.litertlm").writeText("old")
         val result = ModelImporter(models).import("gemma.litertlm", ByteArrayInputStream(bytes(10)))
         assertEquals(ModelImporter.Result.NameTaken("gemma"), result)
-        assertEquals("alt", File(models, "gemma.litertlm").readText())
+        assertEquals("old", File(models, "gemma.litertlm").readText())
         assertEquals(listOf("gemma.litertlm"), models.list()!!.toList())
     }
 
@@ -70,7 +70,7 @@ class ModelImporterTest {
             override fun read(): Int = 1
             override fun read(b: ByteArray, off: Int, len: Int): Int = len.also { Thread.sleep(1) }
         }
-        // Eigener Dispatcher: die Warteschleife unten blockiert den Test-Thread.
+        // Own dispatcher: the wait loop below blocks the test thread.
         val job = async(Dispatchers.IO) { ModelImporter(models).import("gemma.litertlm", endless) }
         while ((models.list()?.size ?: 0) == 0) Thread.sleep(5)
         job.cancelAndJoin()
@@ -80,10 +80,10 @@ class ModelImporterTest {
 
     @Test
     fun `sanitizes the file name`() = runTest {
-        val result = ModelImporter(models).import("../../böse name.litertlm", ByteArrayInputStream(bytes(10)))
+        val result = ModelImporter(models).import("../../bøse name.litertlm", ByteArrayInputStream(bytes(10)))
         assertEquals(ModelImporter.Result.Imported("b_se_name"), result)
         assertTrue(File(models, "b_se_name.litertlm").isFile)
-        assertFalse(File(root.parentFile, "böse name.litertlm").exists())
+        assertFalse(File(root.parentFile, "bøse name.litertlm").exists())
     }
 
     @Test
@@ -100,9 +100,9 @@ class ModelImporterTest {
     fun `leftover part files are removed on creation`() {
         models.mkdirs()
         File(models, "halb.litertlm.part").writeBytes(bytes(10))
-        File(models, "ganz.litertlm").writeBytes(bytes(10))
+        File(models, "whole.litertlm").writeBytes(bytes(10))
         ModelImporter(models)
-        assertEquals(listOf("ganz.litertlm"), models.list()!!.toList())
+        assertEquals(listOf("whole.litertlm"), models.list()!!.toList())
     }
 
     @Test
@@ -115,9 +115,9 @@ class ModelImporterTest {
     @Test
     fun `part files of running downloads are kept`() {
         models.mkdirs()
-        File(models, "laeuft.litertlm.part").writeBytes(bytes(10))
+        File(models, "running.litertlm.part").writeBytes(bytes(10))
         File(models, "rest.litertlm.part").writeBytes(bytes(10))
-        ModelImporter(models, keepParts = setOf("laeuft.litertlm.part"))
-        assertEquals(listOf("laeuft.litertlm.part"), models.list()!!.toList())
+        ModelImporter(models, keepParts = setOf("running.litertlm.part"))
+        assertEquals(listOf("running.litertlm.part"), models.list()!!.toList())
     }
 }

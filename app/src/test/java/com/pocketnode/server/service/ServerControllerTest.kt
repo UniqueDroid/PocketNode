@@ -65,7 +65,7 @@ class ServerControllerTest {
         run {
             var first = true
             SettingsStore(PreferenceDataStoreFactory.create(scope = scope) { File(dir, "s.preferences_pb") }) {
-                if (first) "pn-test".also { first = false } else "pn-neu"
+                if (first) "pn-test".also { first = false } else "pn-new"
             }
         }
     }
@@ -98,7 +98,7 @@ class ServerControllerTest {
 
     private fun profileStore() = ProfileStore(File(dir, "files"), File(dir, "cache"), { emptyList() }, ServerLog { _, _, _ -> })
 
-    /** Unbekanntes Gerät ohne GPU und NPU: die Optimierung misst nur die CPU mit 2 Threads. */
+    /** Unknown device without GPU and NPU: the optimization measures only the CPU with 2 threads. */
     private val recordedLibraries = mutableListOf<String>()
 
     private fun coordinator(store: ProfileStore = profileStore()) = ProfileCoordinator(
@@ -230,7 +230,7 @@ class ServerControllerTest {
     @Test
     fun `missing selected model is ignored`() = runBlocking {
         val port = freePort()
-        settings.update { it.copy(port = port, selectedModel = "gibt-es-nicht") }
+        settings.update { it.copy(port = port, selectedModel = "does-not-exist") }
         val controller = controller()
         controller.start()
         assertIs<ServerStatus.Running>(controller.status.value)
@@ -633,15 +633,15 @@ class ServerControllerTest {
 
         val job = assertNotNull(controller.startOptimization("m1"))
         withTimeout(5_000) { profiles.status.first { it.optimizing != null } }
-        assertNull(controller.startOptimization("m2"), "eine zweite Optimierung wird ignoriert")
+        assertNull(controller.startOptimization("m2"), "a second optimization is ignored")
 
         controller.start()
         assertEquals(ServerStatus.BlockedByOptimization, controller.status.value)
-        assertTrue(logs.any { "Optimierung" in it }, logs.toString())
+        assertTrue(logs.any { "Optimization" in it }, logs.toString())
 
         job.join()
         assertEquals(ProfileSource.MEASURED, profiles.status.value.source)
-        // Der abgelehnte Start wird nach der Messung nachgeholt, mit einem neuen Backend.
+        // The rejected start is made up after the measurement, with a new backend.
         controller.awaitStatus { it is ServerStatus.Running }
         assertEquals(2, factoryCalls.get())
         assertEquals(listOf("m1"), backend.loadCalls)
@@ -718,7 +718,7 @@ class ServerControllerTest {
     fun `going to the background leaves a run on the running server alone`() = runBlocking {
         backend = FakeBackend(loadDelayMs = 300)
         val store = profileStore()
-        // Keine automatische Messung beim Start: Nur der Lauf von Hand soll laufen.
+        // No automatic measurement at start: only the manual run should run.
         store.recordAttempt(pixel, "m1", 1, AttemptOutcome.CANCELLED)
         settings.update { it.copy(port = freePort()) }
         val profiles = coordinator(store)
@@ -769,33 +769,33 @@ class ServerControllerTest {
     fun `a manual run on the running server records the libraries of the backend from server start`() = runBlocking {
         val started = FakeBackend()
         backend = started
-        val libraries = java.util.concurrent.ConcurrentHashMap<InferenceBackend, String>().apply { put(started, "alt") }
+        val libraries = java.util.concurrent.ConcurrentHashMap<InferenceBackend, String>().apply { put(started, "old") }
         val port = freePort()
         settings.update { it.copy(port = port) }
         val profiles = coordinator()
-        // Nach dem Serverstart ändern sich die Bibliotheken: ein neues Backend würde "neu" melden, dieses nicht.
+        // After the server start the libraries change: a new backend would report "new", this one does not.
         val controller = controller(profiles = profiles, usedLibraries = { libraries.getValue(it) })
         controller.start()
-        // Würde die Optimierung ein neues Backend erzeugen, bekäme sie "neu".
-        backend = FakeBackend().also { libraries[it] = "neu" }
+        // If the optimization created a new backend, it would get "new".
+        backend = FakeBackend().also { libraries[it] = "new" }
 
         assertNotNull(controller.startOptimization("m1")).join()
 
-        // Auch die automatische Messung beim Serverstart (unbekanntes Gerät) merkt sich nur den Stand von dort.
-        assertTrue(recordedLibraries.isNotEmpty() && recordedLibraries.all { it == "alt" }, recordedLibraries.toString())
+        // The automatic measurement at server start (unknown device) also records only the state from there.
+        assertTrue(recordedLibraries.isNotEmpty() && recordedLibraries.all { it == "old" }, recordedLibraries.toString())
     }
 
     @Test
     fun `a standalone manual run records the libraries of its own fresh backend`() = runBlocking {
         val fresh = FakeBackend()
         backend = fresh
-        val libraries = java.util.concurrent.ConcurrentHashMap<InferenceBackend, String>().apply { put(fresh, "neu") }
+        val libraries = java.util.concurrent.ConcurrentHashMap<InferenceBackend, String>().apply { put(fresh, "new") }
         val profiles = coordinator()
         val controller = controller(profiles = profiles, usedLibraries = { libraries.getValue(it) })
 
         assertNotNull(controller.startOptimization("m1")).join()
 
-        assertEquals(listOf("neu"), recordedLibraries)
+        assertEquals(listOf("new"), recordedLibraries)
     }
 
     @Test
@@ -839,7 +839,7 @@ class ServerControllerTest {
         controller.awaitStatus { (it as? ServerStatus.Running)?.engine?.optimizing == true }
         withTimeout(5_000) { controller.stop() }
         assertEquals(ServerStatus.Stopped, controller.status.value)
-        // Kein Nutzerabbruch und kein Prozessende: Der Versuch zählt nicht, beim nächsten Start wird erneut gemessen.
+        // Not a user cancel and not a process end: the attempt does not count, the next start measures again.
         assertNull(store.attempt(pixel, "m1", 1))
         assertTrue(coordinator(store).shouldAutoOptimize(catalog.find("m1")!!))
     }
@@ -858,7 +858,7 @@ class ServerControllerTest {
 
         repeat(3) { controller.restart() }
 
-        // Die neue Engine misst erneut; der Versuch zählt weiterhin nur einmal.
+        // The new engine measures again; the attempt still counts only once.
         assertEquals(4, factoryCalls.get())
         assertTrue((controller.status.value as ServerStatus.Running).engine.optimizing)
         assertEquals(AttemptRecord(AttemptOutcome.INTERRUPTED, 1), store.attempt(pixel, "m1", 1))
@@ -880,7 +880,7 @@ class ServerControllerTest {
         assertNull(store.attempt(pixel, "m1", 1))
     }
 
-    /** Modellordner, in den während des Tests Modelle kommen. */
+    /** Model folder into which models arrive during the test. */
     private class GrowingCatalog : ModelCatalog {
         val models = java.util.concurrent.CopyOnWriteArrayList<ModelFile>()
         override fun list(): List<ModelFile> = models.toList()
@@ -895,7 +895,7 @@ class ServerControllerTest {
         settings.update { it.copy(port = freePort()) }
         val controller = controller(profiles = profiles, catalog = models)
         controller.start()
-        // Beim Start gab es noch kein Modell: keine Messung.
+        // There was no model at the start: no measurement.
         assertNull(profiles.status.value.lastResult)
         models.models += ModelFile("m1", "/m1", 1)
 
@@ -920,7 +920,7 @@ class ServerControllerTest {
         controller.start()
         models.models += ModelFile("m1", "/m1", 1)
 
-        // Die Messung (nur CPU-Kandidaten, CPU kaputt) scheitert; danach wird das Modell normal geladen (GPU).
+        // The measurement (CPU candidates only, CPU broken) fails; afterwards the model is loaded normally (GPU).
         controller.loadModel("m1")
 
         assertEquals(OptimizationProblem.ALL_FAILED, profiles.status.value.lastProblem)

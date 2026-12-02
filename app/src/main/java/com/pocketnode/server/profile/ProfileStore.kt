@@ -11,10 +11,10 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 
 /**
- * Speicher für Geräteprofile: mitgelieferte Profile (aus den Assets), das lokal gemessene Profil
- * (files/profiles/local.json), Versuchsprotokoll (attempts.json) und die Exportdatei.
+ * Store for device profiles: bundled profiles (from the assets), the locally measured profile
+ * (files/profiles/local.json), attempt log (attempts.json) and the export file.
  *
- * [readBundled] liefert Paare aus Dateiname und JSON-Text der mitgelieferten Profile.
+ * [readBundled] returns pairs of file name and JSON text of the bundled profiles.
  */
 class ProfileStore(
     filesDir: File,
@@ -27,50 +27,50 @@ class ProfileStore(
     private val backupFile = File(profilesDir, "local.json.bak")
     private val attemptsFile = File(profilesDir, "attempts.json")
 
-    /** Mitgelieferte Profile; ungültige werden übersprungen und mit einer WARN-Zeile geloggt. */
+    /** Bundled profiles; invalid ones are skipped and logged with a WARN line. */
     fun bundled(): List<DeviceProfile> {
         val entries = try {
             readBundled()
         } catch (e: Exception) {
-            log.log(ServerLog.Level.WARN, "Mitgelieferte Profile nicht lesbar: ${e.message}", e)
+            log.log(ServerLog.Level.WARN, "Bundled profiles not readable: ${e.message}", e)
             return emptyList()
         }
         return entries.mapNotNull { (name, text) ->
             when (val parsed = ProfileJson.decode(text)) {
                 is ProfileParse.Ok -> parsed.profile
                 is ProfileParse.Rejected -> {
-                    log.log(ServerLog.Level.WARN, "Profil $name übersprungen: ${parsed.reason}", null)
+                    log.log(ServerLog.Level.WARN, "Profile $name skipped: ${parsed.reason}", null)
                     null
                 }
             }
         }
     }
 
-    /** Das lokal gemessene Profil, oder null (auch wenn die Datei unlesbar ist). */
+    /** The locally measured profile, or null (also if the file is unreadable). */
     fun local(): DeviceProfile? {
         if (!localFile.isFile) return null
         return when (val parsed = ProfileJson.decode(runCatching { localFile.readText() }.getOrDefault(""))) {
             is ProfileParse.Ok -> parsed.profile
             is ProfileParse.Rejected -> {
-                log.log(ServerLog.Level.WARN, "Lokales Profil unlesbar: ${parsed.reason}", null)
+                log.log(ServerLog.Level.WARN, "Local profile unreadable: ${parsed.reason}", null)
                 null
             }
         }
     }
 
     /**
-     * Fügt die Messung dem lokalen Profil hinzu. Ein vorhandenes Profil behält seine Kopfdaten,
-     * übernimmt aber Versionen, Datum, RAM und API aus [base]; sonst gilt [base] ohne dessen Aufgaben.
+     * Adds the measurement to the local profile. An existing profile keeps its header data,
+     * but takes versions, date, RAM and API from [base]; otherwise [base] applies without its tasks.
      *
-     * Stammt das vorhandene Profil von einem anderen Gerät ([isOwnProfile] mit `base.device`) oder ist es unlesbar,
-     * beginnt das Profil neu aus [base]. Die alte Datei bleibt als `local.json.bak` erhalten (eine je Ersetzung).
+     * If the existing profile comes from another device ([isOwnProfile] with `base.device`) or is unreadable,
+     * the profile starts anew from [base]. The old file is kept as `local.json.bak` (one per replacement).
      */
     fun saveMeasurement(base: DeviceProfile, measurement: ModelMeasurement) {
         val current = local()
         val existing = current?.takeIf { isOwnProfile(it.device, base.device) }
         if (existing == null && localFile.isFile) {
-            val reason = if (current != null) "eines anderen Geräts" else "unlesbar"
-            log.log(ServerLog.Level.WARN, "Lokales Profil ($reason) wird ersetzt, Sicherung: ${backupFile.name}", null)
+            val reason = if (current != null) "of another device" else "unreadable"
+            log.log(ServerLog.Level.WARN, "Local profile ($reason) is replaced, backup: ${backupFile.name}", null)
             localFile.copyTo(backupFile, overwrite = true)
         }
         val merged = (existing?.copy(
@@ -87,14 +87,14 @@ class ProfileStore(
     fun attempt(identity: DeviceIdentity, modelName: String, sizeBytes: Long): AttemptRecord? =
         readAttempts()[attemptKey(identity, modelName, sizeBytes)]
 
-    /** Hitze und Unterbrechung zählen zusammen; jeder Versuch erhöht die Zahl, der Ausgang wird überschrieben. */
+    /** Heat and interruption count together; every attempt raises the count, the outcome is overwritten. */
     fun recordAttempt(identity: DeviceIdentity, modelName: String, sizeBytes: Long, outcome: AttemptOutcome) {
         val key = attemptKey(identity, modelName, sizeBytes)
         val all = readAttempts()
         writeAttempts(all + (key to AttemptRecord(outcome, (all[key]?.attempts ?: 0) + 1)))
     }
 
-    /** Ersetzt den Eintrag ohne zu zählen, z. B. den Ausgang des laufenden Versuchs; `null` entfernt ihn. */
+    /** Replaces the entry without counting, e.g. the outcome of the running attempt; `null` removes it. */
     fun setAttempt(identity: DeviceIdentity, modelName: String, sizeBytes: Long, record: AttemptRecord?) {
         val key = attemptKey(identity, modelName, sizeBytes)
         val all = readAttempts()
@@ -110,7 +110,7 @@ class ProfileStore(
         writeAtomically(attemptsFile, Json.encodeToString(JsonObject.serializer(), json))
     }
 
-    /** Schreibt das lokale Profil nach cacheDir/export/<Dateiname>; null ohne lokales Profil. */
+    /** Writes the local profile to cacheDir/export/<file name>; null without a local profile. */
     fun exportFile(): File? {
         val profile = local() ?: return null
         val file = File(File(cacheDir, "export"), bundledFileName(profile.device))
@@ -140,12 +140,12 @@ class ProfileStore(
         tmp.writeText(text)
         if (!tmp.renameTo(target)) {
             tmp.delete()
-            throw java.io.IOException("Konnte ${target.name} nicht schreiben")
+            throw java.io.IOException("Could not write ${target.name}")
         }
     }
 }
 
-/** Liest die mitgelieferten Profile (JSON-Dateien im Assets-Ordner profiles) als Paare aus Dateiname und Text. */
+/** Reads the bundled profiles (JSON files in the assets folder profiles) as pairs of file name and text. */
 fun readBundledProfiles(context: Context): List<Pair<String, String>> =
     context.assets.list("profiles").orEmpty().filter { it.endsWith(".json") }.map { name ->
         name to context.assets.open("profiles/$name").bufferedReader().use { it.readText() }

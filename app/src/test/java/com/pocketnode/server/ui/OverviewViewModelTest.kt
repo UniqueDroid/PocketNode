@@ -69,7 +69,7 @@ class OverviewViewModelTest {
 
     @Test
     fun `fallback notice when the requested accelerator was not available`() {
-        // GPU von Hand oder „Automatisch“ ohne Profil: Die Engine fordert die GPU an, das Backend fiel auf die CPU zurück.
+        // GPU by hand or "Automatic" without a profile: the engine requests the GPU, the backend fell back to the CPU.
         val gpu = overviewState(running(Accelerator.CPU, requested = Accelerator.GPU), settings, device)
         assertTrue(gpu.fallbackNotice)
         assertEquals("GPU", gpu.requestedAccelerator)

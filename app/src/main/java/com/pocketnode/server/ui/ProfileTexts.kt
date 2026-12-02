@@ -13,7 +13,7 @@ import com.pocketnode.server.profile.NpuImportProblem
 import com.pocketnode.server.profile.OptimizationProblem
 import java.util.Locale
 
-/** Texte für Profil und Optimierung. Aus der Datenschicht kommt nie Prosa, nur Werte und Codes. */
+/** Texts for profile and optimization. The data layer never yields prose, only values and codes. */
 @Composable
 fun profileLineText(line: ProfileLine): String = when (line) {
     is ProfileLine.Bundled -> stringResource(R.string.profile_bundled, line.deviceName)
@@ -48,7 +48,7 @@ fun candidateOutcomeText(outcome: CandidateOutcome): Int = when (outcome) {
     CandidateOutcome.UNAVAILABLE -> R.string.opt_outcome_unavailable
 }
 
-/** Zusatz zum Ergebnis eines Kandidaten: bekannter Code übersetzt, sonst der (englische) Text der Engine unverändert. */
+/** Addition to the result of a candidate: a known code is translated, otherwise the (English) engine text unchanged. */
 sealed interface CandidateErrorDetail {
     data class Localized(@StringRes val text: Int, val args: List<Long> = emptyList()) : CandidateErrorDetail
     data class Raw(val text: String) : CandidateErrorDetail
@@ -74,7 +74,7 @@ fun candidateErrorText(detail: CandidateErrorDetail): String = when (detail) {
     is CandidateErrorDetail.Raw -> detail.text
 }
 
-/** „GPU“, „NPU“ oder „CPU · 4 Threads“. */
+/** "GPU", "NPU" or "CPU · threads: 4". */
 @Composable
 fun candidateLabel(accelerator: Accelerator, cpuThreads: Int?): String =
     if (accelerator == Accelerator.CPU && cpuThreads != null) stringResource(R.string.opt_candidate_cpu, cpuThreads)
@@ -83,7 +83,7 @@ fun candidateLabel(accelerator: Accelerator, cpuThreads: Int?): String =
 @Composable
 fun candidateLabel(result: CandidateResult): String = candidateLabel(result.accelerator, result.cpuThreads)
 
-/** „Gewinner: CPU, 4 Threads, Speicherfaktor 0.80“. */
+/** "Winner: CPU, threads: 4, memory factor 0.80". */
 @Composable
 fun winnerText(choice: EngineChoice): String {
     val factor = String.format(Locale.ROOT, "%.2f", choice.memoryFactor)
@@ -91,5 +91,5 @@ fun winnerText(choice: EngineChoice): String {
     else stringResource(R.string.opt_winner_other, choice.accelerator.name, factor)
 }
 
-/** Eine Ergebniszelle: Zahl mit Einheit oder „–“. */
+/** A result cell: number with unit or "–". */
 fun oneDecimal(value: Double): String = String.format(Locale.getDefault(), "%.1f", value)

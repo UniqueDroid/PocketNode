@@ -15,14 +15,14 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v6
-      - name: Tests und Debug-APK
+      - name: Tests and debug APK
         run: ./gradlew :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
-      - name: Debug-APK ablegen
+      - name: Upload debug APK
         uses: actions/upload-artifact@v7
         with:
           name: pocketnode-debug-apk
           path: app/build/outputs/apk/debug/*.apk
-      - name: Testberichte ablegen
+      - name: Upload test reports
         if: failure()
         uses: actions/upload-artifact@v7
         with:

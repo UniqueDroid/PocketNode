@@ -9,7 +9,7 @@ import java.util.zip.ZipInputStream
 
 data class NpuLibrary(val name: String, val sizeBytes: Long, val sha256: String)
 
-/** Grund für eine abgelehnte Übernahme. Die Oberfläche ordnet jedem Wert einen (übersetzten) Text zu. */
+/** Reason for a rejected import. The UI maps each value to a (translated) text. */
 enum class NpuImportProblem { NOT_ARM64, NO_LIBRARY_IN_ZIP, UNSAFE_ZIP_ENTRY, TOO_LARGE, READ_FAILED }
 
 sealed interface NpuImport {
@@ -18,10 +18,10 @@ sealed interface NpuImport {
 }
 
 /**
- * Verwaltet die NPU-Bibliotheken des Herstellers im privaten Ordner der App.
- * Es werden nur arm64-`.so`-Dateien übernommen, schreibgeschützt abgelegt und nie außerhalb von [dir] geschrieben.
- * Eine Übernahme ist alles-oder-nichts: Erst werden alle Dateien als Temp-Dateien bereitgestellt, erst nach
- * fehlerfreiem Lesen kommen sie an ihren Platz. Bei jedem Fehler bleibt der Ordner unverändert.
+ * Manages the manufacturer's NPU libraries in the app's private folder.
+ * Only arm64 `.so` files are accepted, stored read-only and never written outside [dir].
+ * An import is all-or-nothing: first all files are staged as temp files, only after
+ * error-free reading do they move into place. On any error the folder stays unchanged.
  */
 class NpuLibraryStore(private val dir: File) {
     fun list(): List<NpuLibrary> =
@@ -29,7 +29,7 @@ class NpuLibraryStore(private val dir: File) {
             .sortedBy { it.name }
             .map { NpuLibrary(it.name, it.length(), sha256Of(it)) }
 
-    /** Übernimmt eine einzelne `.so` oder alle passenden Bibliotheken aus einer ZIP-Datei. Wirft nie. */
+    /** Imports a single `.so` or all matching libraries from a ZIP file. Never throws. */
     fun import(name: String, input: InputStream): NpuImport {
         if (!dir.isDirectory && !dir.mkdirs()) return NpuImport.Rejected(NpuImportProblem.READ_FAILED)
         val staged = LinkedHashMap<String, Staged>()
@@ -43,7 +43,7 @@ class NpuLibraryStore(private val dir: File) {
         } catch (e: IOException) {
             return NpuImport.Rejected(NpuImportProblem.READ_FAILED)
         } catch (e: IllegalArgumentException) {
-            // Manche Android-Versionen melden ungültige Eintragsnamen so.
+            // Some Android versions report invalid entry names this way.
             return NpuImport.Rejected(NpuImportProblem.READ_FAILED)
         } finally {
             staged.values.forEach { it.discard() }
@@ -62,7 +62,7 @@ class NpuLibraryStore(private val dir: File) {
                 if (hasUnsafePath(entry.name)) throw ImportFailure(NpuImportProblem.UNSAFE_ZIP_ENTRY)
                 if (entry.isDirectory) continue
                 val safe = safeLibraryName(entry.name) ?: continue
-                // Der Strom endet am Eintragsende, `stage` liest ihn nicht über den Eintrag hinaus.
+                // The stream ends at the end of the entry, `stage` does not read it beyond the entry.
                 stage(safe, zip, staged)
             }
         }
@@ -83,7 +83,7 @@ class NpuLibraryStore(private val dir: File) {
         }
     }
 
-    /** Schreibt den Strom in eine Temp-Datei in [dir], wenn er mit einem arm64-ELF-Kopf beginnt; sonst `null`. */
+    /** Writes the stream to a temp file in [dir] if it begins with an arm64 ELF header; otherwise `null`. */
     private fun stage(name: String, input: InputStream, staged: MutableMap<String, Staged>): Staged? {
         val header = ByteArray(HEADER_BYTES)
         var read = 0
@@ -114,7 +114,7 @@ class NpuLibraryStore(private val dir: File) {
             }
             temp.setReadOnly()
             val result = Staged(name, temp, size, digest.digest().toHex())
-            staged.put(name, result)?.discard() // gleicher Name im ZIP: der letzte Eintrag gewinnt
+            staged.put(name, result)?.discard() // same name in the ZIP: the last entry wins
             done = true
             return result
         } finally {
@@ -125,7 +125,7 @@ class NpuLibraryStore(private val dir: File) {
         }
     }
 
-    /** Legt die Datei an ihren Platz. rename ersetzt eine vorhandene Datei atomar; nur wenn das scheitert, wird erst gelöscht. */
+    /** Puts the file in place. rename replaces an existing file atomically; only if that fails is it deleted first. */
     private fun commit(staged: Staged): NpuLibrary {
         val target = File(dir, staged.name)
         if (target.canonicalFile.parentFile != dir.canonicalFile) throw ImportFailure(NpuImportProblem.UNSAFE_ZIP_ENTRY)
@@ -137,7 +137,7 @@ class NpuLibraryStore(private val dir: File) {
         return NpuLibrary(staged.name, staged.size, staged.sha256)
     }
 
-    /** Löscht alle Bibliotheken (auch schreibgeschützte); der Ordner bleibt. */
+    /** Deletes all libraries (including read-only ones); the folder stays. */
     fun removeAll() {
         dir.listFiles().orEmpty().forEach {
             it.setWritable(true)
@@ -145,7 +145,7 @@ class NpuLibraryStore(private val dir: File) {
         }
     }
 
-    /** Hash über alle Namen und SHA-256-Werte, `null` ohne Bibliotheken. Ändert sich mit jedem Austausch. */
+    /** Hash over all names and SHA-256 values, `null` without libraries. Changes with every replacement. */
     fun fingerprint(): String? = fingerprintOf(list())
 
     private fun sha256Of(file: File): String {
@@ -160,7 +160,7 @@ class NpuLibraryStore(private val dir: File) {
     }
 
     companion object {
-        /** Fingerabdruck einer schon gelesenen Liste (ohne die Dateien noch einmal zu hashen); `null` ohne Bibliotheken. */
+        /** Fingerprint of an already read list (without hashing the files again); `null` without libraries. */
         fun fingerprintOf(libs: List<NpuLibrary>): String? {
             if (libs.isEmpty()) return null
             val text = libs.joinToString("\n") { "${it.name}:${it.sha256}" }

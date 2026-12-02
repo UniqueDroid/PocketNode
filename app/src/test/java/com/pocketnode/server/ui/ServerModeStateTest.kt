@@ -41,15 +41,15 @@ class ServerModeStateTest {
         assertEquals(ServerModeKind.RUNNING, kind(ServerStatus.Running(8080, EngineState())))
         assertEquals(ServerModeKind.STARTING, kind(ServerStatus.Starting))
         assertEquals(ServerModeKind.BLOCKED, kind(ServerStatus.BlockedByOptimization))
-        assertEquals(ServerModeKind.FAILED, kind(ServerStatus.Failed("Port 8080 ist belegt")))
+        assertEquals(ServerModeKind.FAILED, kind(ServerStatus.Failed("Port 8080 is in use")))
         assertEquals(ServerModeKind.STOPPED, kind(ServerStatus.Stopped))
     }
 
     @Test
     fun `failure reason is carried only for a failed server`() {
         val heat = HeatReading(ThermalLevel.NONE, null)
-        val failed = serverModeLines(ServerStatus.Failed("Port 8080 ist belegt"), null, heat)
-        assertEquals("Port 8080 ist belegt", failed.failureReason)
+        val failed = serverModeLines(ServerStatus.Failed("Port 8080 is in use"), null, heat)
+        assertEquals("Port 8080 is in use", failed.failureReason)
         assertFalse(failed.running)
         assertNull(serverModeLines(ServerStatus.Stopped, null, heat).failureReason)
         assertNull(serverModeLines(ServerStatus.Starting, null, heat).failureReason)
@@ -113,7 +113,7 @@ class ServerModeAutoOpenTest {
     fun `a failed start counts as a stop`() {
         val auto = ServerModeAutoOpen()
         assertTrue(auto.check(running))
-        assertFalse(auto.check(ServerStatus.Failed("Port belegt")))
+        assertFalse(auto.check(ServerStatus.Failed("Port in use")))
         assertTrue(auto.check(running))
     }
 

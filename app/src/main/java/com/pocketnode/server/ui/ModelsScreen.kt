@@ -52,7 +52,7 @@ fun ModelsScreen(viewModel: ModelsViewModel, modifier: Modifier = Modifier) {
     var confirmDelete by remember { mutableStateOf<String?>(null) }
     var showDownload by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { viewModel.refresh() }
-    // Fortschritt nur abfragen, solange der Bildschirm sichtbar ist.
+    // Only query the progress while the screen is visible.
     LaunchedEffect(Unit) {
         while (true) {
             viewModel.pollDownloads()
@@ -64,7 +64,7 @@ fun ModelsScreen(viewModel: ModelsViewModel, modifier: Modifier = Modifier) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            // Der ContentResolver kann bei Cloud-Anbietern blockieren.
+            // The ContentResolver can block with cloud providers.
             val name = withContext(Dispatchers.IO) {
                 context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                     ?.use { if (it.moveToFirst()) it.getString(0) else null }

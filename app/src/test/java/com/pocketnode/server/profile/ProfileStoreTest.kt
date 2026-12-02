@@ -101,7 +101,7 @@ class ProfileStoreTest {
     fun `unreadable attempts file counts as empty`() {
         val s = store()
         File(dir, "files/profiles").mkdirs()
-        File(dir, "files/profiles/attempts.json").writeText("Müll")
+        File(dir, "files/profiles/attempts.json").writeText("garbage")
         assertNull(s.attempt(pixel, "a.litertlm", 1000))
         s.recordAttempt(pixel, "a.litertlm", 1000, AttemptOutcome.TOO_WARM)
         assertEquals(1, s.attempt(pixel, "a.litertlm", 1000)?.attempts)
@@ -147,7 +147,7 @@ class ProfileStoreTest {
         assertEquals(pixel, local.device)
         assertEquals(listOf("a.litertlm"), local.tasks.getValue(TASK_CHAT).models.map { it.modelName })
         assertEquals(foreignText, File(dir, "files/profiles/local.json.bak").readText())
-        assertTrue(logs.any { it.first == ServerLog.Level.WARN && "anderen Geräts" in it.second }, logs.toString())
+        assertTrue(logs.any { it.first == ServerLog.Level.WARN && "another device" in it.second }, logs.toString())
     }
 
     @Test

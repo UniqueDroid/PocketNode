@@ -3,7 +3,7 @@ package com.pocketnode.server.ui
 import android.content.Context
 import androidx.core.content.edit
 
-/** [DiagnosisPrefs] in einer kleinen SharedPreferences-Datei. */
+/** [DiagnosisPrefs] in a small SharedPreferences file. */
 class SharedDiagnosisPrefs(context: Context) : DiagnosisPrefs {
     private val prefs = context.getSharedPreferences("diagnosis", Context.MODE_PRIVATE)
 

@@ -25,9 +25,9 @@ class ProfileTextsTest {
     fun `unknown or raw error text is shown as it is`() {
         val raw = "UnsupportedOperationException: NPU delegate failed"
         assertEquals(CandidateErrorDetail.Raw(raw), candidateErrorDetail(raw))
-        // Ältere lokale Profile enthalten noch deutsche Texte.
-        assertEquals(CandidateErrorDetail.Raw("nicht vorhanden"), candidateErrorDetail("nicht vorhanden"))
-        assertEquals(CandidateErrorDetail.Raw("insufficient_memory: viel"), candidateErrorDetail("insufficient_memory: viel"))
+        // Older local profiles still contain German texts.
+        assertEquals(CandidateErrorDetail.Raw("not present"), candidateErrorDetail("not present"))
+        assertEquals(CandidateErrorDetail.Raw("insufficient_memory: lots"), candidateErrorDetail("insufficient_memory: lots"))
     }
 
     @Test

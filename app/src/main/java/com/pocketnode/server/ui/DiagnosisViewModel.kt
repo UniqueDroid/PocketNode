@@ -44,7 +44,7 @@ data class TestChatUiState(
     val error: TestChatEvent.Failed? = null,
 )
 
-/** Zustand ohne Profil und ohne Optimierung. */
+/** State without a profile and without an optimization. */
 fun noProfileStatus() = ProfileStatus(
     source = ProfileSource.NONE,
     deviceName = null,
@@ -55,25 +55,25 @@ fun noProfileStatus() = ProfileStatus(
     lastProblem = null,
 )
 
-/** Meldung nach einer Aktion auf der Karte „NPU-Bibliotheken“. Die Oberfläche macht daraus den Text. */
+/** Message after an action on the "NPU libraries" card. The UI turns it into text. */
 sealed interface NpuMessage {
-    /** [count] = Bibliotheken im Ordner nach der Übernahme. */
+    /** [count] = libraries in the folder after the import. */
     data class Added(val count: Int) : NpuMessage
     data class Rejected(val problem: NpuImportProblem) : NpuMessage
     data object Removed : NpuMessage
 
-    /** Lesen oder Löschen der Bibliotheken scheiterte (Einzelheiten im Protokoll). */
+    /** Reading or deleting the libraries failed (details in the log). */
     data object Failed : NpuMessage
 }
 
-/** Kleine Merkzettel der Diagnose. */
+/** Small notes of the diagnosis. */
 interface DiagnosisPrefs {
-    /** Der Warnhinweis vor dem ersten Hinzufügen von NPU-Bibliotheken wurde bestätigt. */
+    /** The warning before the first addition of NPU libraries was confirmed. */
     var npuWarningAccepted: Boolean
 
     /**
-     * Fingerabdruck der NPU-Bibliotheken zum Zeitpunkt der letzten erfolgreichen Optimierung (vom Koordinator gesetzt);
-     * `""` = ohne Bibliotheken, `null` = noch nichts gemerkt.
+     * Fingerprint of the NPU libraries at the time of the last successful optimization (set by the coordinator);
+     * `""` = without libraries, `null` = nothing recorded yet.
      */
     var recordedFingerprint: String?
 }
@@ -83,14 +83,14 @@ class MemoryDiagnosisPrefs : DiagnosisPrefs {
     override var recordedFingerprint: String? = null
 }
 
-/** Ob [candidate] die gewählte Einstellung [choice] ist (bei der CPU zählt auch die Thread-Zahl). */
+/** Whether [candidate] is the chosen setting [choice] (for the CPU the thread count counts too). */
 fun isWinner(candidate: CandidateResult, choice: EngineChoice?): Boolean =
     choice != null && candidate.accelerator == choice.accelerator &&
         (candidate.accelerator != Accelerator.CPU || candidate.cpuThreads == choice.cpuThreads)
 
 /**
- * Zustand der Diagnose: Test-Chat, Engine-Optimierung und NPU-Bibliotheken. Lebt im ViewModel,
- * damit eine Antwort einen Tab-Wechsel übersteht. Alles, was Dateien liest oder hasht, läuft auf [io].
+ * State of the diagnosis: test chat, engine optimization and NPU libraries. Lives in the ViewModel
+ * so that an answer survives a tab switch. Everything that reads or hashes files runs on [io].
  */
 class DiagnosisViewModel(
     private val ask: (String) -> Flow<TestChatEvent>,
@@ -111,10 +111,10 @@ class DiagnosisViewModel(
     val testChat: StateFlow<TestChatUiState> = mutableTestChat.asStateFlow()
     private var job: Job? = null
 
-    /** Zustand der Optimierung: geltendes Profil, Fortschritt, letzte Messung und letztes Problem. */
+    /** State of the optimization: applicable profile, progress, last measurement and last problem. */
     val optimization: StateFlow<ProfileStatus> = profile
 
-    /** Starten ist möglich, wenn keine Optimierung läuft und der Serverstart nicht von einer blockiert wurde. */
+    /** Starting is possible if no optimization is running and the server start was not blocked by one. */
     val canStartOptimization: StateFlow<Boolean> =
         combine(profile, serverStatus) { p, s -> p.optimizing == null && s !is ServerStatus.BlockedByOptimization }
             .stateIn(viewModelScope, SharingStarted.Eagerly, profile.value.optimizing == null && serverStatus.value !is ServerStatus.BlockedByOptimization)
@@ -127,10 +127,10 @@ class DiagnosisViewModel(
 
     private val mutableExportFailed = MutableStateFlow(false)
 
-    /** Der Export lieferte keine Datei. */
+    /** The export yielded no file. */
     val exportFailed: StateFlow<Boolean> = mutableExportFailed.asStateFlow()
 
-    /** Schreibt das lokale Profil und übergibt die Datei an [onReady] (auf dem Hauptthread). */
+    /** Writes the local profile and hands the file to [onReady] (on the main thread). */
     fun exportProfile(onReady: (File) -> Unit) {
         viewModelScope.launch {
             val file = withContext(io) { runCatching { exportFile() }.getOrNull() }
@@ -144,7 +144,7 @@ class DiagnosisViewModel(
     val npuLibraries: StateFlow<List<NpuLibrary>> = mutableNpuLibraries.asStateFlow()
     private val mutableNpuChanged = MutableStateFlow(false)
 
-    /** Die Bibliotheken haben sich seit der letzten erfolgreichen Optimierung geändert: neu messen empfohlen. */
+    /** The libraries changed since the last successful optimization: measuring again is recommended. */
     val npuChanged: StateFlow<Boolean> = mutableNpuChanged.asStateFlow()
     private val mutableNpuMessage = MutableStateFlow<NpuMessage?>(null)
     val npuMessage: StateFlow<NpuMessage?> = mutableNpuMessage.asStateFlow()
@@ -160,10 +160,10 @@ class DiagnosisViewModel(
         mutableNpuMessage.value = null
     }
 
-    /** Übernimmt eine Datei (`.so` oder ZIP). Es startet nie eine Messung. */
+    /** Imports one file (`.so` or ZIP). It never starts a measurement. */
     fun importNpu(name: String, open: () -> InputStream?) = importNpu(listOf(name to open))
 
-    /** Übernimmt mehrere Dateien; gemeldet wird die erste Ablehnung, sonst die Zahl der Bibliotheken. */
+    /** Imports several files; the first rejection is reported, otherwise the number of libraries. */
     fun importNpu(files: List<Pair<String, () -> InputStream?>>) {
         viewModelScope.launch {
             val results = withContext(io) {
@@ -194,7 +194,7 @@ class DiagnosisViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                log.log(ServerLog.Level.WARN, "NPU-Bibliotheken nicht entfernt", e)
+                log.log(ServerLog.Level.WARN, "NPU libraries not removed", e)
                 false
             }
             val refreshed = refreshNpu()
@@ -203,8 +203,8 @@ class DiagnosisViewModel(
     }
 
     /**
-     * Liest die Liste einmal (blockierend, deshalb auf [io]), leitet den Fingerabdruck daraus ab und vergleicht ihn
-     * mit dem vom Koordinator gemerkten Stand. Ein Lesefehler lässt den alten Stand stehen. `false` bei Fehler.
+     * Reads the list once (blocking, hence on [io]), derives the fingerprint from it and compares it
+     * with the state recorded by the coordinator. A read error leaves the old state in place. `false` on error.
      */
     private suspend fun refreshNpu(): Boolean = try {
         val (libraries, changed) = withContext(io) {
@@ -221,18 +221,18 @@ class DiagnosisViewModel(
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        log.log(ServerLog.Level.WARN, "NPU-Bibliotheken nicht lesbar", e)
+        log.log(ServerLog.Level.WARN, "NPU libraries not readable", e)
         false
     }
 
     init {
         viewModelScope.launch {
-            // Einmal sofort lesen, auch wenn gerade eine Optimierung läuft; danach nach jedem Laufende.
+            // Read once immediately, even if an optimization is running; afterwards after every run end.
             if (!refreshNpu()) mutableNpuMessage.value = NpuMessage.Failed
             var wasRunning = profile.value.optimizing != null
             profile.collect { status ->
                 val running = status.optimizing != null
-                // Der Koordinator merkt den Fingerabdruck vor dem Ende des Laufs; hier wird nur neu verglichen.
+                // The coordinator records the fingerprint before the run ends; here only the comparison is redone.
                 if (wasRunning && !running) refreshNpu()
                 wasRunning = running
             }
@@ -245,7 +245,7 @@ class DiagnosisViewModel(
         val prompt = mutableTestChat.value.prompt.trim()
         if (prompt.isEmpty() || mutableTestChat.value.running) return
         mutableTestChat.update { it.copy(answer = "", metrics = null, error = null, running = true) }
-        // LAZY: erst `job` setzen, dann starten. Sonst kann ein sofort fertiger Job sich selbst nicht erkennen.
+        // LAZY: set `job` first, then start. Otherwise an immediately finished job cannot recognize itself.
         val next = viewModelScope.launch(start = CoroutineStart.LAZY) {
             val self = coroutineContext[Job]
             try {
@@ -258,12 +258,12 @@ class DiagnosisViewModel(
                         }
                         is TestChatEvent.Failed -> {
                             mutableTestChat.update { it.copy(error = event) }
-                            log.log(ServerLog.Level.WARN, "Test-Chat fehlgeschlagen: ${event.code} ${event.message}".trim(), null)
+                            log.log(ServerLog.Level.WARN, "Test chat failed: ${event.code} ${event.message}".trim(), null)
                         }
                     }
                 }
             } finally {
-                // Eine abgebrochene Antwort kann später enden; dann gehört der Zustand schon der nächsten.
+                // A cancelled answer may end later; the state then already belongs to the next one.
                 if (job === self) mutableTestChat.update { it.copy(running = false) }
             }
         }
@@ -278,9 +278,9 @@ class DiagnosisViewModel(
     }
 
     private fun describe(m: TestChatMetrics): String = buildString {
-        append("Test-Chat: HTTP ${m.httpStatus}")
-        m.completionTokens?.let { append(", $it Token") }
-        m.tokensPerSecond?.let { append(", ${String.format(Locale.ROOT, "%.1f", it)} Token/s") }
-        m.firstTokenMs?.let { append(", erstes Token nach $it ms") }
+        append("Test chat: HTTP ${m.httpStatus}")
+        m.completionTokens?.let { append(", $it tokens") }
+        m.tokensPerSecond?.let { append(", ${String.format(Locale.ROOT, "%.1f", it)} tokens/s") }
+        m.firstTokenMs?.let { append(", first token after $it ms") }
     }
 }

@@ -115,9 +115,9 @@ class ModelsViewModelTest {
     @Test
     fun `successful import refreshes the list`() = runTest {
         val vm = viewModel()
-        vm.import("neu.litertlm") { ByteArrayInputStream(ByteArray(2 * 1024 * 1024)) }.join()
-        assertEquals(listOf("neu"), vm.state.value.models.map { it.id })
-        assertEquals(ModelsMessage.Imported("neu"), vm.state.value.message)
+        vm.import("new.litertlm") { ByteArrayInputStream(ByteArray(2 * 1024 * 1024)) }.join()
+        assertEquals(listOf("new"), vm.state.value.models.map { it.id })
+        assertEquals(ModelsMessage.Imported("new"), vm.state.value.message)
         assertEquals(null, vm.state.value.importProgressMb)
     }
 
@@ -135,8 +135,8 @@ class ModelsViewModelTest {
     @Test
     fun `failure to open the file becomes a message instead of a crash`() = runTest {
         val vm = viewModel()
-        vm.import("x.litertlm") { throw SecurityException("Zugriff entzogen") }.join()
-        assertEquals(ModelsMessage.ImportFailed("Zugriff entzogen"), vm.state.value.message)
+        vm.import("x.litertlm") { throw SecurityException("Access revoked") }.join()
+        assertEquals(ModelsMessage.ImportFailed("Access revoked"), vm.state.value.message)
         assertEquals(null, vm.state.value.importProgressMb)
     }
 

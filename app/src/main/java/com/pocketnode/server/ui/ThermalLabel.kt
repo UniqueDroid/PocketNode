@@ -4,7 +4,7 @@ import androidx.annotation.StringRes
 import com.pocketnode.server.R
 import com.pocketnode.server.hardware.ThermalLevel
 
-/** Übersetzter Name einer Thermik-Stufe, für Übersicht und Diagnose. */
+/** Translated name of a thermal level, for overview and diagnosis. */
 @StringRes
 fun thermalLabel(level: ThermalLevel): Int = when (level) {
     ThermalLevel.NONE -> R.string.thermal_none

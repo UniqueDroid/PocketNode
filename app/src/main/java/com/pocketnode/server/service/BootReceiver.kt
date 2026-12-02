@@ -10,12 +10,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
-/** Nur wenn der Nutzer Autostart will und der Server vor dem Neustart lief. */
+/** Only if the user wants autostart and the server was running before the restart. */
 fun shouldStartOnBoot(settings: Settings): Boolean = settings.autostart && settings.serverWanted
 
 /**
- * Startet den Server nach dem Booten. Bewusst BOOT_COMPLETED und nicht LOCKED_BOOT_COMPLETED:
- * Der DataStore liegt im geräteverschlüsselten Speicher und ist erst nach dem Entsperren lesbar.
+ * Starts the server after booting. Deliberately BOOT_COMPLETED and not LOCKED_BOOT_COMPLETED:
+ * The DataStore lives in device-encrypted storage and is readable only after unlocking.
  */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -25,7 +25,7 @@ class BootReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 if (shouldStartOnBoot(app.settingsStore.current())) {
-                    app.eventLog.log(ServerLog.Level.INFO, "Autostart nach dem Booten", null)
+                    app.eventLog.log(ServerLog.Level.INFO, "Autostart after boot", null)
                     PocketNodeService.start(context.applicationContext)
                 }
             } finally {

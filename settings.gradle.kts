@@ -15,7 +15,7 @@ dependencyResolutionManagement {
 
 rootProject.name = "pocketnode"
 include(":core")
-// :app braucht das Android SDK. Ohne SDK (z. B. reine Server-Entwicklung) bleibt :core allein baubar.
+// :app needs the Android SDK. Without an SDK (e.g. pure server development) :core alone remains buildable.
 val hasAndroidSdk = System.getenv("ANDROID_HOME") != null ||
     System.getenv("ANDROID_SDK_ROOT") != null ||
     file("local.properties").exists()

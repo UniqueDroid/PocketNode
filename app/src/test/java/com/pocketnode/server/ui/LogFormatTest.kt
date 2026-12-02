@@ -15,13 +15,13 @@ class LogFormatTest {
     fun `log lines contain time level message and detail`() {
         val text = formatLog(
             listOf(
-                LogEntry(at(9, 5, 7), ServerLog.Level.INFO, "Server läuft auf Port 8080", null),
-                LogEntry(at(23, 59, 59), ServerLog.Level.WARN, "Modell nicht geladen", "IOException: weg"),
+                LogEntry(at(9, 5, 7), ServerLog.Level.INFO, "Server running on port 8080", null),
+                LogEntry(at(23, 59, 59), ServerLog.Level.WARN, "Model not loaded", "IOException: gone"),
             ),
             zone,
         )
         assertEquals(
-            "09:05:07 INFO Server läuft auf Port 8080\n23:59:59 WARN Modell nicht geladen (IOException: weg)",
+            "09:05:07 INFO Server running on port 8080\n23:59:59 WARN Model not loaded (IOException: gone)",
             text,
         )
     }

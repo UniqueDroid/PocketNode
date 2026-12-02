@@ -12,14 +12,14 @@ private const val EXTENSION = MODEL_EXTENSION
 const val PART_SUFFIX = ".part"
 private const val BUFFER_BYTES = 64 * 1024
 
-/** Kopiert Modelldateien in den Modellordner. Halbe Dateien landen nie unter ihrem endgültigen Namen. */
+/** Copies model files into the models folder. Half-written files never end up under their final name. */
 class ModelImporter(
     private val modelsDir: File,
-    /** Teildateien laufender Downloads, die beim Aufräumen bleiben. */
+    /** Partial files of running downloads that stay during cleanup. */
     keepParts: Set<String> = emptySet(),
 ) {
     init {
-        // Reste abgebrochener Importe und Downloads, z. B. nach einem Absturz.
+        // Leftovers of aborted imports and downloads, e.g. after a crash.
         modelsDir.listFiles { f -> f.isFile && f.name.endsWith("$EXTENSION$PART_SUFFIX", ignoreCase = true) && f.name !in keepParts }
             ?.forEach { it.delete() }
     }
@@ -31,9 +31,9 @@ class ModelImporter(
     }
 
     /**
-     * Kopiert nach `<name>.litertlm.part` und benennt erst nach vollständiger Kopie um.
-     * Eine vorhandene Datei gleichen Namens wird nicht überschrieben. Bei Fehler oder Abbruch
-     * wird die Teildatei gelöscht.
+     * Copies to `<name>.litertlm.part` and renames only after a complete copy.
+     * An existing file of the same name is not overwritten. On error or cancellation
+     * the partial file is deleted.
      */
     suspend fun import(displayName: String, source: InputStream, onProgress: (copiedBytes: Long) -> Unit = {}): Result =
         withContext(Dispatchers.IO) {
@@ -76,7 +76,7 @@ class ModelImporter(
             }
         }
 
-    /** Löscht das Modell [id]. Gibt false zurück, wenn es nicht existiert oder die id ungültig ist. */
+    /** Deletes the model [id]. Returns false if it does not exist or the id is invalid. */
     fun delete(id: String): Boolean {
         if (id.isEmpty() || id.contains('/') || id.contains('\\') || id.contains("..")) return false
         return File(modelsDir, "$id$EXTENSION").delete()

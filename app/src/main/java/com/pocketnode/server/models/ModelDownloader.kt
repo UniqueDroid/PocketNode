@@ -22,7 +22,7 @@ sealed interface DownloadResult {
 
 enum class DownloadStatus { RUNNING, DONE, NAME_TAKEN, FAILED }
 
-/** Was mit einem Download geschieht, den ein früherer App-Prozess gestartet hat. */
+/** What happens to a download that an earlier app process started. */
 enum class AdoptAction { FINISH, RESUME, DROP }
 
 fun adoptAction(status: Int): AdoptAction = when (status) {
@@ -31,24 +31,24 @@ fun adoptAction(status: Int): AdoptAction = when (status) {
     else -> AdoptAction.RESUME
 }
 
-/** Modell-ID aus `<id>.litertlm.part`, oder null, wenn der Name nicht passt. */
+/** Model ID from `<id>.litertlm.part`, or null if the name does not match. */
 fun modelIdFromPartName(name: String): String? {
     val suffix = "$MODEL_EXTENSION$PART_SUFFIX"
     if (!name.endsWith(suffix) || sanitizeModelFileName(name) != name) return null
     return name.dropLast(suffix.length).takeIf { it.isNotEmpty() }
 }
 
-/** [totalBytes] ist −1, solange der Server die Größe nicht genannt hat. */
+/** [totalBytes] is −1 as long as the server has not stated the size. */
 data class DownloadProgress(val bytes: Long, val totalBytes: Long, val status: DownloadStatus, val reason: String? = null)
 
 /**
- * Lädt Modelle über den DownloadManager des Systems nach `<id>.litertlm.part` und benennt erst
- * nach Abschluss um. Den Hugging-Face-Token speichert die App nicht; er geht nur als Header an den DownloadManager.
+ * Downloads models through the system DownloadManager to `<id>.litertlm.part` and renames only
+ * after completion. The app does not store the Hugging Face token; it goes only as a header to the DownloadManager.
  */
 class ModelDownloader(context: Context, private val modelsDir: File) {
     private val appContext = context.applicationContext
     private val manager = appContext.getSystemService(DownloadManager::class.java)
-    /** DownloadManager-ID → Modell-ID. Nach einem Neustart des Prozesses aus dem DownloadManager wiederhergestellt. */
+    /** DownloadManager ID → model ID. Restored from the DownloadManager after a process restart. */
     private val active = mutableMapOf<Long, String>()
     private val mutableProgress = MutableStateFlow<Map<String, DownloadProgress>>(emptyMap())
     val progress: StateFlow<Map<String, DownloadProgress>> = mutableProgress.asStateFlow()
@@ -60,20 +60,20 @@ class ModelDownloader(context: Context, private val modelsDir: File) {
                 finish(downloadId)
             }
         }
-        // Der Broadcast kommt vom Download-Anbieter des Systems, also von außerhalb der App.
+        // The broadcast comes from the system download provider, i.e. from outside the app.
         ContextCompat.registerReceiver(
             appContext, receiver, IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE), ContextCompat.RECEIVER_EXPORTED,
         )
         adoptEarlierDownloads()
     }
 
-    /** Teildateien, die zu laufenden Downloads gehören. Der ModelImporter lässt sie beim Aufräumen stehen. */
+    /** Partial files that belong to running downloads. The ModelImporter leaves them alone when cleaning up. */
     @Synchronized
     fun ownedPartNames(): Set<String> = active.values.map { "$it$MODEL_EXTENSION$PART_SUFFIX" }.toSet()
 
     /**
-     * Der DownloadManager lädt weiter, auch wenn Android den App-Prozess beendet. Beim Start werden
-     * fertige Downloads übernommen, laufende wieder verfolgt und fehlgeschlagene entfernt.
+     * The DownloadManager keeps downloading even if Android kills the app process. At startup,
+     * finished downloads are adopted, running ones are tracked again and failed ones are removed.
      */
     @Synchronized
     private fun adoptEarlierDownloads() {
@@ -89,7 +89,7 @@ class ModelDownloader(context: Context, private val modelsDir: File) {
         }
     }
 
-    /** Bricht einen laufenden Download ab und löscht die Teildatei. */
+    /** Cancels a running download and deletes the partial file. */
     @Synchronized
     fun cancel(id: String) {
         val downloadId = active.entries.firstOrNull { it.value == id }?.key ?: return
@@ -118,7 +118,7 @@ class ModelDownloader(context: Context, private val modelsDir: File) {
         return DownloadResult.Started(id)
     }
 
-    /** Fragt den Fortschritt laufender Downloads ab. Bricht ab, wenn die angekündigte Größe nicht mehr passt. */
+    /** Queries the progress of running downloads. Aborts if the announced size no longer fits. */
     @Synchronized
     fun poll() {
         active.toMap().forEach { (downloadId, id) ->
@@ -135,7 +135,7 @@ class ModelDownloader(context: Context, private val modelsDir: File) {
         }
     }
 
-    /** Entfernt beendete Einträge aus der Anzeige. */
+    /** Removes finished entries from the display. */
     fun dismiss(id: String) = mutableProgress.update { it - id }
 
     @Synchronized
@@ -150,7 +150,7 @@ class ModelDownloader(context: Context, private val modelsDir: File) {
         val name = "$id$MODEL_EXTENSION"
         val part = File(modelsDir, "$name$PART_SUFFIX")
         val target = File(modelsDir, name)
-        // Erledigte Einträge entfernen; remove() löscht bei Erfolg auch die Datei, deshalb erst nach dem Umbenennen.
+        // Remove finished entries; remove() also deletes the file on success, hence only after the rename.
         val isHtml = part.isFile && looksLikeHtml(part.inputStream().use { input -> ByteArray(HEAD_BYTES).let { it.copyOf(input.read(it).coerceAtLeast(0)) } })
         val (status, reason) = when {
             !part.isFile -> DownloadStatus.FAILED to "Datei fehlt"
@@ -165,12 +165,12 @@ class ModelDownloader(context: Context, private val modelsDir: File) {
 
     private fun fail(downloadId: Long, id: String, reason: String) {
         active.remove(downloadId)
-        manager.remove(downloadId) // löscht auch die Teildatei des DownloadManagers
+        manager.remove(downloadId) // also deletes the DownloadManager's partial file
         File(modelsDir, "$id$MODEL_EXTENSION$PART_SUFFIX").delete()
         mutableProgress.update { it + (id to DownloadProgress(0, -1, DownloadStatus.FAILED, reason)) }
     }
 
-    /** Alle Downloads dieser App: ID und Titel (der Dateiname `<id>.litertlm`). */
+    /** All downloads of this app: ID and title (the file name `<id>.litertlm`). */
     private fun queryAll(): List<Pair<Long, String>> =
         manager.query(DownloadManager.Query())?.use { c ->
             buildList {

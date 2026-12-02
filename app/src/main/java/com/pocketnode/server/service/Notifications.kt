@@ -1,6 +1,6 @@
 package com.pocketnode.server.service
 
-/** Texte der Benachrichtigung, aus den String-Ressourcen. Als eigener Typ, damit [notificationText] ohne Android testbar ist. */
+/** Texts of the notification, from the string resources. A type of its own so that [notificationText] is testable without Android. */
 class NotificationTexts(
     val stopped: String,
     val starting: String,

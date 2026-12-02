@@ -40,7 +40,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.time.ZoneId
 
-/** Geräteprofil und Protokoll, zum Kopieren in einen Fehlerbericht. */
+/** Device profile and log, to copy into a bug report. */
 @Composable
 fun DiagnosisScreen(viewModel: DiagnosisViewModel, modifier: Modifier = Modifier) {
     val context = LocalContext.current
@@ -99,7 +99,7 @@ fun DiagnosisScreen(viewModel: DiagnosisViewModel, modifier: Modifier = Modifier
     }
 }
 
-/** Eine Frage über die eigene API, Antwort live, darunter Messwerte oder der Fehler. */
+/** A question to the own API, answer live, below it measured values or the error. */
 @Composable
 private fun TestChatCard(viewModel: DiagnosisViewModel) {
     val state by viewModel.testChat.collectAsStateWithLifecycle()

@@ -39,7 +39,7 @@ class ProfileCoordinatorTest {
         log,
     )
 
-    /** Ohne GPU-Bibliotheken und NPU: genau ein CPU-Kandidat. */
+    /** Without GPU libraries and NPU: exactly one CPU candidate. */
     private val recordedFingerprints = mutableListOf<String>()
     private val fingerprintRecorded get() = recordedFingerprints.size
 
@@ -95,9 +95,9 @@ class ProfileCoordinatorTest {
         assertEquals(Accelerator.CPU, local.tasks.getValue(TASK_CHAT).default?.accelerator)
         assertEquals("0.20.0", local.litertlmVersion)
         assertEquals(12000, local.ramMb)
-        // Ein weiteres Modell auf demselben Gerät wird nicht mehr automatisch gemessen.
+        // Another model on the same device is no longer measured automatically.
         assertFalse(coordinator.shouldAutoOptimize(ModelFile("other", "/models/other.litertlm", 5)))
-        // Auch ein neuer Prozess findet das gespeicherte Profil.
+        // A new process also finds the saved profile.
         assertEquals(ProfileSource.MEASURED, coordinator().status.value.source)
     }
 
@@ -136,7 +136,7 @@ class ProfileCoordinatorTest {
     fun `too warm counts an attempt`() = runBlocking {
         val coordinator = coordinator()
         repeat(3) { run ->
-            assertTrue(coordinator.shouldAutoOptimize(model), "Versuch ${run + 1}")
+            assertTrue(coordinator.shouldAutoOptimize(model), "Attempt ${run + 1}")
             val result = coordinator.optimize(coordinator.optimizerFor(engine(), ThermalLevel.SEVERE), model, automatic = true)
             assertIs<OptimizationResult.TooWarm>(result)
         }
@@ -154,7 +154,7 @@ class ProfileCoordinatorTest {
             coordinator.optimize(coordinator.optimizerFor(engine(FakeBackend(loadDelayMs = 300))), model, automatic = true)
         }
         withTimeout(5_000) { coordinator.status.first { it.optimizing != null } }
-        // Ein Prozessende jetzt hinterließe diesen Stand: der Versuch zählt schon.
+        // A process end now would leave this state behind: the attempt already counts.
         assertEquals(AttemptRecord(AttemptOutcome.INTERRUPTED, 1), store().attempt(pixel, "gemma.litertlm", 1000))
         assertTrue(coordinator().shouldAutoOptimize(model))
         job.join()
@@ -218,7 +218,7 @@ class ProfileCoordinatorTest {
         }
         withTimeout(5_000) { coordinator.status.first { it.optimizing != null } }
         assertEquals(AttemptRecord(AttemptOutcome.INTERRUPTED, 2), store.attempt(pixel, "gemma.litertlm", 1000))
-        job.cancel() // z. B. Neustart des Servers
+        job.cancel() // e.g. restart of the server
         job.join()
         assertEquals(AttemptRecord(AttemptOutcome.TOO_WARM, 1), store.attempt(pixel, "gemma.litertlm", 1000))
         assertNull(coordinator.status.value.lastProblem)
@@ -238,7 +238,7 @@ class ProfileCoordinatorTest {
         job.join()
 
         assertTrue(job.isCancelled)
-        // Kein Nutzerabbruch: kein CANCELLED, der Versuch zählt nicht, automatische Läufe bleiben möglich.
+        // Not a user cancel: no CANCELLED, the attempt does not count, automatic runs remain possible.
         assertEquals(AttemptRecord(AttemptOutcome.TOO_WARM, 1), store.attempt(pixel, "gemma.litertlm", 1000))
         assertTrue(coordinator.shouldAutoOptimize(model))
         assertEquals(OptimizationProblem.BACKGROUNDED, coordinator.status.value.lastProblem)
@@ -249,7 +249,7 @@ class ProfileCoordinatorTest {
     @Test
     fun `background cancel before the measurement began still reports backgrounded`() {
         val coordinator = coordinator()
-        // Die Messung bei gestopptem Server erzeugt gerade ihre Engine; der Koordinator kennt sie noch nicht.
+        // The measurement with the server stopped is just creating its engine; the coordinator does not know it yet.
         coordinator.cancelForBackground()
         assertEquals(OptimizationProblem.BACKGROUNDED, coordinator.status.value.lastProblem)
         assertNull(store().local())
@@ -270,9 +270,9 @@ class ProfileCoordinatorTest {
         assertNull(coordinator.choiceFor(model, AcceleratorPreference.AUTO))
         assertTrue(coordinator.shouldAutoOptimize(model))
         coordinator.choiceFor(model, AcceleratorPreference.AUTO)
-        assertEquals(1, logs.count { it.first == ServerLog.Level.WARN && "anderen Geräts" in it.second }, logs.toString())
+        assertEquals(1, logs.count { it.first == ServerLog.Level.WARN && "another device" in it.second }, logs.toString())
 
-        // Die eigene Messung ersetzt es und gilt danach.
+        // The own measurement replaces it and applies afterwards.
         coordinator.optimize(coordinator.optimizerFor(engine()), model, automatic = false)
         assertEquals(ProfileSource.MEASURED, coordinator.status.value.source)
         assertEquals(pixel, store.local()?.device)
@@ -281,7 +281,7 @@ class ProfileCoordinatorTest {
     @Test
     fun `unexpected error is reported as failed`() = runBlocking {
         val coordinator = coordinator()
-        // Ein Ordner an der Stelle von local.json: Das Speichern des Gewinners scheitert.
+        // A folder in place of local.json: saving the winner fails.
         File(dir, "files/profiles/local.json").mkdirs()
         val result = runCatching { coordinator.optimize(coordinator.optimizerFor(engine()), model, automatic = true) }
         assertTrue(result.isFailure)
@@ -301,9 +301,9 @@ class ProfileCoordinatorTest {
     @Test
     fun `fingerprint hook gets the libraries the run used`() = runBlocking {
         val coordinator = coordinator()
-        coordinator.optimize(coordinator.optimizerFor(engine()), model, automatic = false, librariesFingerprint = "alt")
+        coordinator.optimize(coordinator.optimizerFor(engine()), model, automatic = false, librariesFingerprint = "old")
         coordinator.optimize(coordinator.optimizerFor(engine()), model, automatic = false)
-        assertEquals(listOf("alt", ""), recordedFingerprints)
+        assertEquals(listOf("old", ""), recordedFingerprints)
     }
 
     @Test

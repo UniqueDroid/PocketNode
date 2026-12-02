@@ -15,7 +15,7 @@ android {
         targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"
-        // Steht in gemessenen Profilen; der Hinweis „mit älterer Engine gemessen“ vergleicht damit.
+        // Appears in measured profiles; the hint "measured with an older engine" compares against it.
         buildConfigField("String", "LITERTLM_VERSION", "\"${libs.versions.litertlm.get()}\"")
 
         ndk {
@@ -23,8 +23,8 @@ android {
         }
     }
 
-    // Fester, öffentlicher Debug-Schlüssel: Jeder Build (lokal und CI) hat dieselbe Signatur,
-    // Updates gehen ohne Deinstallation und die Modelle bleiben erhalten. Nur für die eigene Nutzung.
+    // Fixed, public debug key: every build (local and CI) has the same signature,
+    // updates go without uninstalling and the models are kept. For own use only.
     signingConfigs {
         getByName("debug") {
             storeFile = file("debug.keystore")
@@ -52,7 +52,7 @@ android {
 
     testOptions {
         unitTests {
-            // android.util.Log & Co. liefern in JVM-Tests Standardwerte statt zu werfen.
+            // android.util.Log & co. return default values in JVM tests instead of throwing.
             isReturnDefaultValues = true
             all { it.useJUnitPlatform() }
         }
@@ -85,7 +85,7 @@ dependencies {
     testImplementation(libs.coroutines.test)
 }
 
-// Mitgelieferte Geräteprofile: profiles/*.json aus dem Repo werden als Assets in die App kopiert.
+// Bundled device profiles: profiles/*.json from the repo are copied into the app as assets.
 val copyBundledProfiles by tasks.registering(Copy::class) {
     from(rootProject.file("profiles")) { include("*.json") }
     into(layout.buildDirectory.dir("generated/profileAssets/profiles"))

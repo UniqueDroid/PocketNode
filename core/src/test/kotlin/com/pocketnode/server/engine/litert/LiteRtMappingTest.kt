@@ -23,7 +23,7 @@ class LiteRtMappingTest {
 
     @Test
     fun `system messages are joined`() {
-        val plan = GenerationRequest(listOf(system("A"), user("Hi"), system("B"), user("Und?"))).toConversationPlan()
+        val plan = GenerationRequest(listOf(system("A"), user("Hi"), system("B"), user("And?"))).toConversationPlan()
         assertEquals("A\n\nB", plan.systemInstruction)
     }
 

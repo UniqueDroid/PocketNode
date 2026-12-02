@@ -3,8 +3,8 @@ package com.pocketnode.server.profile
 import java.io.File
 
 /**
- * Erkennt, welche Beschleuniger das Gerät anbietet: GPU über die OpenCL-Bibliothek des Herstellers,
- * NPU über Bibliotheken im NPU-Ordner der App.
+ * Detects which accelerators the device offers: GPU via the manufacturer's OpenCL library,
+ * NPU via libraries in the NPU folder of the app.
  */
 class HardwareCapabilities(
     private val npuDir: File,

@@ -40,10 +40,10 @@ sealed interface ModelsMessage {
 
 data class ModelsUiState(
     val models: List<ModelRow> = emptyList(),
-    /** Bisher kopierte MB während eines Imports, sonst `null`. */
+    /** MB copied so far during an import, otherwise `null`. */
     val importProgressMb: Long? = null,
     val message: ModelsMessage? = null,
-    /** Laufende Downloads, Modell-ID → Fortschritt. */
+    /** Running downloads, model ID → progress. */
     val downloads: Map<String, DownloadProgress> = emptyMap(),
 )
 
@@ -58,7 +58,7 @@ class ModelsViewModel(
     private val importer: ModelImporter,
     private val status: StateFlow<ServerStatus>,
     private val loadModel: suspend (String) -> Unit,
-    /** Dateizugriffe laufen hier, nie auf dem Main-Thread. */
+    /** File accesses run here, never on the main thread. */
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val startDownload: (url: String, hfToken: String?) -> DownloadResult = { _, _ -> DownloadResult.Rejected("") },
     private val downloads: StateFlow<Map<String, DownloadProgress>> = MutableStateFlow(emptyMap()),
@@ -74,7 +74,7 @@ class ModelsViewModel(
         viewModelScope.launch { downloads.collect { onDownloads(it) } }
     }
 
-    /** Prüft die URL selbst, damit eine falsche Eingabe sofort eine Meldung gibt. */
+    /** Checks the URL itself so that a wrong input gives a message immediately. */
     fun download(url: String, hfToken: String?) {
         if (modelFileNameFromUrl(url) == null) {
             mutableState.update { it.copy(message = ModelsMessage.DownloadRejected("Nur https-Links auf eine .litertlm-Datei")) }
@@ -90,7 +90,7 @@ class ModelsViewModel(
 
     fun cancelDownload(id: String) = cancelDownload.invoke(id)
 
-    /** Solange der Modell-Bildschirm sichtbar ist, regelmäßig aufrufen. */
+    /** Call regularly while the models screen is visible. */
     fun pollDownloads(): Job = viewModelScope.launch { withContext(io) { pollDownloads.invoke() } }
 
     private suspend fun onDownloads(all: Map<String, DownloadProgress>) {
@@ -124,7 +124,7 @@ class ModelsViewModel(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            // z. B. SecurityException, wenn der Zugriff auf die Datei entzogen wurde
+            // e.g. SecurityException if access to the file was revoked
             ModelImporter.Result.Failed(e.message ?: e::class.simpleName.orEmpty())
         }
         val message = when (result) {
