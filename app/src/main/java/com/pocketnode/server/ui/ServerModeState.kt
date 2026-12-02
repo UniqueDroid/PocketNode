@@ -90,10 +90,11 @@ class ServerModeAutoOpen {
     /**
      * Call with the current state while the main screen is visible; true means: open server mode now.
      * [batteryExempt]: without the battery-optimization exemption nothing opens, so the exemption dialog and the
-     * overview card stay visible; the check is repeated on later calls.
+     * overview card stay visible; the check is repeated on later calls. It is a lambda because the query is a
+     * binder call: it only runs while the server is running, the setting is on and this run is not yet opened.
      */
     @Synchronized
-    fun shouldOpen(status: ServerStatus, settingOn: Boolean, batteryExempt: Boolean): Boolean {
+    fun shouldOpen(status: ServerStatus, settingOn: Boolean, batteryExempt: () -> Boolean): Boolean {
         when (status) {
             ServerStatus.Stopped, is ServerStatus.Failed -> opened = false
             ServerStatus.Starting, ServerStatus.BlockedByOptimization -> Unit
@@ -103,7 +104,7 @@ class ServerModeAutoOpen {
                     opened = true
                     return false
                 }
-                if (opened || !batteryExempt) return false
+                if (opened || !batteryExempt()) return false
                 opened = true
                 return true
             }

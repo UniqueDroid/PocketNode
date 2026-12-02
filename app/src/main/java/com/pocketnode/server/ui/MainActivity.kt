@@ -50,14 +50,16 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val app = container
         val factory = viewModelFactory(app, applicationContext)
-        // Auto-open server mode only while this activity is visible (STARTED); never from the background or BootReceiver.
+        // Auto-open server mode only while this activity is resumed (never from the background or BootReceiver).
+        // RESUMED rather than STARTED: the battery exemption dialog only pauses this activity, so collecting again
+        // on resume re-evaluates once the user returns from it.
         lifecycleScope.launch {
-            repeatOnLifecycle(Lifecycle.State.STARTED) {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 combine(app.controller.status, app.settingsStore.settings.map { it.serverModeOnStart }) { status, on -> status to on }
                     .collect { (status, on) ->
-                        // Without the battery exemption the dialog/overview card must stay visible; checked on every emission.
-                        val exempt = BatteryExemption.isExempt(this@MainActivity)
-                        if (app.serverModeAutoOpen.shouldOpen(status, on, exempt)) startActivity(ServerModeActivity.intent(this@MainActivity))
+                        if (app.serverModeAutoOpen.shouldOpen(status, on) { BatteryExemption.isExempt(this@MainActivity) }) {
+                            startActivity(ServerModeActivity.intent(this@MainActivity))
+                        }
                     }
             }
         }
