@@ -169,7 +169,7 @@ class ServerControllerTest {
         settings.update { it.copy(port = port, autoSwitch = false) }
         val controller = controller()
         controller.start()
-        assertEquals(401, get(port, "/v1/models", key = "falsch").statusCode())
+        assertEquals(401, get(port, "/v1/models", key = "wrong").statusCode())
         assertEquals(200, get(port, "/v1/models").statusCode())
     }
 
@@ -180,7 +180,7 @@ class ServerControllerTest {
             val controller = controller()
             controller.start()
             val failed = assertIs<ServerStatus.Failed>(controller.status.value)
-            assertTrue(blocker.localPort.toString() in failed.reason)
+            assertEquals(FailureCause.PortInUse(blocker.localPort), failed.cause)
         }
         assertEquals(0, backend.loadCalls.size)
     }

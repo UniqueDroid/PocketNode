@@ -13,7 +13,7 @@ class NotificationsTest {
         running = { address, model, accelerator -> "Running on $address · $model · $accelerator" },
         noModel = "no model loaded",
         loading = { model -> "loading $model" },
-        failed = { reason -> "Error: $reason" },
+        failed = { cause -> "Error: ${cause.logText()}" },
         blockedByOptimization = "Optimization running",
     )
 
@@ -21,7 +21,7 @@ class NotificationsTest {
     fun `notification text for each status`() {
         assertEquals("Stopped", notificationText(ServerStatus.Stopped, null, texts))
         assertEquals("Starting …", notificationText(ServerStatus.Starting, null, texts))
-        assertEquals("Error: Port 8080 is in use", notificationText(ServerStatus.Failed("Port 8080 is in use"), null, texts))
+        assertEquals("Error: Port 8080 is in use", notificationText(ServerStatus.Failed(FailureCause.PortInUse(8080)), null, texts))
         assertEquals("Optimization running", notificationText(ServerStatus.BlockedByOptimization, null, texts))
         val loaded = EngineState(loaded = LoadedModel("gemma", Accelerator.GPU, 4096))
         assertEquals(

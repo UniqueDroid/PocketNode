@@ -200,4 +200,5 @@
     <string name="reason_import_rename_failed">Die Datei ließ sich nicht umbenennen</string>
     <string name="reason_file_not_readable">Datei nicht lesbar</string>
     <string name="reason_read_error">Lesefehler</string>
+    <string name="server_failure_port_in_use">Port %1$d ist belegt</string>
 </resources>

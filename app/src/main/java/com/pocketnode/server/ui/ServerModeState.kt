@@ -2,6 +2,7 @@ package com.pocketnode.server.ui
 
 import com.pocketnode.server.hardware.HeatReading
 import com.pocketnode.server.hardware.ThermalLevel
+import com.pocketnode.server.service.FailureCause
 import com.pocketnode.server.service.ServerStatus
 import kotlin.random.Random
 
@@ -19,7 +20,7 @@ data class ServerModeLines(
     val lastTokensPerSecond: Double?,
     val kind: ServerModeKind,
     /** Why the start failed; only set for [ServerModeKind.FAILED]. */
-    val failureReason: String? = null,
+    val failureReason: FailureCause? = null,
 ) {
     val running: Boolean get() = kind == ServerModeKind.RUNNING
 }
@@ -47,7 +48,7 @@ fun serverModeLines(status: ServerStatus, address: String?, heat: HeatReading): 
             is ServerStatus.Failed -> ServerModeKind.FAILED
             ServerStatus.Stopped -> ServerModeKind.STOPPED
         },
-        failureReason = (status as? ServerStatus.Failed)?.reason,
+        failureReason = (status as? ServerStatus.Failed)?.cause,
     )
 }
 

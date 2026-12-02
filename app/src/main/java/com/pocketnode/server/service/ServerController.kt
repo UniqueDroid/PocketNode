@@ -42,10 +42,25 @@ sealed interface ServerStatus {
     data object Stopped : ServerStatus
     data object Starting : ServerStatus
     data class Running(val port: Int, val engine: EngineState) : ServerStatus
-    data class Failed(val reason: String) : ServerStatus
+    data class Failed(val cause: FailureCause) : ServerStatus
 
     /** Start deferred: a manual optimization is still running while the server is stopped. The start is made up afterwards. */
     data object BlockedByOptimization : ServerStatus
+}
+
+/**
+ * Why the server could not start. The UI maps each cause to a localized text; [Raw] carries a message
+ * from the system unchanged.
+ */
+sealed interface FailureCause {
+    data class PortInUse(val port: Int) : FailureCause
+    data class Raw(val message: String) : FailureCause
+}
+
+/** English text for the log. */
+fun FailureCause.logText(): String = when (this) {
+    is FailureCause.PortInUse -> "Port $port is in use"
+    is FailureCause.Raw -> message
 }
 
 /** Owns the engine and the HTTP server. Knows no Android classes, so it runs as a JVM test. */
@@ -234,9 +249,10 @@ class ServerController(
                 job.cancelAndJoin()
                 runCatching { newEngine.unload() }
             }
-            val reason = if (e is BindException || e.cause is BindException) "Port ${settings.port} is in use" else (e.message ?: e::class.simpleName.orEmpty())
-            log.log(ServerLog.Level.ERROR, "Server could not start: $reason", e)
-            mutableStatus.value = ServerStatus.Failed(reason)
+            val cause = if (e is BindException || e.cause is BindException) FailureCause.PortInUse(settings.port)
+            else FailureCause.Raw(e.message ?: e::class.simpleName.orEmpty())
+            log.log(ServerLog.Level.ERROR, "Server could not start: ${cause.logText()}", e)
+            mutableStatus.value = ServerStatus.Failed(cause)
             return@withLock
         }
         server = newServer

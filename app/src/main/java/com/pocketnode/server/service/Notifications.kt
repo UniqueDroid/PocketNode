@@ -7,14 +7,14 @@ class NotificationTexts(
     val running: (address: String, model: String, accelerator: String) -> String,
     val noModel: String,
     val loading: (model: String) -> String,
-    val failed: (reason: String) -> String,
+    val failed: (cause: FailureCause) -> String,
     val blockedByOptimization: String,
 )
 
 fun notificationText(status: ServerStatus, address: String?, texts: NotificationTexts): String = when (status) {
     ServerStatus.Stopped -> texts.stopped
     ServerStatus.Starting -> texts.starting
-    is ServerStatus.Failed -> texts.failed(status.reason)
+    is ServerStatus.Failed -> texts.failed(status.cause)
     ServerStatus.BlockedByOptimization -> texts.blockedByOptimization
     is ServerStatus.Running -> {
         val engine = status.engine

@@ -202,4 +202,5 @@
     <string name="reason_import_rename_failed">The file could not be renamed</string>
     <string name="reason_file_not_readable">File not readable</string>
     <string name="reason_read_error">Read error</string>
+    <string name="server_failure_port_in_use">Port %1$d is in use</string>
 </resources>

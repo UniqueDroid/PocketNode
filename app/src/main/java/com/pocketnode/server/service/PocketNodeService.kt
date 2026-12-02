@@ -18,6 +18,8 @@ import com.pocketnode.server.LocalNetworkAccess
 import com.pocketnode.server.R
 import com.pocketnode.server.container
 import com.pocketnode.server.ui.MainActivity
+import com.pocketnode.server.ui.causeText
+import com.pocketnode.server.ui.format
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -92,7 +94,7 @@ class PocketNodeService : LifecycleService() {
         running = { address, model, accelerator -> getString(R.string.notification_running, address, model, accelerator) },
         noModel = getString(R.string.notification_no_model),
         loading = { model -> getString(R.string.notification_loading, model) },
-        failed = { reason -> getString(R.string.notification_failed, reason) },
+        failed = { cause -> getString(R.string.notification_failed, causeText(cause).format { id, args -> getString(id, *args) }) },
         blockedByOptimization = getString(R.string.notification_blocked_by_optimization),
     )
 
