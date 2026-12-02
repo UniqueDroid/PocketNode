@@ -291,7 +291,10 @@ Four screens, texts in German and English **[Proposal]**:
 | 3 Robustness | RAM check, thermals, battery exemption, autostart, download, log | Continuous operation |
 | 4 Device profiles | Bundled and measured profiles, engine optimization, export, NPU libraries (see [design](2026-11-30-pocketnode-geraeteprofile-design.md)) | Best setting per device |
 | 5 Server operation | Server mode with the screen on, heat limits for continuous operation, more CPU variants, charge-limit hint (see [design](2026-12-01-pocketnode-server-betrieb-design.md)) | Full performance on a dedicated server phone |
-| 6 depending on result | `/v1/embeddings` | Side tasks on the NPU |
+| 6 Model folder and polish | Model folder on the device storage, fixes from the device test (see [design](2026-12-02-pocketnode-model-folder-design.md)) | Large models without a second copy |
+| 7 Performance | Use the hardware more | Higher throughput |
+| 8 Web admin | Web admin with several API keys | Manage the server from a browser |
+| 9 depending on result | `/v1/embeddings` | Side tasks on the NPU |
 
 Stage 4 builds on the engine (stage 2) and the thermal and memory checks (stage 3).
 
