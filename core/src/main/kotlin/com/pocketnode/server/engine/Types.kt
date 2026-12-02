@@ -5,8 +5,11 @@ import kotlinx.serialization.Serializable
 @Serializable
 enum class Accelerator { CPU, GPU, NPU }
 
-/** An installed model file. [id] is the name under which clients address the model. */
-data class ModelFile(val id: String, val path: String, val sizeBytes: Long)
+/** Where a model file lives: the app's own model folder or a user-selected external folder. */
+enum class ModelSource { APP, FOLDER }
+
+/** An installed model file. [id] is the name under which clients address the model; [source] says where it lives. */
+data class ModelFile(val id: String, val path: String, val sizeBytes: Long, val source: ModelSource = ModelSource.APP)
 
 /** Result of a load. [accelerator] is the accelerator actually in use. */
 data class LoadedModel(val id: String, val accelerator: Accelerator, val contextTokens: Int)
