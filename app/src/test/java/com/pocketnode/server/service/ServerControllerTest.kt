@@ -78,6 +78,22 @@ class ServerControllerTest {
     private val logs = java.util.concurrent.CopyOnWriteArrayList<String>()
     private val leveledLogs = java.util.concurrent.CopyOnWriteArrayList<Pair<ServerLog.Level, String>>()
 
+    private fun heatLines() = leveledLogs.filter { "too hot" in it.second || "Heat back" in it.second }
+
+    // The controller publishes heatAction under its lock and writes the log line after releasing it,
+    // so a test that saw the action must still wait for the line itself.
+    private suspend fun awaitHeatLines(count: Int): List<Pair<ServerLog.Level, String>> {
+        withTimeout(3_000) { while (heatLines().size < count) delay(10) }
+        return heatLines()
+    }
+
+    /** Waits for [count] heat lines, then lets a late extra line show up so "exactly N" assertions stay strict. */
+    private suspend fun settledHeatLines(count: Int): List<Pair<ServerLog.Level, String>> {
+        awaitHeatLines(count)
+        delay(100)
+        return heatLines()
+    }
+
     private fun controller(
         profiles: ProfileCoordinator? = null,
         usedLibraries: (InferenceBackend) -> String = { "" },
@@ -422,12 +438,11 @@ class ServerControllerTest {
         settings.update { it.copy(port = port) }
         val controller = controller()
         controller.start()
-        fun heatLines() = leveledLogs.filter { "too hot" in it.second || "Heat back" in it.second }
         setHeat(ThermalLevel.LIGHT, 46.0)
         assertEquals(503, chat(port).statusCode())
         assertEquals(503, chat(port).statusCode())
         withTimeout(3_000) { controller.heatAction.first { it == ThermalAction.REJECT_NEW } }
-        val rejected = heatLines()
+        val rejected = settledHeatLines(1)
         assertEquals(1, rejected.size, rejected.toString())
         assertEquals(ServerLog.Level.WARN, rejected[0].first)
         assertTrue("LIGHT" in rejected[0].second && "46.0" in rejected[0].second, rejected[0].second)
@@ -436,7 +451,7 @@ class ServerControllerTest {
         assertEquals(200, chat(port).statusCode())
         assertEquals(200, chat(port).statusCode())
         withTimeout(3_000) { controller.heatAction.first { it == ThermalAction.ADMIT } }
-        val admitted = heatLines()
+        val admitted = settledHeatLines(2)
         assertEquals(2, admitted.size, admitted.toString())
         assertEquals(ServerLog.Level.INFO, admitted[1].first)
         assertEquals(ThermalAction.ADMIT, controller.heatAction.value)
@@ -445,7 +460,6 @@ class ServerControllerTest {
     @Test
     fun `battery hovering at the abort boundary logs three lines only`() = runBlocking<Unit> {
         val controller = controller()
-        fun heatLines() = leveledLogs.filter { "too hot" in it.second || "Heat back" in it.second }
         suspend fun step(batteryC: Double, expected: ThermalAction) {
             setHeat(ThermalLevel.NONE, batteryC)
             withTimeout(3_000) { controller.heatAction.first { it == expected } }
@@ -456,7 +470,7 @@ class ServerControllerTest {
         step(50.0, ThermalAction.ABORT_RUNNING)
         step(49.9, ThermalAction.REJECT_NEW)
         step(42.0, ThermalAction.ADMIT)
-        val lines = heatLines()
+        val lines = settledHeatLines(3)
         assertEquals(3, lines.size, lines.toString())
         assertEquals(listOf(ServerLog.Level.WARN, ServerLog.Level.WARN, ServerLog.Level.INFO), lines.map { it.first })
         assertTrue("rejecting" in lines[0].second && "46.0" in lines[0].second, lines[0].second)
@@ -466,7 +480,6 @@ class ServerControllerTest {
     @Test
     fun `a new heat period logs its first abort again`() = runBlocking<Unit> {
         val controller = controller()
-        fun heatLines() = leveledLogs.filter { "too hot" in it.second || "Heat back" in it.second }
         suspend fun step(batteryC: Double, expected: ThermalAction) {
             setHeat(ThermalLevel.NONE, batteryC)
             withTimeout(3_000) { controller.heatAction.first { it == expected } }
@@ -476,7 +489,8 @@ class ServerControllerTest {
         step(46.0, ThermalAction.REJECT_NEW)
         step(50.5, ThermalAction.ABORT_RUNNING)
         // abort-from-admit (1), back (2), reject (3), first abort of the second period (4)
-        assertEquals(4, heatLines().size, heatLines().toString())
+        val lines = settledHeatLines(4)
+        assertEquals(4, lines.size, lines.toString())
     }
 
     @Test
@@ -537,6 +551,7 @@ class ServerControllerTest {
         controller().start()
         setHeat(ThermalLevel.CRITICAL, null)
         assertEquals(503, chat(port).statusCode())
+        withTimeout(3_000) { while (leveledLogs.none { "unknown" in it.second }) delay(10) }
         assertTrue(leveledLogs.any { it.first == ServerLog.Level.WARN && "unknown" in it.second }, leveledLogs.toString())
     }
 
