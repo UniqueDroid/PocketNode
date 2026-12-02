@@ -90,7 +90,7 @@ class DtoTest {
 
     @Test
     fun `Unavailable maps to 503 with retry`() =
-        assertMapping(EngineException.Unavailable("zu heiß", 30), 503, "server_error", "unavailable", 30)
+        assertMapping(EngineException.Unavailable("too hot", 30), 503, "server_error", "unavailable", 30)
 
     @Test
     fun `ContextLengthExceeded maps to 400`() =
@@ -104,7 +104,7 @@ class DtoTest {
 
     @Test
     fun `unknown errors map to 500 without leaking the cause`() {
-        val api = IllegalStateException("geheimes Detail /data/x").toApiError()
+        val api = IllegalStateException("secret detail /data/x").toApiError()
         assertEquals(listOf<Any?>(500, "server_error", "internal_error"), listOf(api.status, api.type, api.code))
         assertEquals("Interner Fehler", api.message)
         assertNull(api.retryAfterSeconds)

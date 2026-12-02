@@ -10,8 +10,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
- * Entlädt das Modell, wenn [timeoutMs] lang nichts lief und nichts wartete.
- * Die nächste Anfrage lädt es wie gewohnt neu. Jede Generierung startet die Frist neu.
+ * Unloads the model if nothing ran and nothing waited for [timeoutMs].
+ * The next request reloads it as usual. Every generation restarts the timeout.
  */
 class IdleUnloader(
     private val engine: EngineManager,
@@ -21,7 +21,7 @@ class IdleUnloader(
     @OptIn(ExperimentalCoroutinesApi::class)
     fun start(): Job = scope.launch {
         engine.state
-            // StateFlow verschluckt Zwischenzustände; der Zähler macht jede Generierung sichtbar.
+            // StateFlow swallows intermediate states; the counter makes every generation visible.
             .map { (it.loaded != null && it.loading == null && !it.running && it.waiting == 0) to it.finished }
             .distinctUntilChanged()
             .collectLatest { (idle, _) ->

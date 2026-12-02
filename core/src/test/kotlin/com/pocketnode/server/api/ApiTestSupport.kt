@@ -25,7 +25,7 @@ data class LogEntry(val level: ServerLog.Level, val message: String, val error: 
 const val TEST_KEY = "test-key"
 const val CHAT_BODY = """{"model":"m1","messages":[{"role":"user","content":"Hi"}]}"""
 
-/** Testaufbau: FakeBackend, Katalog m1/m2 und das API-Modul in einer Ktor-Testanwendung. */
+/** Test setup: FakeBackend, catalog m1/m2 and the API module in a Ktor test application. */
 class ApiFixture(
     val backend: FakeBackend = FakeBackend(),
     config: EngineConfig = EngineConfig(),
@@ -42,7 +42,7 @@ class ApiFixture(
         listOf(ModelFile("m1", "/models/m1.litertlm", 1), ModelFile("m2", "/models/m2.litertlm", 1)),
     )
     val engine = EngineManager(backend, catalog, config, gate, availableMemoryBytes = availableMemoryBytes)
-    /** Alles, was der Server protokolliert hat. */
+    /** Everything the server has logged. */
     val logs = CopyOnWriteArrayList<LogEntry>()
     val deps = ApiDeps(
         engine,
@@ -72,7 +72,7 @@ fun HttpRequestBuilder.chat(body: String = CHAT_BODY) {
 
 suspend fun HttpResponse.json(): JsonObject = ApiJson.parseToJsonElement(bodyAsText()).jsonObject
 
-/** Prüft Status und die drei Fehlerfelder, gibt die Fehlermeldung zurück. */
+/** Checks the status and the three error fields, returns the error message. */
 suspend fun HttpResponse.assertError(status: Int, type: String, code: String): String {
     assertEquals(status, this.status.value)
     val error = json().getValue("error").jsonObject

@@ -81,7 +81,7 @@ class EngineOptimizerTest {
         assertEquals(CandidateOutcome.OK, cpuResult.outcome)
         assertEquals(20.0, gpuResult.decodeTps!!, 0.001)
         assertEquals(10.0, cpuResult.decodeTps!!, 0.001)
-        // Prefill: Eingabe-Token geteilt durch die Zeit bis zum ersten Token.
+        // Prefill: input tokens divided by the time to the first token.
         assertEquals(promptWords / 0.05, gpuResult.prefillTps!!, 0.001)
         assertEquals(promptWords / 0.1, cpuResult.prefillTps!!, 0.001)
         assertEquals(300L, gpuResult.loadMs)
@@ -96,7 +96,7 @@ class EngineOptimizerTest {
         val backend = PromptTokensBackend(FakeBackend(tokenDelayMsFor = speeds), promptTokens = 300)
         val result = optimizer(engine(backend)).optimize(model, listOf(gpu), emptyList()) {}
         val measurement = assertIs<OptimizationResult.Done>(result).measurement
-        // 300 Eingabe-Token in 50 ms bis zum ersten Token; die Wortzahl des Prompts ist eine andere.
+        // 300 input tokens in 50 ms to the first token; the prompt's word count is a different number.
         assertTrue(promptWords != 300)
         assertEquals(300 / 0.05, measurement.result(GPU).prefillTps!!, 0.001)
     }
@@ -108,7 +108,7 @@ class EngineOptimizerTest {
         val result = optimizer(engine(backend)).optimize(model, listOf(cpu, gpu), emptyList()) {}
         val measurement = assertIs<OptimizationResult.Done>(result).measurement
         assertEquals(4, fake.generateCalls)
-        // Der erste Lauf je Kandidat ist um 1 s je Token gebremst; zählen darf nur der zweite.
+        // The first run per candidate is slowed by 1 s per token; only the second may count.
         assertEquals(20.0, measurement.result(GPU).decodeTps!!, 0.001)
         assertEquals(10.0, measurement.result(CPU).decodeTps!!, 0.001)
         assertEquals(4, backend.requests.size)
@@ -127,20 +127,20 @@ class EngineOptimizerTest {
         assertEquals(CPU, measurement.choice?.accelerator)
         val gpuResult = measurement.result(GPU)
         assertEquals(CandidateOutcome.FAILED, gpuResult.outcome)
-        assertEquals("IllegalStateException: GPU ist im FakeBackend nicht nutzbar", gpuResult.error)
+        assertEquals("IllegalStateException: GPU is not usable in the FakeBackend", gpuResult.error)
         assertNull(gpuResult.decodeTps)
         assertEquals(CandidateOutcome.OK, measurement.result(CPU).outcome)
     }
 
     @Test
     fun `error text hides paths and addresses`() = runTest {
-        val message = "Datei /data/user/0/com.pocketnode/files/models/gemma.litertlm nicht lesbar, " +
-            "Server 192.168.1.20 und fe80::1%wlan0 antworten nicht, connect to ::ffff:192.168.1.20 failed. " + "x".repeat(300)
+        val message = "File /data/user/0/com.pocketnode/files/models/gemma.litertlm not readable, " +
+            "Server 192.168.1.20 and fe80::1%wlan0 not responding, connect to ::ffff:192.168.1.20 failed. " + "x".repeat(300)
         val backend = FailingLoadBackend(FakeBackend(), IllegalArgumentException(message))
         val result = optimizer(engine(backend)).optimize(model, listOf(cpu), emptyList()) {}
         val error = assertNotNull(assertIs<OptimizationResult.AllFailed>(result).measurement.result(CPU).error)
         assertTrue(
-            error.startsWith("IllegalArgumentException: Datei … nicht lesbar, Server … und … antworten nicht, connect to … failed."),
+            error.startsWith("IllegalArgumentException: File … not readable, Server … and … not responding, connect to … failed."),
             error,
         )
         assertFalse("/" in error, error)
@@ -153,9 +153,9 @@ class EngineOptimizerTest {
 
     @Test
     fun `error text names the root cause, not the wrapper`() = runTest {
-        // So meldet LiteRtLmBackend mit strict: eigene Hülle (deutsch), echte Ursache der Engine darunter.
+        // This is how LiteRtLmBackend reports with strict: its own wrapper, the engine's real cause underneath.
         val root = UnsupportedOperationException("NPU delegate failed: libQnnHtp.so not found in /vendor/lib64")
-        val wrapped = IllegalStateException("Modell 'gemma' ließ sich auf NPU nicht laden", RuntimeException("init failed", root))
+        val wrapped = IllegalStateException("Model 'gemma' could not be loaded on NPU", RuntimeException("init failed", root))
         val backend = FailingLoadBackend(FakeBackend(), wrapped)
         val result = optimizer(engine(backend)).optimize(model, listOf(cpu), emptyList()) {}
         val error = assertNotNull(assertIs<OptimizationResult.AllFailed>(result).measurement.result(CPU).error)
@@ -167,7 +167,7 @@ class EngineOptimizerTest {
         val e = IllegalStateException("load failed at 10.0.0.2", NullPointerException())
         assertEquals("NullPointerException: load failed at …", errorText(e))
         assertEquals("IllegalStateException", errorText(IllegalStateException()))
-        // Eine Ursachen-Schleife hängt nicht.
+        // A cause loop does not hang.
         val a = RuntimeException("a")
         val b = RuntimeException("b", a)
         a.initCause(b)
@@ -194,7 +194,7 @@ class EngineOptimizerTest {
     @Test
     fun `insufficient memory is out of memory`() = runTest {
         val backend = FakeBackend(tokenDelayMsFor = speeds)
-        // Bedarf: 1000 MiB × 1,2 + 512 MiB = 1712 MiB.
+        // Requirement: 1000 MiB × 1.2 + 512 MiB = 1712 MiB.
         val result = optimizer(engine(backend), free = { 1_700 * mib }).optimize(model, listOf(cpu, gpu), emptyList()) {}
         val measurement = assertIs<OptimizationResult.AllFailed>(result).measurement
         assertEquals(listOf(CandidateOutcome.OUT_OF_MEMORY, CandidateOutcome.OUT_OF_MEMORY), measurement.candidates.map { it.outcome })
@@ -219,7 +219,7 @@ class EngineOptimizerTest {
         val measurement = assertIs<OptimizationResult.Done>(result).measurement
         assertEquals(10.0, measurement.result(CPU).decodeTps!!, 0.001)
         assertEquals(20.0, measurement.result(GPU).decodeTps!!, 0.001)
-        // 30 s Warten, dann CPU 2 × 400 ms und GPU 2 × 200 ms.
+        // 30 s of waiting, then CPU 2 × 400 ms and GPU 2 × 200 ms.
         assertEquals(31_200L, testScheduler.currentTime)
     }
 
@@ -237,7 +237,7 @@ class EngineOptimizerTest {
 
     @Test
     fun `memory growth becomes the memory factor`() = runTest {
-        // Die GPU ist langsamer, braucht aber mehr Speicher: ihr Faktor gilt trotzdem für den Gewinner.
+        // The GPU is slower but needs more memory: its factor still applies to the winner.
         val fake = FakeBackend(tokenDelayMsFor = mapOf(GPU to 200L, CPU to 100L))
         val backend = MemoryBackend(fake, startFree = 16_000 * mib, growth = mapOf(CPU to 1.25, GPU to 1.5), size = model.sizeBytes)
         val result = optimizer(engine(backend), free = { backend.free }).optimize(model, listOf(cpu, gpu), emptyList()) {}
@@ -263,7 +263,7 @@ class EngineOptimizerTest {
         val engine = engine(backend)
         val progress = mutableListOf<OptimizationProgress>()
         val job = launch { optimizer(engine).optimize(model, listOf(cpu, gpu), emptyList()) { progress += it } }
-        // CPU dauert 800 ms; danach läuft die GPU.
+        // The CPU takes 800 ms; then the GPU runs.
         advanceTimeBy(860)
         runCurrent()
         assertEquals(2, progress.size)
@@ -303,10 +303,10 @@ class EngineOptimizerTest {
 
     @Test
     fun `benchmark prompt has about 256 tokens`() {
-        assertTrue(promptWords in 170..230, "$promptWords Wörter")
+        assertTrue(promptWords in 170..230, "$promptWords words")
     }
 
-    /** Bremst den ersten Lauf nach jedem Laden um 1 s je Token und merkt sich alle Anfragen. */
+    /** Slows the first run after each load by 1 s per token and remembers all requests. */
     private class SlowFirstRunBackend(private val fake: FakeBackend) : InferenceBackend by fake {
         private var runsSinceLoad = 0
         val requests = mutableListOf<GenerationRequest>()
@@ -324,7 +324,7 @@ class EngineOptimizerTest {
         }
     }
 
-    /** Meldet im Done-Event eine feste Zahl von Eingabe-Token. */
+    /** Reports a fixed number of input tokens in the Done event. */
     private class PromptTokensBackend(private val fake: FakeBackend, private val promptTokens: Int) : InferenceBackend by fake {
         override fun generate(request: GenerationRequest): Flow<GenerationEvent> = flow {
             fake.generate(request).collect { event ->
@@ -333,7 +333,7 @@ class EngineOptimizerTest {
         }
     }
 
-    /** Liefert nur ein Token: Decode lässt sich nicht messen. */
+    /** Delivers only one token: decode cannot be measured. */
     private class FailingTokensBackend(private val fake: FakeBackend) : InferenceBackend by fake {
         override fun generate(request: GenerationRequest): Flow<GenerationEvent> = flow {
             emit(GenerationEvent.Token("x"))
@@ -346,7 +346,7 @@ class EngineOptimizerTest {
             throw error
     }
 
-    /** Verringert den freien Speicher beim Laden um Größe × Faktor des Beschleunigers. Laden ohne Entladen schlägt fehl. */
+    /** Reduces free memory on load by size × the accelerator's factor. Loading without unloading fails. */
     private class MemoryBackend(
         private val fake: FakeBackend,
         startFree: Long,
@@ -358,7 +358,7 @@ class EngineOptimizerTest {
         private var used = 0L
 
         override suspend fun load(model: ModelFile, preferred: Accelerator, cpuThreads: Int, strict: Boolean): LoadedModel {
-            check(used == 0L) { "vorheriger Kandidat nicht entladen" }
+            check(used == 0L) { "previous candidate not unloaded" }
             return fake.load(model, preferred, cpuThreads, strict).also {
                 used = (size * growth.getValue(preferred)).roundToLong()
                 free -= used

@@ -3,9 +3,9 @@ package com.pocketnode.server.hardware
 private const val MAX_THREADS = 4
 
 /**
- * Empfohlene Thread-Zahl für die CPU-Inferenz aus den Maximalfrequenzen der Kerne (kHz).
- * Gezählt werden die Kerne oberhalb der langsamsten Gruppe, damit die Effizienzkerne die schnellen
- * nicht ausbremsen. Ergebnis zwischen 1 und 4.
+ * Recommended thread count for CPU inference from the cores' maximum frequencies (kHz).
+ * Cores above the slowest group are counted so that the efficiency cores do not slow down
+ * the fast ones. Result between 1 and 4.
  */
 fun recommendedThreads(maxFreqKhz: List<Long>): Int {
     if (maxFreqKhz.isEmpty()) return 1

@@ -43,15 +43,15 @@ class GenerationLimitsTest {
 
     @Test
     fun `cuts at stop sequence spanning two tokens`() = runTest {
-        val events = source("Hal", "lo EN", "D mehr").withLimits(maxTokens = null, stop = listOf("END")).toList()
+        val events = source("Hal", "lo EN", "D more").withLimits(maxTokens = null, stop = listOf("END")).toList()
         assertEquals("Hallo ", events.text())
         assertEquals(Done(FinishReason.STOP, null), events.last())
     }
 
     @Test
     fun `does not hold back text forever`() = runTest {
-        val events = source("Das X", "Y ist", " kein Treffer X").withLimits(maxTokens = null, stop = listOf("XYZ")).toList()
-        assertEquals("Das XY ist kein Treffer X", events.text())
+        val events = source("The X", "Y is", " no match X").withLimits(maxTokens = null, stop = listOf("XYZ")).toList()
+        assertEquals("The XY is no match X", events.text())
         assertEquals(Done(FinishReason.STOP, usage), events.last())
     }
 

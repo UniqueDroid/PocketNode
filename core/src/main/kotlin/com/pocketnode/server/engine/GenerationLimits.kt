@@ -8,8 +8,8 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.transformWhile
 
 /**
- * Setzt `max_tokens` und Stop-Sequenzen durch. Jedes [Token]-Event zählt als ein Token.
- * Text, der der Anfang einer Stop-Sequenz sein könnte, wird zurückgehalten, bis das geklärt ist.
+ * Enforces `max_tokens` and stop sequences. Each [Token] event counts as one token.
+ * Text that could be the start of a stop sequence is held back until that is resolved.
  */
 fun Flow<GenerationEvent>.withLimits(maxTokens: Int?, stop: List<String>): Flow<GenerationEvent> {
     val stops = stop.filter { it.isNotEmpty() }
@@ -65,7 +65,7 @@ fun Flow<GenerationEvent>.withLimits(maxTokens: Int?, stop: List<String>): Flow<
     }
 }
 
-/** Länge des längsten Text-Endes, das der Anfang einer Stop-Sequenz ist. */
+/** Length of the longest text suffix that is the start of a stop sequence. */
 private fun possibleStopPrefix(text: CharSequence, stops: List<String>): Int {
     var longest = 0
     for (stop in stops) {

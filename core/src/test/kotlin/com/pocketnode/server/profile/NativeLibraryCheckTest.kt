@@ -29,7 +29,7 @@ class NativeLibraryCheckTest {
 
     @Test
     fun `text and empty and short input are rejected`() {
-        assertFalse(isArm64Elf("Dies ist keine Bibliothek, nur Text.".toByteArray()))
+        assertFalse(isArm64Elf("This is not a library, just text.".toByteArray()))
         assertFalse(isArm64Elf(ByteArray(0)))
         assertFalse(isArm64Elf(header().copyOf(19)))
     }

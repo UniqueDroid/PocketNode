@@ -16,19 +16,19 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
 
-/** Die Generierung ist gescheitert, nachdem der Stream schon begonnen hatte. */
+/** Generation failed after the stream had already started. */
 private class GenerationFailed(cause: Throwable) : Exception(cause)
 
 /**
- * Beantwortet eine Chat-Anfrage als SSE-Stream.
+ * Answers a chat request as an SSE stream.
  *
- * Fehler vor dem ersten Event (Warteschlange voll, Modell fehlt) werden geworfen und ergeben
- * eine normale Fehlerantwort mit Statuscode. Fehler danach werden als `data: {"error":…}` in den
- * Stream geschrieben, der dann ohne `[DONE]` endet. Trennt der Client die Verbindung oder nimmt er
- * ein Event länger als [writeTimeoutMs] nicht ab, wird die Generierung abgebrochen.
+ * Errors before the first event (queue full, model missing) are thrown and produce
+ * a normal error response with a status code. Errors after that are written into the stream as
+ * `data: {"error":…}`, and the stream then ends without `[DONE]`. If the client disconnects or does not
+ * accept an event for longer than [writeTimeoutMs], the generation is aborted.
  *
- * Der Modellname kommt aus dem [GenerationEvent.Started]-Event. Die Antwort beginnt erst mit dem
- * ersten Event danach, damit auch ein Fehler vor dem ersten Token noch einen Statuscode bekommt.
+ * The model name comes from the [GenerationEvent.Started] event. The response only begins with the
+ * first event after that, so that even an error before the first token still gets a status code.
  */
 suspend fun ApplicationCall.respondChatStream(
     events: Flow<GenerationEvent>,
@@ -113,20 +113,20 @@ suspend fun ApplicationCall.respondChatStream(
                 if (cause is CancellationException) throw cause
                 val error = cause.toApiError()
                 if (error.code == "internal_error") {
-                    log.log(ServerLog.Level.ERROR, "Generierung im laufenden Stream gescheitert", cause)
+                    log.log(ServerLog.Level.ERROR, "Generation failed in a running stream", cause)
                 }
                 send(ApiJson.encodeToString(error.toBody()))
             } catch (e: TimeoutCancellationException) {
-                // Der Client liest nicht mehr. Der Stream wird aufgegeben, damit die Engine frei wird.
-                log.log(ServerLog.Level.WARN, "Stream aufgegeben: Client hat $writeTimeoutMs ms lang nichts abgenommen", null)
+                // The client is no longer reading. The stream is abandoned so the engine is freed.
+                log.log(ServerLog.Level.WARN, "Stream abandoned: client accepted nothing for $writeTimeoutMs ms", null)
             } finally {
-                // Greift auch, wenn das Schreiben scheitert, weil der Client die Verbindung getrennt hat.
+                // Also applies when writing fails because the client has disconnected.
                 producer.cancel()
             }
         }
     } catch (e: Throwable) {
-        // Der Writer läuft je nach Engine erst nach der Rückkehr von respondBytesWriter.
-        // Deshalb wird der Producer hier nur im Fehlerfall beendet, sonst im Writer selbst.
+        // Depending on the engine, the writer only runs after respondBytesWriter returns.
+        // That is why the producer is stopped here only on failure, otherwise in the writer itself.
         producer.cancel()
         throw e
     }

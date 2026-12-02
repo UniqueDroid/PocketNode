@@ -30,10 +30,10 @@ class LiteRtMappingTest {
     @Test
     fun `history keeps order and drops the last user message`() {
         val plan = GenerationRequest(
-            listOf(system("S"), user("eins"), assistant("zwei"), user("drei"), assistant("vier"), user("fünf")),
+            listOf(system("S"), user("one"), assistant("two"), user("three"), assistant("four"), user("five")),
         ).toConversationPlan()
-        assertEquals(listOf(user("eins"), assistant("zwei"), user("drei"), assistant("vier")), plan.history)
-        assertEquals("fünf", plan.lastUserText)
+        assertEquals(listOf(user("one"), assistant("two"), user("three"), assistant("four")), plan.history)
+        assertEquals("five", plan.lastUserText)
     }
 
     @Test
@@ -46,7 +46,7 @@ class LiteRtMappingTest {
     fun `requests without sampling values get different seeds`() {
         val request = GenerationRequest(listOf(user("Hi")))
         val seeds = List(10) { request.toConversationPlan().sampler.seed }.toSet()
-        assertTrue(seeds.size > 1, "immer derselbe Seed: $seeds")
+        assertTrue(seeds.size > 1, "always the same seed: $seeds")
     }
 
     @Test
@@ -77,6 +77,6 @@ class LiteRtMappingTest {
     fun `every request gets a fresh seed`() {
         val request = GenerationRequest(listOf(user("Hi")), sampling = Sampling(temperature = 1.0))
         val seeds = List(10) { request.toConversationPlan().sampler.seed }.toSet()
-        assertTrue(seeds.size > 1, "immer derselbe Seed: $seeds")
+        assertTrue(seeds.size > 1, "always the same seed: $seeds")
     }
 }

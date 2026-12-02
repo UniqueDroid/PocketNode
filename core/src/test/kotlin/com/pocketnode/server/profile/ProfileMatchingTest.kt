@@ -98,20 +98,20 @@ class ProfileMatchingTest {
     @Test
     fun `a local profile of another device is ignored`() {
         val bundled = profile(pixel, bundledChoice)
-        // z. B. aus einer Sicherung eines anderen Telefons wiederhergestellt
+        // e.g. restored from a backup of another phone
         for (foreign in listOf(other, pixelSameSoc, pixel.copy(socModel = "Tensor G3"), pixel.copy(socManufacturer = "Samsung"))) {
             val local = profile(foreign, localDefault)
             val r = chooseProfile(pixel, local, listOf(bundled), "m.litertlm", 1)
-            assertEquals(ProfileSource.BUNDLED_DEVICE, r.source, "lokales Profil von $foreign")
+            assertEquals(ProfileSource.BUNDLED_DEVICE, r.source, "local profile of $foreign")
             assertEquals(bundledChoice, r.choice)
             val none = chooseProfile(pixel, local, emptyList(), "m.litertlm", 1)
-            assertEquals(ProfileSource.NONE, none.source, "lokales Profil von $foreign")
+            assertEquals(ProfileSource.NONE, none.source, "local profile of $foreign")
         }
     }
 
     @Test
     fun `the own local profile matches regardless of case and codename`() {
-        val local = profile(DeviceIdentity("GOOGLE", "pixel 7 pro", "anders", "google", "TENSOR G2"), localDefault)
+        val local = profile(DeviceIdentity("GOOGLE", "pixel 7 pro", "other", "google", "TENSOR G2"), localDefault)
         assertTrue(isOwnProfile(local.device, pixel))
         assertEquals(ProfileSource.MEASURED, chooseProfile(pixel, local, emptyList(), "m.litertlm", 1).source)
         assertFalse(isOwnProfile(other, pixel))

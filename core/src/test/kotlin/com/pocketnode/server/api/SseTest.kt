@@ -25,12 +25,12 @@ class SseTest {
     private fun streamBody(extra: String = "") =
         """{"model":"m1","stream":true,"messages":[{"role":"user","content":"Hi"}]$extra}"""
 
-    /** Zerlegt eine SSE-Antwort in die Nutzlasten ihrer `data:`-Zeilen. */
+    /** Splits an SSE response into the payloads of its `data:` lines. */
     private suspend fun HttpResponse.events(): List<String> {
         val text = bodyAsText()
-        assertTrue(text.endsWith("\n\n"), "Stream muss mit einer Leerzeile enden")
+        assertTrue(text.endsWith("\n\n"), "Stream must end with a blank line")
         return text.trimEnd().split("\n\n").map {
-            assertTrue(it.startsWith("data: "), "Unerwartete Zeile: $it")
+            assertTrue(it.startsWith("data: "), "Unexpected line: $it")
             it.removePrefix("data: ")
         }
     }

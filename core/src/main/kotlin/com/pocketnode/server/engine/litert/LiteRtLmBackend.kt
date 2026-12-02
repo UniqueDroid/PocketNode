@@ -17,15 +17,15 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 
 /**
- * Backend auf Basis von Google LiteRT-LM. Versucht die gewünschte Stufe (NPU → GPU → CPU) und fällt bei einem Fehler auf die nächste zurück,
- * außer beim strikten Laden für Messungen.
- * Alle Aufrufe in die Engine laufen auf [dispatcher], nie auf dem Aufrufer-Thread.
+ * Backend based on Google LiteRT-LM. Tries the requested tier (NPU → GPU → CPU) and falls back to the next one on failure,
+ * except for strict loading used by measurements.
+ * All calls into the engine run on [dispatcher], never on the caller's thread.
  */
 class LiteRtLmBackend(
     private val runtime: LiteRtRuntime = RealLiteRtRuntime,
     private val cacheDir: String? = null,
     private val maxTokens: Int? = null,
-    /** Ordner mit NPU-Bibliotheken des Herstellers. Nur wenn gesetzt, gilt die NPU als unterstützt. */
+    /** Directory with the vendor's NPU libraries. The NPU only counts as supported when this is set. */
     private val npuLibraryDir: String? = null,
     private val log: ServerLog = ServerLog.Stderr,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1),
@@ -34,7 +34,7 @@ class LiteRtLmBackend(
     override val supported: Set<Accelerator> =
         if (npuLibraryDir != null) setOf(Accelerator.CPU, Accelerator.GPU, Accelerator.NPU) else setOf(Accelerator.CPU, Accelerator.GPU)
 
-    /** maxTokens geht als maxOutputToken an die Engine. */
+    /** maxTokens is passed to the engine as maxOutputToken. */
     override val enforcesMaxTokens: Boolean = true
 
     @Volatile
@@ -44,7 +44,7 @@ class LiteRtLmBackend(
         withContext(dispatcher) {
             closeSession()
             val order = when {
-                // Für Messungen: genau dieser Beschleuniger, sonst Fehler.
+                // For measurements: exactly this accelerator, otherwise an error.
                 strict -> listOf(preferred)
                 preferred == Accelerator.CPU -> listOf(Accelerator.CPU)
                 preferred == Accelerator.NPU && npuLibraryDir != null -> listOf(Accelerator.NPU, Accelerator.GPU, Accelerator.CPU)
@@ -55,21 +55,21 @@ class LiteRtLmBackend(
                 try {
                     val opened = runtime.open(model.path, accelerator, cpuThreads, cacheDir, maxTokens, npuLibraryDir)
                     session = opened
-                    log.log(ServerLog.Level.INFO, "Modell '${model.id}' auf $accelerator geladen", null)
+                    log.log(ServerLog.Level.INFO, "Model '${model.id}' loaded on $accelerator", null)
                     return@withContext LoadedModel(model.id, accelerator, opened.contextTokens)
                 } catch (e: Throwable) {
                     lastError = e
                     if (accelerator != order.last()) {
-                        log.log(ServerLog.Level.WARN, "$accelerator nicht nutzbar für '${model.id}', versuche die nächste Stufe", e)
+                        log.log(ServerLog.Level.WARN, "$accelerator not usable for '${model.id}', trying the next tier", e)
                     }
                 }
             }
-            if (strict) throw IllegalStateException("Modell '${model.id}' ließ sich auf $preferred nicht laden", lastError)
-            throw IllegalStateException("Modell '${model.id}' ließ sich auch auf der CPU nicht laden", lastError)
+            if (strict) throw IllegalStateException("Model '${model.id}' could not be loaded on $preferred", lastError)
+            throw IllegalStateException("Model '${model.id}' could not be loaded on the CPU either", lastError)
         }
 
     override fun generate(request: GenerationRequest): Flow<GenerationEvent> = flow {
-        val active = session ?: throw IllegalStateException("Kein Modell geladen")
+        val active = session ?: throw IllegalStateException("No model loaded")
         val plan = request.toConversationPlan()
         var usage: Usage? = null
         var chunks = 0

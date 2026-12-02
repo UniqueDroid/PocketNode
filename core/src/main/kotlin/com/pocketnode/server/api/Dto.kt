@@ -7,14 +7,14 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 
-/** Gemeinsame JSON-Konfiguration der API: unbekannte Felder ignorieren, `null`-Felder weglassen. */
+/** Shared JSON configuration of the API: ignore unknown fields, omit `null` fields. */
 val ApiJson: Json = Json {
     ignoreUnknownKeys = true
     encodeDefaults = true
     explicitNulls = false
 }
 
-// ---- Anfrage ----
+// ---- Request ----
 
 @Serializable
 data class ChatCompletionRequest(
@@ -26,7 +26,7 @@ data class ChatCompletionRequest(
     val temperature: Double? = null,
     @SerialName("top_p") val topP: Double? = null,
     @SerialName("top_k") val topK: Int? = null,
-    /** String oder Array von Strings. */
+    /** String or array of strings. */
     val stop: JsonElement? = null,
     val n: Int? = null,
     val tools: JsonElement? = null,
@@ -39,7 +39,7 @@ data class MessageDto(val role: String, val content: JsonElement? = null)
 @Serializable
 data class StreamOptions(@SerialName("include_usage") val includeUsage: Boolean = false)
 
-// ---- Antwort ----
+// ---- Response ----
 
 @Serializable
 data class ChatCompletionResponse(
@@ -101,7 +101,7 @@ data class ModelItem(
 
 @Serializable
 data class HealthResponse(
-    /** `ok`, `loading`, `no_model` oder `unavailable`. */
+    /** `ok`, `loading`, `no_model` or `unavailable`. */
     val status: String,
     val model: String? = null,
     val accelerator: String? = null,
@@ -112,7 +112,7 @@ data class HealthResponse(
     /** Heat guard action: `admit`, `reject_new` or `abort_running`. Independent of [status]. */
     val heat: String = "admit",
     val version: String,
-    /** Herkunft der Engine-Einstellungen: `bundled`, `measured`, `none` oder `optimizing`. */
+    /** Origin of the engine settings: `bundled`, `measured`, `none` or `optimizing`. */
     val profile: String? = null,
 )
 
@@ -122,7 +122,7 @@ data class ErrorBody(val error: ErrorDetail)
 @Serializable
 data class ErrorDetail(val message: String, val type: String, val code: String)
 
-// ---- Umrechnung ----
+// ---- Conversion ----
 
 fun FinishReason.wireName(): String = when (this) {
     FinishReason.STOP -> "stop"

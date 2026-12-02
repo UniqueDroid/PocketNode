@@ -16,8 +16,8 @@ import com.pocketnode.server.engine.InMemoryModelCatalog
 import com.pocketnode.server.engine.ModelFile
 
 /**
- * Desktop-Lauf. Ohne `POCKETNODE_MODELS_DIR` mit dem FakeBackend, mit der Variable mit LiteRT-LM auf der CPU
- * und den `.litertlm`-Dateien aus diesem Ordner. LiteRT-LM 0.20.0 braucht dafür JDK 25.
+ * Desktop run. Without `POCKETNODE_MODELS_DIR` it uses the FakeBackend; with the variable set it uses LiteRT-LM
+ * on the CPU and the `.litertlm` files from that directory. LiteRT-LM 0.20.0 needs JDK 25 for this.
  */
 fun main() {
     val port = System.getenv("POCKETNODE_PORT")?.toIntOrNull() ?: 8080

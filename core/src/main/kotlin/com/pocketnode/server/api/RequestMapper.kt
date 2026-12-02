@@ -12,7 +12,7 @@ import kotlinx.serialization.json.JsonPrimitive
 
 private const val MAX_STOP_SEQUENCES = 4
 
-/** Prüft die Anfrage und übersetzt sie für die Engine. Wirft [ApiError] mit Status 400. */
+/** Validates the request and translates it for the engine. Throws [ApiError] with status 400. */
 fun ChatCompletionRequest.toGenerationRequest(): GenerationRequest {
     if (messages.isEmpty()) {
         throw ApiError.badRequest("messages_required", "'messages' muss mindestens eine Nachricht enthalten")
@@ -49,7 +49,7 @@ fun ChatCompletionRequest.toGenerationRequest(): GenerationRequest {
 }
 
 private fun String.toRole(): Role = when (this) {
-    // Neuere OpenAI-SDKs senden "developer" statt "system".
+    // Newer OpenAI SDKs send "developer" instead of "system".
     "system", "developer" -> Role.SYSTEM
     "user" -> Role.USER
     "assistant" -> Role.ASSISTANT

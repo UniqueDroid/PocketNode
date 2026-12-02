@@ -26,7 +26,7 @@ class ModelFileNamesTest {
     fun `non https or non litertlm urls are rejected`() {
         assertNull(modelFileNameFromUrl("http://huggingface.co/x/resolve/main/model.litertlm"))
         assertNull(modelFileNameFromUrl("https://huggingface.co/x/resolve/main/model.task"))
-        assertNull(modelFileNameFromUrl("kein link"))
+        assertNull(modelFileNameFromUrl("not a link"))
         assertNull(modelFileNameFromUrl("https://huggingface.co/.litertlm"))
         assertNull(modelFileNameFromUrl("https://huggingface.co/"))
     }

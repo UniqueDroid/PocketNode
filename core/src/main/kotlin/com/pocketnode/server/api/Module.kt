@@ -30,20 +30,20 @@ import kotlinx.io.readByteArray
 import kotlinx.serialization.encodeToString
 import java.util.UUID
 
-/** Alles, was die API von außen braucht. Die Lambdas werden bei jeder Anfrage neu gelesen. */
+/** Everything the API needs from the outside. The lambdas are re-read on every request. */
 class ApiDeps(
     val engine: EngineManager,
     val catalog: ModelCatalog,
-    /** `null` schaltet die Auth ab. */
+    /** `null` turns auth off. */
     val apiKey: () -> String?,
-    /** Wird beim Start des Servers gelesen. Eine Änderung braucht einen Neustart des Servers. */
+    /** Read when the server starts. A change needs a server restart. */
     val corsEnabled: () -> Boolean = { false },
     val thermal: () -> String? = { null },
     val version: String = "0.1.0",
-    /** So lange darf ein einzelnes Stream-Event auf einen Client warten, der nicht liest. */
+    /** How long a single stream event may wait for a client that is not reading. */
     val streamWriteTimeoutMs: Long = 30_000,
     val log: ServerLog = ServerLog.Stderr,
-    /** Herkunft der Engine-Einstellungen für `/health`. Während einer Messung meldet `/health` `optimizing`. */
+    /** Origin of the engine settings for `/health`. During a measurement `/health` reports `optimizing`. */
     val profile: () -> String? = { null },
     /** Battery temperature in °C for `/health`; `null` when unknown. */
     val batteryC: () -> Double? = { null },
@@ -51,7 +51,7 @@ class ApiDeps(
     val heat: () -> String = { "admit" },
 )
 
-/** Größte erlaubte Anfrage in Bytes. */
+/** Largest allowed request in bytes. */
 const val MAX_BODY_BYTES: Long = 4L * 1024 * 1024
 
 fun Application.pocketNodeModule(deps: ApiDeps) {
@@ -64,8 +64,8 @@ fun Application.pocketNodeModule(deps: ApiDeps) {
             allowMethod(HttpMethod.Options)
         }
     }
-    // Trennt der Client die Verbindung, wird der Aufruf abgebrochen: Wartende geben ihren Platz frei,
-    // eine laufende Generierung stoppt.
+    // If the client disconnects, the call is cancelled: waiting requests give up their place,
+    // a running generation stops.
     install(HttpRequestLifecycle) {
         cancelCallOnClose = true
     }
@@ -74,7 +74,7 @@ fun Application.pocketNodeModule(deps: ApiDeps) {
             if (cause is CancellationException) throw cause
             val error = cause.toApiError()
             if (error.code == "internal_error" || error.code == "model_load_failed") {
-                deps.log.log(ServerLog.Level.ERROR, "Fehler bei ${call.request.local.uri}: ${error.code}", cause)
+                deps.log.log(ServerLog.Level.ERROR, "Error at ${call.request.local.uri}: ${error.code}", cause)
             }
             call.respondError(error)
         }
@@ -91,7 +91,7 @@ fun Application.pocketNodeModule(deps: ApiDeps) {
         get("/health") {
             val state = deps.engine.state.value
             val status = when {
-                // Während einer Messung werden Anfragen abgewiesen; geladene Modelle gehören der Messung.
+                // During a measurement requests are rejected; loaded models belong to the measurement.
                 state.optimizing -> "unavailable"
                 state.loading != null -> "loading"
                 state.loaded != null -> "ok"
@@ -114,7 +114,7 @@ fun Application.pocketNodeModule(deps: ApiDeps) {
             )
         }
         route("/v1") {
-            // Gilt für jede Route in diesem Block. Neue Routen unter /v1 sind damit automatisch geschützt.
+            // Applies to every route in this block. New routes under /v1 are therefore protected automatically.
             install(
                 createRouteScopedPlugin("PocketNodeAuth") {
                     onCall { call -> deps.requireAuth(call) }
@@ -179,7 +179,7 @@ private fun ApiDeps.requireAuth(call: ApplicationCall) {
     }
 }
 
-/** Liest den Body als Text und bricht bei mehr als [MAX_BODY_BYTES] mit 413 ab. */
+/** Reads the body as text and aborts with 413 if it exceeds [MAX_BODY_BYTES]. */
 private suspend fun ApplicationCall.readLimitedBody(): String {
     fun tooLarge(): Nothing = throw ApiError(
         413, "invalid_request_error", "request_too_large", "Die Anfrage ist größer als ${MAX_BODY_BYTES / (1024 * 1024)} MiB",

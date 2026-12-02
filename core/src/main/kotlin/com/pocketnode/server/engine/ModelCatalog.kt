@@ -1,6 +1,6 @@
 package com.pocketnode.server.engine
 
-/** Die installierten Modelle. Die Android-App liefert in Stufe 2 eine Variante, die den Modellordner liest. */
+/** The installed models. In stage 2 the Android app provides a variant that reads the model directory. */
 interface ModelCatalog {
     fun list(): List<ModelFile>
     fun find(id: String): ModelFile?

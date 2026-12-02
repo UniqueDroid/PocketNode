@@ -26,7 +26,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
-/** Test-Runtime: zeichnet Aufrufe auf und kann pro Beschleuniger beim Öffnen werfen. */
+/** Test runtime: records calls and can throw on open per accelerator. */
 private class FakeRuntime(
     val failOn: Set<Accelerator> = emptySet(),
     val chunks: List<String> = listOf("Hal", "lo"),
@@ -47,7 +47,7 @@ private class FakeRuntime(
     ): LiteRtSession {
         opened += modelPath to accelerator
         npuDirs += npuLibraryDir
-        if (accelerator in failOn) throw IllegalStateException("$accelerator absichtlich kaputt")
+        if (accelerator in failOn) throw IllegalStateException("$accelerator intentionally broken")
         return FakeSession(this).also { sessions += it }
     }
 }

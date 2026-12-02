@@ -3,9 +3,9 @@ package com.pocketnode.server.api
 import java.security.MessageDigest
 
 /**
- * Prüft einen `Authorization`-Header gegen den erwarteten API-Key.
- * Das Schema `Bearer` wird ohne Beachtung der Großschreibung erkannt,
- * der Key selbst wird exakt und in konstanter Zeit verglichen.
+ * Checks an `Authorization` header against the expected API key.
+ * The `Bearer` scheme is matched case-insensitively;
+ * the key itself is compared exactly and in constant time.
  */
 fun checkBearer(header: String?, expected: String): Boolean {
     if (header == null || expected.isEmpty()) return false

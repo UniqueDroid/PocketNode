@@ -5,7 +5,7 @@ import java.net.URI
 const val MODEL_EXTENSION = ".litertlm"
 private const val GIB = 1024L * 1024 * 1024
 
-/** Nur der letzte Pfadbestandteil; ".." und Zeichen außerhalb [A-Za-z0-9._-] werden zu "_". */
+/** Only the last path component; ".." and characters outside [A-Za-z0-9._-] become "_". */
 fun sanitizeModelFileName(name: String): String =
     name.substringAfterLast('/').substringAfterLast('\\')
         .replace(Regex("[^A-Za-z0-9._-]"), "_")
@@ -13,7 +13,7 @@ fun sanitizeModelFileName(name: String): String =
         .replace(Regex("_+"), "_")
         .trim('_')
 
-/** Dateiname aus einer https-URL (ohne Query), oder null, wenn keine https-URL oder kein ".litertlm". */
+/** File name from an https URL (without query), or null if it is not an https URL or not ".litertlm". */
 fun modelFileNameFromUrl(url: String): String? {
     val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return null
     if (!uri.scheme.equals("https", ignoreCase = true) || uri.host.isNullOrBlank()) return null
@@ -21,13 +21,13 @@ fun modelFileNameFromUrl(url: String): String? {
     return name.takeIf { it.endsWith(MODEL_EXTENSION, ignoreCase = true) && it.length > MODEL_EXTENSION.length }
 }
 
-/** true, wenn nach dem Download noch 1 GiB frei bleibt. Unbekannte Größe (−1) zählt als passend. */
+/** true if 1 GiB is still free after the download. Unknown size (−1) counts as fitting. */
 fun hasSpaceFor(downloadBytes: Long, freeBytes: Long): Boolean =
     downloadBytes < 0 || freeBytes - downloadBytes >= GIB
 
 /**
- * Hugging Face zeigt im Browser `…/blob/…`; das liefert eine Webseite. `…/resolve/…` liefert die Datei.
- * Andere Hosts bleiben unverändert.
+ * Hugging Face shows `…/blob/…` in the browser; that returns a web page. `…/resolve/…` returns the file.
+ * Other hosts stay unchanged.
  */
 fun normalizeModelUrl(url: String): String {
     val trimmed = url.trim()
@@ -36,7 +36,7 @@ fun normalizeModelUrl(url: String): String {
     return trimmed.replaceFirst(Regex("^(https://[^/]+/[^/]+/[^/]+)/blob/"), "$1/resolve/")
 }
 
-/** true, wenn der Dateianfang wie eine Webseite aussieht (Fehlerseite, Login, falscher Link). */
+/** true if the start of the file looks like a web page (error page, login, wrong link). */
 fun looksLikeHtml(head: ByteArray): Boolean {
     val text = String(head, Charsets.UTF_8).trimStart('﻿', ' ', '\t', '\r', '\n').take(15).lowercase()
     return text.startsWith("<!doctype html") || text.startsWith("<html") || text.startsWith("<head") || text.startsWith("<!--")

@@ -1,6 +1,6 @@
 package com.pocketnode.server.api
 
-/** Protokoll des Servers. Auf dem Desktop geht es nach stderr, in der App nach Logcat und in die Ereignisliste. */
+/** The server's log. On the desktop it goes to stderr; in the app it goes to Logcat and the event list. */
 fun interface ServerLog {
     fun log(level: Level, message: String, error: Throwable?)
 

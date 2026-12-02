@@ -18,8 +18,9 @@ import kotlinx.coroutines.delay
 import java.io.File
 
 /**
- * Fester Mess-Prompt mit etwa 256 Eingabe-Token. Bleibt unverändert, damit Messungen
- * verschiedener Geräte und Versionen vergleichbar sind.
+ * Fixed benchmark prompt with about 256 input tokens. It stays unchanged so that measurements
+ * from different devices and versions remain comparable. The text is intentionally German (it is
+ * model input, not code documentation), so it must not be translated.
  */
 val BENCHMARK_PROMPT: String = """
     Lies den folgenden Text aufmerksam und fasse ihn anschließend in drei kurzen Sätzen auf Deutsch zusammen.
@@ -38,10 +39,10 @@ val BENCHMARK_PROMPT: String = """
     Frachter und Segelboote vorbeiziehen.
 """.trimIndent()
 
-/** Ausgabe-Token je Messlauf. */
+/** Output tokens per measurement run. */
 private const val BENCHMARK_MAX_TOKENS = 64
 
-/** Höchstlänge eines gespeicherten Fehlertexts. */
+/** Maximum length of a stored error text. */
 private const val MAX_ERROR_LENGTH = 200
 
 private const val MIB = 1024L * 1024
@@ -54,50 +55,50 @@ private val BENCHMARK_REQUEST = GenerationRequest(
     sampling = Sampling(topK = 1),
 )
 
-/** Ersatz, wenn das Backend keine Token-Zahl der Eingabe meldet: Wörter des Mess-Prompts. */
+/** Fallback when the backend reports no input token count: words of the benchmark prompt. */
 private val ESTIMATED_PROMPT_TOKENS = BENCHMARK_PROMPT.split(Regex("\\s+")).count(String::isNotBlank)
 
-/** Fortschritt: Kandidat [index] (ab 1) von [total]. */
+/** Progress: candidate [index] (starting at 1) of [total]. */
 data class OptimizationProgress(val index: Int, val total: Int, val candidate: Candidate)
 
-/** Ausgang von [EngineOptimizer.optimize]. Ein Abbruch durch den Nutzer ist eine CancellationException. */
+/** Outcome of [EngineOptimizer.optimize]. A cancellation by the user is a CancellationException. */
 sealed interface OptimizationResult {
-    /** Ein Gewinner steht fest: [ModelMeasurement.choice] ist gesetzt. */
+    /** A winner has been determined: [ModelMeasurement.choice] is set. */
     data class Done(val measurement: ModelMeasurement) : OptimizationResult
 
-    /** Kein Kandidat lieferte ein brauchbares Ergebnis: [ModelMeasurement.choice] ist `null`. */
+    /** No candidate produced a usable result: [ModelMeasurement.choice] is `null`. */
     data class AllFailed(val measurement: ModelMeasurement) : OptimizationResult
 
-    /** Das Gerät kühlte nicht rechtzeitig ab. [partial] enthält die bis dahin gesammelten Ergebnisse. */
+    /** The device did not cool down in time. [partial] holds the results collected until then. */
     data class TooWarm(val partial: List<CandidateResult>) : OptimizationResult
 }
 
 /**
- * Misst für ein Modell jeden Kandidaten nacheinander (Laden, Aufwärmlauf, Messlauf, Entladen)
- * und wählt mit [pickWinner] den Gewinner. Läuft komplett in [EngineManager.exclusive];
- * Anfragen werden währenddessen abgewiesen.
+ * Measures every candidate for a model one after another (load, warm-up run, measurement run, unload)
+ * and picks the winner with [pickWinner]. Runs entirely inside [EngineManager.exclusive];
+ * requests are rejected in the meantime.
  */
 class EngineOptimizer(
     private val engine: EngineManager,
     private val thermal: () -> ThermalLevel,
-    /** Freier Arbeitsspeicher in Bytes; `null` schaltet Speicherprüfung und -messung ab. */
+    /** Free memory in bytes; `null` turns off the memory check and measurement. */
     private val availableMemoryBytes: () -> Long?,
     private val litertlmVersion: String,
-    /** Heutiges Datum im ISO-Format, z. B. "2026-11-30". */
+    /** Today's date in ISO format, e.g. "2026-11-30". */
     private val today: () -> String,
     private val nanoTime: () -> Long = System::nanoTime,
     private val thermalPollMs: Long = 5_000,
     private val thermalMaxWaitMs: Long = 120_000,
 ) {
-    /** Ergebnis eines Kandidaten plus Speicherzuwachs beim Laden, falls gemessen. */
+    /** Result of a candidate plus memory growth on load, if measured. */
     private class Measured(val result: CandidateResult, val growthBytes: Long?)
 
-    /** Raten eines Messlaufs; `null`, wenn sie sich nicht bestimmen ließen. */
+    /** Rates of a measurement run; `null` if they could not be determined. */
     private class Rates(val prefillTps: Double?, val decodeTps: Double?)
 
     /**
-     * Misst [candidates] in dieser Reihenfolge. [unavailable] wird unverändert in das Ergebnis übernommen.
-     * [onProgress] meldet vor jedem Kandidaten, welcher gerade dran ist.
+     * Measures [candidates] in this order. [unavailable] is carried into the result unchanged.
+     * [onProgress] reports before each candidate which one is up.
      */
     suspend fun optimize(
         model: ModelFile,
@@ -105,7 +106,7 @@ class EngineOptimizer(
         unavailable: List<CandidateResult>,
         onProgress: (OptimizationProgress) -> Unit,
     ): OptimizationResult = engine.exclusive { backend ->
-        // Nur das übergebene Backend benutzen: Die Sperre der Engine ist nicht wiedereintrittsfähig.
+        // Use only the backend passed in: the engine's lock is not reentrant.
         val measured = mutableListOf<Measured>()
         for ((i, candidate) in candidates.withIndex()) {
             onProgress(OptimizationProgress(i + 1, candidates.size, candidate))
@@ -128,7 +129,7 @@ class EngineOptimizer(
         if (measurement.choice != null) OptimizationResult.Done(measurement) else OptimizationResult.AllFailed(measurement)
     }
 
-    /** Wartet, bis die Thermik unter [ThermalLevel.MODERATE] liegt. `false`, wenn das nicht rechtzeitig geschieht. */
+    /** Waits until the thermal level is below [ThermalLevel.MODERATE]. `false` if that does not happen in time. */
     private suspend fun awaitCoolDown(): Boolean {
         var waited = 0L
         while (thermal() >= ThermalLevel.MODERATE) {
@@ -140,7 +141,7 @@ class EngineOptimizer(
     }
 
     private suspend fun measure(backend: InferenceBackend, model: ModelFile, candidate: Candidate): Measured {
-        // Die Thread-Zahl ist nur für die CPU ein Messmerkmal.
+        // The thread count is only a measurement dimension for the CPU.
         val threads = candidate.cpuThreads.takeIf { candidate.accelerator == Accelerator.CPU }
         val freeBefore = availableMemoryBytes()
         val required = requiredMemoryBytes(model)
@@ -157,7 +158,7 @@ class EngineOptimizer(
             loadMs = (nanoTime() - start) / NANOS_PER_MS
             val freeAfter = availableMemoryBytes()
             growth = if (freeBefore != null && freeAfter != null) freeBefore - freeAfter else null
-            benchmarkRun(backend) // Aufwärmen (Kernel-Caches), zählt nicht.
+            benchmarkRun(backend) // Warm-up (kernel caches), does not count.
             val rates = benchmarkRun(backend)
             if (rates.decodeTps != null) {
                 Measured(
@@ -184,7 +185,7 @@ class EngineOptimizer(
         null,
     )
 
-    /** Ein Lauf mit dem Mess-Prompt. Zeit bis zum ersten Token = Prefill, Rest = Decode. */
+    /** One run with the benchmark prompt. Time to the first token = prefill, the rest = decode. */
     private suspend fun benchmarkRun(backend: InferenceBackend): Rates {
         val limit = if (backend.enforcesMaxTokens) null else BENCHMARK_MAX_TOKENS
         var tokens = 0
@@ -213,14 +214,14 @@ class EngineOptimizer(
         )
     }
 
-    /** Entlädt den Kandidaten vor dem nächsten. Ein Fehler dabei verhindert die weiteren Messungen nicht. */
+    /** Unloads the candidate before the next one. A failure here does not prevent further measurements. */
     private suspend fun unloadQuietly(backend: InferenceBackend) {
         try {
             backend.unload()
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            // Die Engine entlädt am Ende von exclusive ohnehin noch einmal.
+            // The engine unloads once more at the end of exclusive anyway.
         }
     }
 }
@@ -232,21 +233,21 @@ private val IPV6 = Regex("""(?<![\w.])[0-9A-Fa-f]*(?::[0-9A-Fa-f]*){2,7}(?:%\w+)
 private val PATH = Regex("""/[^\s'"`,;:()\[\]{}<>]+""")
 private val REPEATED_ELLIPSIS = Regex("…{2,}")
 
-/** Schutz vor Ursachen-Schleifen und sehr tiefen Ketten. */
+/** Guard against cause loops and very deep chains. */
 private const val MAX_CAUSE_DEPTH = 16
 
 /**
- * Kurzer Fehlertext für das Profil: Klassenname und Meldung der eigentlichen Ursache (innerste in der
- * cause-Kette, z. B. der Fehler der Engine unter der Hülle von LiteRtLmBackend), ohne Pfade und IP-Adressen,
- * höchstens [MAX_ERROR_LENGTH] Zeichen. Hat die innerste Ursache keine Meldung, gilt die nächste äußere.
- * Das Profil wird geteilt und darf nichts davon verraten.
+ * Short error text for the profile: class name and message of the actual cause (the innermost one in the
+ * cause chain, e.g. the engine error beneath the LiteRtLmBackend wrapper), without paths and IP addresses,
+ * at most [MAX_ERROR_LENGTH] characters. If the innermost cause has no message, the next outer one is used.
+ * The profile is shared and must not reveal any of that.
  */
 internal fun errorText(e: Throwable): String {
     val chain = generateSequence(e) { it.cause }.take(MAX_CAUSE_DEPTH).distinct().toList()
     val root = chain.last()
     val name = root::class.simpleName ?: "Error"
     val rawMessage = chain.asReversed().firstNotNullOfOrNull { it.message?.takeIf(String::isNotBlank) }
-    // IPv4 zuerst: Sonst bliebe von einer IPv4-gemappten IPv6-Adresse (::ffff:a.b.c.d) ein Teil stehen.
+    // IPv4 first: otherwise part of an IPv4-mapped IPv6 address (::ffff:a.b.c.d) would remain.
     val message = rawMessage
         ?.replace(IPV4, "…")
         ?.replace(IPV6, "…")

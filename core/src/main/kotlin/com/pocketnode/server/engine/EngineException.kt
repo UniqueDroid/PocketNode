@@ -7,7 +7,7 @@ sealed class EngineException(message: String, cause: Throwable? = null) : Except
     class ModelNotFound(val modelId: String) :
         EngineException("Das Modell '$modelId' ist nicht installiert")
 
-    /** Ein anderes Modell wurde verlangt, der automatische Wechsel ist aber abgeschaltet. */
+    /** A different model was requested, but automatic switching is turned off. */
     class ModelNotLoaded(val modelId: String) :
         EngineException("Das Modell '$modelId' ist nicht geladen und der automatische Modellwechsel ist abgeschaltet")
 
@@ -26,7 +26,7 @@ sealed class EngineException(message: String, cause: Throwable? = null) : Except
     class TooHot(val retryAfterSeconds: Int) :
         EngineException("Das Gerät ist zu heiß")
 
-    /** Die Engine wird gerade gemessen (Geräteprofil). Anfragen werden bis zum Ende abgewiesen. */
+    /** The engine is currently being measured (device profile). Requests are rejected until it finishes. */
     class Optimizing(val retryAfterSeconds: Int = 30) :
         EngineException("Die Engine wird gerade für dieses Gerät optimiert")
 

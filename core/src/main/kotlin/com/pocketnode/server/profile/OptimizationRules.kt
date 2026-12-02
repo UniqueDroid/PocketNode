@@ -3,7 +3,7 @@ package com.pocketnode.server.profile
 import com.pocketnode.server.engine.Accelerator
 import com.pocketnode.server.hardware.recommendedThreads
 
-/** Ein zu messender Kandidat: Beschleuniger und (für die CPU relevante) Thread-Zahl. */
+/** A candidate to measure: accelerator and (relevant for the CPU) thread count. */
 data class Candidate(val accelerator: Accelerator, val cpuThreads: Int)
 
 private const val NPU_TOLERANCE = 0.9
@@ -11,13 +11,13 @@ private const val GPU_OVER_CPU_TOLERANCE = 0.97
 private const val DEFAULT_THREADS = 4
 private const val MAX_THREAD_OPTION = 8
 
-/** Typische Anfrage eines Agenten (Systemprompt, Verlauf, Tools): so viele Token rein … */
+/** Typical agent request (system prompt, history, tools): this many tokens in … */
 const val REFERENCE_PROMPT_TOKENS = 1500
 
-/** … und so viele Token Antwort. */
+/** … and this many tokens of answer. */
 const val REFERENCE_ANSWER_TOKENS = 300
 
-/** Sekunden für die typische Anfrage, oder null ohne gelungene Prefill- und Decode-Messung. Für die Anzeige. */
+/** Seconds for the typical request, or null without a successful prefill and decode measurement. For display. */
 fun typicalRequestSeconds(r: CandidateResult): Double? {
     if (r.outcome != CandidateOutcome.OK) return null
     val prefill = r.prefillTps?.takeIf { it > 0 } ?: return null
@@ -26,16 +26,16 @@ fun typicalRequestSeconds(r: CandidateResult): Double? {
 }
 
 /**
- * Wählt aus den Messergebnissen eines Modells die beste Einstellung. Maßstab ist die Gesamtzeit einer
- * typischen Anfrage ([REFERENCE_PROMPT_TOKENS] lesen, [REFERENCE_ANSWER_TOKENS] schreiben). Fehlt bei einem
- * gelungenen Ergebnis die Prefill-Rate, zählt für alle nur die Schreibzeit. Die NPU gewinnt, wenn ihr Tempo
- * höchstens 10 % unter dem Schnellsten liegt; die GPU schlägt die CPU schon ab 97 % deren Tempo.
- * Ohne gelungenes Ergebnis gibt es keinen Gewinner.
+ * Picks the best setting from a model's measurement results. The yardstick is the total time of a
+ * typical request ([REFERENCE_PROMPT_TOKENS] read, [REFERENCE_ANSWER_TOKENS] written). If a successful
+ * result lacks the prefill rate, only the write time counts for all. The NPU wins if its speed is at
+ * most 10 % below the fastest; the GPU beats the CPU from 97 % of its speed.
+ * Without a successful result there is no winner.
  */
 fun pickWinner(results: List<CandidateResult>, memoryFactor: Double): EngineChoice? {
     val ok = results.filter { it.outcome == CandidateOutcome.OK && it.decodeTps != null && it.decodeTps > 0 }
     val withPrefill = ok.all { it.prefillTps != null && it.prefillTps > 0 }
-    // Tempo = 1 / Zeit der Referenzanfrage; größer ist besser.
+    // Speed = 1 / time of the reference request; larger is better.
     fun speed(r: CandidateResult): Double {
         val write = REFERENCE_ANSWER_TOKENS / r.decodeTps!!
         val read = if (withPrefill) REFERENCE_PROMPT_TOKENS / r.prefillTps!! else 0.0
@@ -57,13 +57,13 @@ fun pickWinner(results: List<CandidateResult>, memoryFactor: Double): EngineChoi
 }
 
 /**
- * Leitet die Gerätevorgabe aus den Messungen ab: Beschleuniger nach Mehrheit (bei Gleichstand gewinnt
- * die jüngste Messung), Speicheranteil als Maximum, Threads aus der jüngsten CPU-Messung.
- * Ein Modell, dessen Beschleuniger X wegen Speichermangels ausfiel und das deshalb anders gewann,
- * stimmt nicht gegen X, wenn ein anderes Modell X als Gewinner zeigt.
+ * Derives the device default from the measurements: accelerator by majority (on a tie the most recent
+ * measurement wins), memory share as the maximum, threads from the most recent CPU measurement.
+ * A model whose accelerator X failed for lack of memory and which therefore won with something else
+ * does not vote against X if another model shows X as the winner.
  */
 fun deriveDefault(models: List<ModelMeasurement>): EngineChoice? {
-    // Älteste zuerst; gleiche Zeitstempel behalten die Listenreihenfolge.
+    // Oldest first; equal timestamps keep the list order.
     val ordered = models.withIndex().sortedWith(compareBy({ it.value.measuredOn }, { it.index })).map { it.value }
     val voters = ordered.filter { it.choice != null }
     if (voters.isEmpty()) return null
@@ -91,8 +91,8 @@ private fun CandidateResult.isOkCpu() =
     accelerator == Accelerator.CPU && outcome == CandidateOutcome.OK && cpuThreads != null
 
 /**
- * Speicheranteil aus dem gemessenen Zuwachs im Verhältnis zur Modellgröße, zwischen [MIN_MEMORY_FACTOR] und
- * [MAX_MEMORY_FACTOR]: Ein Profil mit größerem Faktor würde beim Einlesen verworfen.
+ * Memory share from the measured growth relative to the model size, between [MIN_MEMORY_FACTOR] and
+ * [MAX_MEMORY_FACTOR]: a profile with a larger factor would be discarded on reading.
  */
 fun memoryFactor(growthBytes: Long, sizeBytes: Long): Double {
     if (sizeBytes <= 0) return MIN_MEMORY_FACTOR
@@ -114,7 +114,7 @@ fun cpuThreadOptions(maxFreqKhz: List<Long>): List<Int> {
         .sorted()
 }
 
-/** Alle zu messenden Kandidaten: je Thread-Option eine CPU, dazu GPU und NPU, falls vorhanden. */
+/** All candidates to measure: one CPU per thread option, plus GPU and NPU if present. */
 fun candidates(gpuAvailable: Boolean, npuAvailable: Boolean, threadOptions: List<Int>): List<Candidate> {
     val threads = threadOptions.ifEmpty { listOf(1) }
     val cpu = threads.map { Candidate(Accelerator.CPU, it) }
@@ -123,21 +123,21 @@ fun candidates(gpuAvailable: Boolean, npuAvailable: Boolean, threadOptions: List
     return cpu + gpu + npu
 }
 
-/** UNAVAILABLE-Einträge für Beschleuniger, die nicht gemessen werden können. */
+/** UNAVAILABLE entries for accelerators that cannot be measured. */
 fun unavailableResults(gpuAvailable: Boolean, npuAvailable: Boolean): List<CandidateResult> = buildList {
     if (!gpuAvailable) add(CandidateResult(Accelerator.GPU, null, CandidateOutcome.UNAVAILABLE, error = CandidateErrors.GPU_UNAVAILABLE))
     if (!npuAvailable) add(CandidateResult(Accelerator.NPU, null, CandidateOutcome.UNAVAILABLE, error = CandidateErrors.NPU_LIBRARIES_MISSING))
 }
 
-/** Ausgang eines Optimierungsversuchs. */
+/** Outcome of an optimization attempt. */
 enum class AttemptOutcome { CANCELLED, TOO_WARM, INTERRUPTED, ALL_FAILED, SUCCESS }
 
-/** Letzter Versuch und wie viele es bisher waren. */
+/** Last attempt and how many there have been so far. */
 data class AttemptRecord(val outcome: AttemptOutcome, val attempts: Int)
 
 const val MAX_AUTO_ATTEMPTS = 3
 
-/** Ob die automatische Optimierung (noch) laufen soll: nur ohne Versuch oder nach Hitze/Unterbrechung, höchstens 3-mal. */
+/** Whether automatic optimization should (still) run: only without an attempt or after heat/interruption, at most 3 times. */
 fun autoOptimizationDue(record: AttemptRecord?): Boolean {
     if (record == null) return true
     return when (record.outcome) {
@@ -146,7 +146,7 @@ fun autoOptimizationDue(record: AttemptRecord?): Boolean {
     }
 }
 
-/** Ob sich Haupt- oder Nebenversion unterscheiden. Nicht lesbare Versionen gelten als verschieden, wenn sie nicht gleich sind. */
+/** Whether the major or minor version differs. Unparseable versions count as different unless they are equal. */
 fun litertlmVersionDiffers(measured: String, current: String): Boolean {
     fun majorMinor(v: String): Pair<Int, Int>? {
         val parts = v.trim().split('.')
@@ -159,7 +159,7 @@ fun litertlmVersionDiffers(measured: String, current: String): Boolean {
     return if (a == null || b == null) measured != current else a != b
 }
 
-/** Fügt eine Messung ein (ersetzt den Eintrag gleichen Namens und gleicher Größe) und berechnet die Vorgabe neu. */
+/** Inserts a measurement (replacing the entry with the same name and size) and recomputes the default. */
 fun withMeasurement(profile: TaskProfile?, measurement: ModelMeasurement): TaskProfile {
     val existing = profile?.models.orEmpty()
     val index = existing.indexOfFirst { it.modelName == measurement.modelName && it.sizeBytes == measurement.sizeBytes }

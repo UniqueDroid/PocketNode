@@ -178,7 +178,7 @@ class ModuleTest {
     fun `invalid json returns 400 invalid_json`() = ApiFixture().run {
         client.post("/v1/chat/completions") { chat("""{"messages": [""") }
             .assertError(400, "invalid_request_error", "invalid_json")
-        client.post("/v1/chat/completions") { chat("""{"messages":"kein array"}""") }
+        client.post("/v1/chat/completions") { chat("""{"messages":"not an array"}""") }
             .assertError(400, "invalid_request_error", "invalid_json")
         client.post("/v1/chat/completions") { chat("""[1,2,3]""") }
             .assertError(400, "invalid_request_error", "invalid_json")
@@ -226,10 +226,10 @@ class ModuleTest {
 
     @Test
     fun `gate rejection returns 503 with Retry-After`() =
-        ApiFixture(gate = { EngineException.Unavailable("Gerät zu heiß", 30) }).run {
+        ApiFixture(gate = { EngineException.Unavailable("Device too hot", 30) }).run {
             val response = client.post("/v1/chat/completions") { chat() }
             val message = response.assertError(503, "server_error", "unavailable")
-            assertEquals("Gerät zu heiß", message)
+            assertEquals("Device too hot", message)
             assertEquals("30", response.headers[HttpHeaders.RetryAfter])
         }
 
@@ -243,7 +243,7 @@ class ModuleTest {
 
     @Test
     fun `unknown route returns 404 in error format`() = ApiFixture().run {
-        client.get("/gibt/es/nicht").assertError(404, "invalid_request_error", "not_found")
+        client.get("/does/not/exist").assertError(404, "invalid_request_error", "not_found")
     }
 
     @Test
@@ -286,10 +286,10 @@ class ModuleTest {
         }
         startApplication()
         val v1 = routes.filter { it.second.startsWith("/v1") }
-        assertTrue(v1.size >= 2, "Routen unter /v1 nicht gefunden: $routes")
+        assertTrue(v1.size >= 2, "Routes under /v1 not found: $routes")
         for ((method, path) in v1) {
             val response = client.request(path) { this.method = method }
-            assertEquals(401, response.status.value, "$method $path ist ohne Key erreichbar")
+            assertEquals(401, response.status.value, "$method $path is reachable without a key")
         }
     }
 
@@ -302,7 +302,7 @@ class ModuleTest {
             assertEquals("Das Modell 'm1' konnte nicht geladen werden", message)
             val errors = fixture.logs.filter { it.level == ServerLog.Level.ERROR }
             assertEquals(1, errors.size)
-            assertTrue("absichtlich" in errors.single().error?.cause?.message.orEmpty())
+            assertTrue("intentionally" in errors.single().error?.cause?.message.orEmpty())
         }
     }
 
@@ -313,7 +313,7 @@ class ModuleTest {
             client.post("/v1/chat/completions") { chat() }.assertError(500, "server_error", "internal_error")
             val errors = fixture.logs.filter { it.level == ServerLog.Level.ERROR }
             assertEquals(1, errors.size)
-            assertTrue("absichtlich" in errors.single().error?.message.orEmpty())
+            assertTrue("intentionally" in errors.single().error?.message.orEmpty())
         }
     }
 
