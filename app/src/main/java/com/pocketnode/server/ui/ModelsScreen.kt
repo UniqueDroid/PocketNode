@@ -119,12 +119,14 @@ fun ModelsScreen(viewModel: ModelsViewModel, modifier: Modifier = Modifier) {
                                 row.loaded -> " · " + stringResource(R.string.models_loaded)
                                 row.loading -> " · " + stringResource(R.string.models_loading)
                                 else -> ""
-                            }
+                            } + if (row.fromFolder) " · " + stringResource(R.string.models_from_folder) else ""
                             Text(detail, style = MaterialTheme.typography.bodySmall)
                         }
                         if (!row.loaded && !row.loading) {
                             TextButton(onClick = { viewModel.load(row.id) }) { Text(stringResource(R.string.models_load)) }
-                            TextButton(onClick = { confirmDelete = row.id }) { Text(stringResource(R.string.models_delete)) }
+                            if (!row.fromFolder) {
+                                TextButton(onClick = { confirmDelete = row.id }) { Text(stringResource(R.string.models_delete)) }
+                            }
                         }
                     }
                 }

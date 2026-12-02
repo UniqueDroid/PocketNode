@@ -36,7 +36,7 @@
     <string name="overview_auth_off">Warning: authentication is off</string>
     <string name="key_title">API key</string>
     <string name="key_copied">API key copied</string>
-    <string name="models_empty">No models yet. Import a .litertlm file or copy it with:\nadb push model.litertlm %1$s/</string>
+    <string name="models_empty">No models yet. Import a .litertlm file or copy it with:\nadb push model.litertlm %1$s/\nYou can also set a model folder in Settings.</string>
     <string name="models_import">Import model</string>
     <string name="models_importing">Importing … %1$d MB</string>
     <string name="models_size">%1$d MB</string>
@@ -222,4 +222,16 @@
     <string name="reason_file_not_readable">File not readable</string>
     <string name="reason_read_error">Read error</string>
     <string name="server_failure_port_in_use">Port %1$d is in use</string>
+    <string name="models_from_folder">from folder</string>
+    <string name="settings_model_folder">Model folder</string>
+    <string name="settings_model_folder_hint">.litertlm files in this folder on the device storage appear on the Models screen. They are read in place, not copied, and never deleted by the app.</string>
+    <string name="settings_model_folder_none">No folder chosen</string>
+    <string name="settings_model_folder_ok">%1$s</string>
+    <string name="settings_model_folder_no_permission">%1$s\nAll files access is missing, so the folder is ignored.</string>
+    <string name="settings_model_folder_unreadable">%1$s\nThe folder is missing or not readable, so it is ignored.</string>
+    <string name="settings_model_folder_grant">Grant access</string>
+    <string name="settings_model_folder_choose">Choose folder</string>
+    <string name="settings_model_folder_remove">Remove</string>
+    <string name="settings_model_folder_not_on_device">This folder is not on the device\'s storage. Choose a folder on the internal storage or an SD card.</string>
+    <string name="settings_model_folder_no_settings">The system settings for All files access could not be opened.</string>
 </resources>

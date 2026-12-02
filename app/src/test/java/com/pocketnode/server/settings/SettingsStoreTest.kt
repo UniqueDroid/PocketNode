@@ -65,6 +65,16 @@ class SettingsStoreTest {
     }
 
     @Test
+    fun `model folder defaults to null, is saved and can be cleared`() = runTest {
+        val store = store()
+        assertEquals(null, store.current().modelFolder)
+        store.update { it.copy(modelFolder = "/storage/emulated/0/AI-Modelle") }
+        assertEquals("/storage/emulated/0/AI-Modelle", store.current().modelFolder)
+        store.update { it.copy(modelFolder = null) }
+        assertEquals(null, store.current().modelFolder)
+    }
+
+    @Test
     fun `regenerateApiKey changes the key`() = runTest {
         val store = store()
         val old = store.current().apiKey

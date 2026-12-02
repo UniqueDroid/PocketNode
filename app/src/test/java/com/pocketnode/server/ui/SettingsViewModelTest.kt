@@ -56,6 +56,28 @@ class SettingsViewModelTest {
     }
 
     @Test
+    fun `choosing and clearing the folder updates settings`() = runBlocking {
+        val vm = viewModel()
+        vm.onFolderPicked("primary:AI-Modelle", "/storage/emulated/0").join()
+        assertEquals("/storage/emulated/0/AI-Modelle", store.current().modelFolder)
+        assertEquals(null, vm.message.value)
+        // A rejected id keeps the old folder and sets a message.
+        vm.onFolderPicked("msf:123", "/storage/emulated/0").join()
+        assertEquals("/storage/emulated/0/AI-Modelle", store.current().modelFolder)
+        assertEquals(SettingsMessage.FolderNotOnDevice, vm.message.value)
+        vm.onFolderPicked(null, "/storage/emulated/0").join()
+        assertEquals(SettingsMessage.FolderNotOnDevice, vm.message.value)
+        // A good pick clears the message; clearing removes the folder. Neither restarts the server.
+        status.value = ServerStatus.Running(8080, EngineState())
+        vm.onFolderPicked("1A2B-3C4D:Models", "/storage/emulated/0").join()
+        assertEquals("/storage/1A2B-3C4D/Models", store.current().modelFolder)
+        assertEquals(null, vm.message.value)
+        vm.clearFolder().join()
+        assertEquals(null, store.current().modelFolder)
+        assertEquals(0, restarts)
+    }
+
+    @Test
     fun `changing the port restarts a running server`() = runBlocking {
         status.value = ServerStatus.Running(8080, EngineState())
         val vm = viewModel()

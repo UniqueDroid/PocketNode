@@ -1,6 +1,7 @@
 package com.pocketnode.server.ui
 
 import com.pocketnode.server.engine.Accelerator
+import com.pocketnode.server.engine.CombinedModelCatalog
 import com.pocketnode.server.engine.DirectoryModelCatalog
 import com.pocketnode.server.engine.EngineError
 import com.pocketnode.server.engine.EngineException
@@ -107,6 +108,45 @@ class ModelsViewModelTest {
         val vm = viewModel()
         vm.delete("eins")
         assertEquals(emptyList(), vm.state.value.models)
+    }
+
+    @Test
+    fun `folder models are marked and cannot be deleted`() {
+        val external = File(dir, "external").apply { mkdirs() }
+        File(external, "ext.litertlm").writeBytes(ByteArray(3 * 1024 * 1024))
+        file("own.litertlm")
+        val vm = ModelsViewModel(
+            catalog = CombinedModelCatalog(DirectoryModelCatalog(dir), folder = { external }),
+            importer = ModelImporter(dir),
+            status = status,
+            loadModel = { loaded += it },
+            io = Dispatchers.Unconfined,
+        )
+        assertEquals(listOf("own" to false, "ext" to true), vm.state.value.models.map { it.id to it.fromFolder })
+        vm.delete("ext")
+        assertTrue(File(external, "ext.litertlm").exists())
+        assertEquals(listOf("own", "ext"), vm.state.value.models.map { it.id })
+        assertEquals(null, vm.state.value.message)
+    }
+
+    @Test
+    fun `a change of the model folder refreshes the list`() {
+        val external = File(dir, "external").apply { mkdirs() }
+        val folder = MutableStateFlow<String?>(null)
+        var current: File? = null
+        val vm = ModelsViewModel(
+            catalog = CombinedModelCatalog(DirectoryModelCatalog(dir), folder = { current }),
+            importer = ModelImporter(dir),
+            status = status,
+            loadModel = {},
+            io = Dispatchers.Unconfined,
+            modelFolder = folder,
+        )
+        assertEquals(emptyList(), vm.state.value.models)
+        File(external, "ext.litertlm").writeBytes(ByteArray(1024))
+        current = external
+        folder.value = external.path
+        assertEquals(listOf("ext"), vm.state.value.models.map { it.id })
     }
 
     @Test
