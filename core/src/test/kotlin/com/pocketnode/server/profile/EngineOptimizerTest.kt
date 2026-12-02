@@ -16,6 +16,7 @@ import com.pocketnode.server.engine.LoadedModel
 import com.pocketnode.server.engine.ModelFile
 import com.pocketnode.server.engine.Role
 import com.pocketnode.server.engine.Usage
+import com.pocketnode.server.hardware.HeatReading
 import com.pocketnode.server.hardware.ThermalLevel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelAndJoin
@@ -50,11 +51,11 @@ class EngineOptimizerTest {
 
     private fun TestScope.optimizer(
         engine: EngineManager,
-        thermal: () -> ThermalLevel = { ThermalLevel.NONE },
+        heat: () -> HeatReading = { HeatReading(ThermalLevel.NONE, null) },
         free: () -> Long? = { 16_000 * mib },
     ) = EngineOptimizer(
         engine,
-        thermal,
+        heat,
         free,
         litertlmVersion = "0.9.0",
         today = { "2026-11-30" },
@@ -214,8 +215,8 @@ class EngineOptimizerTest {
     @Test
     fun `waits for the device to cool down`() = runTest {
         val backend = FakeBackend(tokenDelayMsFor = speeds)
-        val thermal = { if (testScheduler.currentTime < 30_000) ThermalLevel.MODERATE else ThermalLevel.LIGHT }
-        val result = optimizer(engine(backend), thermal = thermal).optimize(model, listOf(cpu, gpu), emptyList()) {}
+        val thermal = { HeatReading(if (testScheduler.currentTime < 30_000) ThermalLevel.MODERATE else ThermalLevel.LIGHT, null) }
+        val result = optimizer(engine(backend), heat = thermal).optimize(model, listOf(cpu, gpu), emptyList()) {}
         val measurement = assertIs<OptimizationResult.Done>(result).measurement
         assertEquals(10.0, measurement.result(CPU).decodeTps!!, 0.001)
         assertEquals(20.0, measurement.result(GPU).decodeTps!!, 0.001)
@@ -227,12 +228,52 @@ class EngineOptimizerTest {
     fun `too warm after two minutes`() = runTest {
         val backend = FakeBackend(tokenDelayMsFor = speeds)
         val npu = CandidateResult(NPU, null, CandidateOutcome.UNAVAILABLE, error = CandidateErrors.NPU_LIBRARIES_MISSING)
-        val thermal = { if (backend.loadCalls.isEmpty()) ThermalLevel.NONE else ThermalLevel.SEVERE }
-        val result = optimizer(engine(backend), thermal = thermal).optimize(model, listOf(cpu, gpu), listOf(npu)) {}
+        val thermal = { HeatReading(if (backend.loadCalls.isEmpty()) ThermalLevel.NONE else ThermalLevel.SEVERE, null) }
+        val result = optimizer(engine(backend), heat = thermal).optimize(model, listOf(cpu, gpu), listOf(npu)) {}
         val partial = assertIs<OptimizationResult.TooWarm>(result).partial
         assertEquals(listOf(CPU to CandidateOutcome.OK, NPU to CandidateOutcome.UNAVAILABLE), partial.map { it.accelerator to it.outcome })
         assertEquals(listOf("gemma"), backend.loadCalls)
         assertEquals(800L + 120_000L, testScheduler.currentTime)
+    }
+
+    @Test
+    fun `waits while the battery is at 45 or above and starts once it drops below`() = runTest {
+        val backend = FakeBackend(tokenDelayMsFor = speeds)
+        val heat = { HeatReading(ThermalLevel.NONE, if (testScheduler.currentTime < 30_000) 46.0 else 44.9) }
+        val result = optimizer(engine(backend), heat = heat).optimize(model, listOf(cpu, gpu), emptyList()) {}
+        assertIs<OptimizationResult.Done>(result)
+        // 30 s of waiting, then CPU 2 x 400 ms and GPU 2 x 200 ms.
+        assertEquals(31_200L, testScheduler.currentTime)
+    }
+
+    @Test
+    fun `a battery of exactly 45 degrees still waits`() = runTest {
+        val backend = FakeBackend(tokenDelayMsFor = speeds)
+        val heat = { HeatReading(ThermalLevel.NONE, if (testScheduler.currentTime < 10_000) 45.0 else 44.0) }
+        val result = optimizer(engine(backend), heat = heat).optimize(model, listOf(cpu), emptyList()) {}
+        assertIs<OptimizationResult.Done>(result)
+        // 10 s of waiting, then CPU 2 x 400 ms.
+        assertEquals(10_800L, testScheduler.currentTime)
+    }
+
+    @Test
+    fun `an unknown battery with level none does not wait`() = runTest {
+        val backend = FakeBackend(tokenDelayMsFor = speeds)
+        val heat = { HeatReading(ThermalLevel.NONE, null) }
+        val result = optimizer(engine(backend), heat = heat).optimize(model, listOf(cpu), emptyList()) {}
+        assertIs<OptimizationResult.Done>(result)
+        assertEquals(800L, testScheduler.currentTime)
+    }
+
+    @Test
+    fun `too warm after two minutes when the battery stays at 46`() = runTest {
+        val backend = FakeBackend(tokenDelayMsFor = speeds)
+        val heat = { HeatReading(ThermalLevel.NONE, 46.0) }
+        val result = optimizer(engine(backend), heat = heat).optimize(model, listOf(cpu, gpu), emptyList()) {}
+        val partial = assertIs<OptimizationResult.TooWarm>(result).partial
+        assertTrue(partial.isEmpty())
+        assertTrue(backend.loadCalls.isEmpty())
+        assertEquals(120_000L, testScheduler.currentTime)
     }
 
     @Test

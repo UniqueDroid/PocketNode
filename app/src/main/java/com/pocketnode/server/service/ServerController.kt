@@ -418,7 +418,7 @@ class ServerController(
         libraries: String,
     ) {
         val result = try {
-            coordinator.optimize(coordinator.optimizer(target, { heat.value.level }, availableMemoryBytes), file, automatic, libraries)
+            coordinator.optimize(coordinator.optimizer(target, { heat.value }, availableMemoryBytes), file, automatic, libraries)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

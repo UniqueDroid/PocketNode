@@ -6,6 +6,7 @@ import com.pocketnode.server.engine.EngineManager
 import com.pocketnode.server.engine.FakeBackend
 import com.pocketnode.server.engine.InMemoryModelCatalog
 import com.pocketnode.server.engine.ModelFile
+import com.pocketnode.server.hardware.HeatReading
 import com.pocketnode.server.hardware.ThermalLevel
 import com.pocketnode.server.settings.AcceleratorPreference
 import kotlinx.coroutines.CoroutineStart
@@ -61,7 +62,7 @@ class ProfileCoordinatorTest {
     private fun engine(backend: FakeBackend = FakeBackend()) = EngineManager(backend, InMemoryModelCatalog(listOf(model)))
 
     private fun ProfileCoordinator.optimizerFor(engine: EngineManager, thermal: ThermalLevel = ThermalLevel.NONE) =
-        EngineOptimizer(engine, { thermal }, { null }, litertlmVersion, today, thermalPollMs = 1, thermalMaxWaitMs = 1)
+        EngineOptimizer(engine, { HeatReading(thermal, null) }, { null }, litertlmVersion, today, thermalPollMs = 1, thermalMaxWaitMs = 1)
 
     private fun bundledProfile(choice: EngineChoice, litertlm: String = "0.20.0") = DeviceProfile(
         schemaVersion = PROFILE_SCHEMA_VERSION,

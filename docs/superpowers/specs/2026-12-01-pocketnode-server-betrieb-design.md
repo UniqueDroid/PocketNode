@@ -45,7 +45,7 @@ So far the app was tuned conservatively, for a phone that is still used on the s
 | Admit again | level drops below `SEVERE` | level below `CRITICAL` **and** battery ≤ 42 °C (3 °C gap against flapping) **[Proposal]** |
 
 - The battery temperature comes from the battery broadcast (`EXTRA_TEMPERATURE`), as the overview shows today, and is re-evaluated on every change.
-- The optimization (stage 4) still waits until the level is below `MODERATE`; it only measures a cool device. **[Proposal]**
+- The optimization (stage 4) waits until the level is below `MODERATE` **and** the battery is below 45 °C (`BATTERY_REJECT_C`; unknown battery: only the level counts); it only measures a cool device. Same 2-minute limit as before. **[Decided by Jan, 2026-12-02]**
 - Log: one line when a limit kicks in or releases, with level and battery temperature.
 - The values are constants in one place; there are no settings for them yet. The device test decides whether they move. **[Proposal]**
 

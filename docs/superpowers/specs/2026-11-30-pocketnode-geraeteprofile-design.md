@@ -120,6 +120,8 @@ For each candidate, one after the other, with the same model: **[Proposal]**
 
 **Thermals:** Before each candidate the level must be below `MODERATE`; otherwise the optimization waits up to 2 minutes and then aborts with "device too warm". A result under throttling would be wrong. **[Proposal]**
 
+_Addendum (2026-12-02): the optimization additionally waits for the battery to be below 45 °C (`BATTERY_REJECT_C`), see `2026-12-01-pocketnode-server-betrieb-design.md`._
+
 ### Winner
 
 - The shortest total time of a typical request wins: reading 1500 tokens (prefill) and writing 300 tokens (decode). **[Jan, after device test 2026-12-01]** Rationale: As an agent behind Open WebUI, system prompt, history and tool descriptions are long; on the Pixel 7 Pro the CPU writes 10 % faster (18.1 versus 16.2 tok/s), but the GPU reads twice as fast (376 versus 183 tok/s) and answers the typical request in 22.5 instead of 24.8 s. If a candidate has no prefill rate, only the writing time counts for all. The diagnosis shows the time of the typical request per candidate.
