@@ -24,6 +24,7 @@ fun engineErrorText(error: EngineError, loadFailureContext: Boolean = false): Re
         "model_not_loaded" -> id?.let { ReasonText.Localized(R.string.engine_error_model_not_loaded, listOf(it)) } ?: fallback
         "model_load_failed" -> when {
             id == null -> fallback
+            error.loadAccelerator != null && error.loadStrict != null -> backendLoadFailureText(error, id, loadFailureContext)
             error.causeMessage == null -> ReasonText.Localized(R.string.engine_error_model_load_failed, listOf(id))
             loadFailureContext -> ReasonText.Raw(error.causeMessage!!)
             else -> ReasonText.Localized(R.string.engine_error_model_load_failed_cause, listOf(id, error.causeMessage!!))
@@ -38,6 +39,30 @@ fun engineErrorText(error: EngineError, loadFailureContext: Boolean = false): Re
         "context_length_exceeded" ->
             error.limitTokens?.let { ReasonText.Localized(R.string.engine_error_context_length_exceeded, listOf(it.toString())) } ?: fallback
         else -> fallback
+    }
+}
+
+/**
+ * Text for a typed backend load failure: the accelerator detail is localized, the root cause (third-party text)
+ * is appended raw and only when present. In the models context the model sentence is left out.
+ */
+private fun backendLoadFailureText(error: EngineError, modelId: String, loadFailureContext: Boolean): ReasonText {
+    val accelerator = error.loadAccelerator!!.name
+    val cause = error.causeMessage
+    val strict = error.loadStrict == true
+    return when {
+        loadFailureContext && strict ->
+            if (cause == null) ReasonText.Localized(R.string.engine_error_load_detail_on, listOf(accelerator))
+            else ReasonText.Localized(R.string.engine_error_load_detail_on_cause, listOf(accelerator, cause))
+        loadFailureContext ->
+            if (cause == null) ReasonText.Localized(R.string.engine_error_load_detail_cpu_either)
+            else ReasonText.Localized(R.string.engine_error_load_detail_cpu_either_cause, listOf(cause))
+        strict ->
+            if (cause == null) ReasonText.Localized(R.string.engine_error_load_failed_on, listOf(modelId, accelerator))
+            else ReasonText.Localized(R.string.engine_error_load_failed_on_cause, listOf(modelId, accelerator, cause))
+        else ->
+            if (cause == null) ReasonText.Localized(R.string.engine_error_load_failed_cpu_either, listOf(modelId))
+            else ReasonText.Localized(R.string.engine_error_load_failed_cpu_either_cause, listOf(modelId, cause))
     }
 }
 

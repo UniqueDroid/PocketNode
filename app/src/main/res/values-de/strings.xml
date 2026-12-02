@@ -56,6 +56,15 @@
     <string name="engine_error_no_model">Es ist kein Modell geladen und keines installiert</string>
     <string name="engine_error_model_load_failed" formatted="true">Das Modell „%1$s“ ließ sich nicht laden</string>
     <string name="engine_error_model_load_failed_cause" formatted="true">Das Modell „%1$s“ ließ sich nicht laden: %2$s</string>
+    <string name="engine_error_load_failed_on" formatted="true">Das Modell „%1$s“ ließ sich auf %2$s nicht laden</string>
+    <string name="engine_error_load_failed_on_cause" formatted="true">Das Modell „%1$s“ ließ sich auf %2$s nicht laden: %3$s</string>
+    <string name="engine_error_load_failed_cpu_either" formatted="true">Das Modell „%1$s“ ließ sich auch auf der CPU nicht laden</string>
+    <string name="engine_error_load_failed_cpu_either_cause" formatted="true">Das Modell „%1$s“ ließ sich auch auf der CPU nicht laden: %2$s</string>
+    <!-- Detail after "<Modell> ließ sich nicht laden: " on the Models screen -->
+    <string name="engine_error_load_detail_on" formatted="true">auf %1$s</string>
+    <string name="engine_error_load_detail_on_cause" formatted="true">auf %1$s (%2$s)</string>
+    <string name="engine_error_load_detail_cpu_either">auch auf der CPU nicht</string>
+    <string name="engine_error_load_detail_cpu_either_cause" formatted="true">auch auf der CPU nicht (%1$s)</string>
     <string name="engine_error_insufficient_memory" formatted="true">Nicht genug freier Speicher für „%1$s“: %2$d MB nötig, %3$d MB frei</string>
     <string name="engine_error_too_hot">Das Gerät ist zu heiß</string>
     <string name="engine_error_optimizing">Die Engine wird gerade für dieses Gerät optimiert</string>

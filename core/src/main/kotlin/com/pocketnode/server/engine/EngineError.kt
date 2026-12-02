@@ -16,7 +16,14 @@ data class EngineError(
     val limitTokens: Int? = null,
     /** Message of the underlying failure (for `model_load_failed`), unchanged from the backend. */
     val causeMessage: String? = null,
+    /** For `model_load_failed` with a typed backend failure: the accelerator that failed (see [BackendLoadException]). */
+    val loadAccelerator: Accelerator? = null,
+    /** `true` if only [loadAccelerator] was tried, `false` if the fallback chain ended there; `null` without a typed failure. */
+    val loadStrict: Boolean? = null,
 )
+
+/** Guard against cause loops and very deep chains. */
+private const val MAX_CAUSE_DEPTH = 16
 
 fun EngineException.toEngineError(): EngineError {
     val api = toApiError()
@@ -24,8 +31,20 @@ fun EngineException.toEngineError(): EngineError {
     return when (this) {
         is EngineException.ModelNotFound -> base.copy(modelId = modelId)
         is EngineException.ModelNotLoaded -> base.copy(modelId = modelId)
-        is EngineException.ModelLoadFailed ->
-            base.copy(modelId = modelId, causeMessage = cause?.let { it.message ?: it::class.simpleName })
+        is EngineException.ModelLoadFailed -> {
+            val backend = generateSequence(cause) { it.cause }.take(MAX_CAUSE_DEPTH).filterIsInstance<BackendLoadException>().firstOrNull()
+            if (backend != null) {
+                // The typed failure is localized by the UI; only the runtime's own failure stays as raw detail.
+                base.copy(
+                    modelId = modelId,
+                    causeMessage = backend.cause?.let { it.message ?: it::class.simpleName },
+                    loadAccelerator = backend.accelerator,
+                    loadStrict = backend.strict,
+                )
+            } else {
+                base.copy(modelId = modelId, causeMessage = cause?.let { it.message ?: it::class.simpleName })
+            }
+        }
         is EngineException.InsufficientMemory -> base.copy(modelId = modelId, requiredMb = requiredMb, availableMb = availableMb)
         is EngineException.ContextLengthExceeded -> base.copy(limitTokens = limitTokens)
         else -> base
