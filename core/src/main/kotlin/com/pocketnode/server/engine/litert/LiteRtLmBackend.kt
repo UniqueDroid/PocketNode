@@ -65,7 +65,8 @@ class LiteRtLmBackend(
                     }
                 }
             }
-            throw if (strict) BackendLoadException(model.id, preferred, strict = true, cause = lastError)
+            // A single-entry order (strict, or CPU preferred) means nothing else was tried, so "either" would be wrong.
+            throw if (order.size == 1) BackendLoadException(model.id, order.single(), strict = true, cause = lastError)
             else BackendLoadException(model.id, order.last(), strict = false, cause = lastError)
         }
 

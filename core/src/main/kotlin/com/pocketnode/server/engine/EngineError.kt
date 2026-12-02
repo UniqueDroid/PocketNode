@@ -37,7 +37,8 @@ fun EngineException.toEngineError(): EngineError {
                 // The typed failure is localized by the UI; only the runtime's own failure stays as raw detail.
                 base.copy(
                     modelId = modelId,
-                    causeMessage = backend.cause?.let { it.message ?: it::class.simpleName },
+                    causeMessage = generateSequence(backend.cause) { it.cause }.take(MAX_CAUSE_DEPTH).lastOrNull()
+                        ?.let { it.message ?: it::class.simpleName },
                     loadAccelerator = backend.accelerator,
                     loadStrict = backend.strict,
                 )

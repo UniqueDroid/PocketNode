@@ -154,6 +154,17 @@ class LiteRtLmBackendTest {
     }
 
     @Test
+    fun `CPU-only load that fails is reported as strict because nothing else was tried`() = runTest {
+        val runtime = FakeRuntime(failOn = setOf(Accelerator.CPU))
+        val error = assertFailsWith<BackendLoadException> {
+            backend(runtime, StandardTestDispatcher(testScheduler)).load(model, Accelerator.CPU, 4)
+        }
+        assertEquals(Accelerator.CPU, error.accelerator)
+        assertEquals(true, error.strict)
+        assertEquals("Model '${model.id}' could not be loaded on CPU", error.message)
+    }
+
+    @Test
     fun `strict NPU load does not start with GPU`() = runTest {
         val runtime = FakeRuntime()
         val loaded = backend(runtime, StandardTestDispatcher(testScheduler)).load(model, Accelerator.NPU, 4, strict = true)

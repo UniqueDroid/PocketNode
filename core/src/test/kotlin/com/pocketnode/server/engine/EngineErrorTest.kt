@@ -1,6 +1,7 @@
 package com.pocketnode.server.engine
 
 import com.pocketnode.server.api.toApiError
+import com.pocketnode.server.profile.errorText
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -39,8 +40,17 @@ class EngineErrorTest {
         assertEquals(true, error.loadStrict)
         assertEquals("GPU intentionally broken", error.causeMessage)
         // The API text stays the English message of the exception.
-        assertEquals(exception.message, error.message)
-        assertEquals(exception.message, exception.toApiError().message)
+        assertEquals("Model 'gemma' could not be loaded", error.message)
+        assertEquals("Model 'gemma' could not be loaded", exception.toApiError().message)
+    }
+
+    @Test
+    fun `cause message is the deepest root beneath the backend exception`() {
+        val root = IllegalStateException("real root")
+        val backend = BackendLoadException("gemma", Accelerator.GPU, strict = true, cause = RuntimeException("wrapper", root))
+        assertEquals("real root", EngineException.ModelLoadFailed("gemma", backend).toEngineError().causeMessage)
+        val nameless = BackendLoadException("gemma", Accelerator.GPU, strict = true, cause = RuntimeException("w", IllegalStateException()))
+        assertEquals("IllegalStateException", EngineException.ModelLoadFailed("gemma", nameless).toEngineError().causeMessage)
     }
 
     @Test
@@ -56,7 +66,7 @@ class EngineErrorTest {
     fun `optimizer error text still ends in the original exception`() {
         val root = IllegalStateException("native crash at /data/x")
         val chain = BackendLoadException("gemma", Accelerator.GPU, strict = true, cause = root)
-        assertEquals("IllegalStateException: native crash at …", com.pocketnode.server.profile.errorText(chain))
+        assertEquals("IllegalStateException: native crash at …", errorText(chain))
     }
 
     @Test
