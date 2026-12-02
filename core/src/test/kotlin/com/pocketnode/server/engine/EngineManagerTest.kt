@@ -33,7 +33,7 @@ class EngineManagerTest {
         listOf(ModelFile("m1", "/models/m1.litertlm", 1), ModelFile("m2", "/models/m2.litertlm", 1)),
     )
     private val request = GenerationRequest(listOf(ChatMessage(Role.USER, "hi")))
-    private val fullText = "Hallo von PocketNode."
+    private val fullText = "Hello from PocketNode."
     private val m1Loaded = LoadedModel("m1", Accelerator.GPU, 4096)
 
     private suspend fun Flow<GenerationEvent>.text(): String =
@@ -164,7 +164,7 @@ class EngineManagerTest {
         val manager = EngineManager(backend, catalog)
         val seen = mutableListOf<GenerationEvent>()
         assertFailsWith<IllegalStateException> { manager.generate(null, request).collect { seen += it } }
-        assertEquals(listOf(Started(m1Loaded), Token("Hallo")), seen)
+        assertEquals(listOf(Started(m1Loaded), Token("Hello")), seen)
         assertFalse(manager.state.value.running)
         backend.failAfterTokens = null
         assertEquals(fullText, manager.generate(null, request).text())
@@ -216,9 +216,9 @@ class EngineManagerTest {
     fun `applies maxTokens and stop from request`() = runTest {
         val manager = EngineManager(FakeBackend(), catalog)
         val limited = manager.generate(null, request.copy(maxTokens = 2)).toList()
-        assertEquals(listOf(Started(m1Loaded), Token("Hallo"), Token(" von"), Done(FinishReason.LENGTH, null)), limited)
+        assertEquals(listOf(Started(m1Loaded), Token("Hello"), Token(" from"), Done(FinishReason.LENGTH, null)), limited)
         val stopped = manager.generate(null, request.copy(stop = listOf("Pocket"))).text()
-        assertEquals("Hallo von ", stopped)
+        assertEquals("Hello from ", stopped)
     }
 
     @Test
@@ -304,7 +304,7 @@ class EngineManagerTest {
     fun `backend that enforces max tokens keeps its usage`() = runTest {
         val manager = EngineManager(FakeBackend(enforcesMaxTokens = true), catalog)
         val events = manager.generate(null, request.copy(maxTokens = 2)).toList()
-        assertEquals(listOf(Started(m1Loaded), Token("Hallo"), Token(" von"), Done(FinishReason.LENGTH, Usage(1, 2))), events)
+        assertEquals(listOf(Started(m1Loaded), Token("Hello"), Token(" from"), Done(FinishReason.LENGTH, Usage(1, 2))), events)
     }
 
     @Test
@@ -318,7 +318,7 @@ class EngineManagerTest {
             }
         }
         assertEquals(30, error.retryAfterSeconds)
-        assertEquals(listOf(Started(m1Loaded), Token("Hallo")), seen)
+        assertEquals(listOf(Started(m1Loaded), Token("Hello")), seen)
         assertFalse(manager.state.value.running)
     }
 

@@ -139,7 +139,7 @@ curl -sN localhost:8080/v1/chat/completions \
   -d '{"model":"fake-small","stream":true,"messages":[{"role":"user","content":"Hi"}]}'
 ```
 
-The fake backend always answers `Hallo von PocketNode.` It exists to verify clients such as Open WebUI against the API before a real model is involved.
+The fake backend always answers `Hello from PocketNode.` It exists to verify clients such as Open WebUI against the API before a real model is involved.
 
 ## Run a real model on a desktop
 

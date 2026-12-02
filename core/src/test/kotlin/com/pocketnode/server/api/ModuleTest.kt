@@ -142,7 +142,7 @@ class ModuleTest {
         assertEquals("stop", choice.getValue("finish_reason").jsonPrimitive.content)
         val message = choice.getValue("message").jsonObject
         assertEquals("assistant", message.getValue("role").jsonPrimitive.content)
-        assertEquals("Hallo von PocketNode.", message.getValue("content").jsonPrimitive.content)
+        assertEquals("Hello from PocketNode.", message.getValue("content").jsonPrimitive.content)
         val usage = body.getValue("usage").jsonObject
         assertEquals(1, usage.getValue("prompt_tokens").jsonPrimitive.int)
         assertEquals(4, usage.getValue("completion_tokens").jsonPrimitive.int)
@@ -162,7 +162,7 @@ class ModuleTest {
         }.json()
         val choice = body.getValue("choices").jsonArray.single().jsonObject
         assertEquals("length", choice.getValue("finish_reason").jsonPrimitive.content)
-        assertEquals("Hallo von", choice.getValue("message").jsonObject.getValue("content").jsonPrimitive.content)
+        assertEquals("Hello from", choice.getValue("message").jsonObject.getValue("content").jsonPrimitive.content)
     }
 
     @Test
@@ -238,7 +238,7 @@ class ModuleTest {
         ApiFixture(FakeBackend(failAfterTokens = 0)).run {
             val response = client.post("/v1/chat/completions") { chat() }
             val message = response.assertError(500, "server_error", "internal_error")
-            assertEquals("Interner Fehler", message)
+            assertEquals("Internal error", message)
         }
 
     @Test
@@ -299,7 +299,7 @@ class ModuleTest {
         fixture.run {
             val response = client.post("/v1/chat/completions") { chat() }
             val message = response.assertError(503, "server_error", "model_load_failed")
-            assertEquals("Das Modell 'm1' konnte nicht geladen werden", message)
+            assertEquals("Model 'm1' could not be loaded", message)
             val errors = fixture.logs.filter { it.level == ServerLog.Level.ERROR }
             assertEquals(1, errors.size)
             assertTrue("intentionally" in errors.single().error?.cause?.message.orEmpty())

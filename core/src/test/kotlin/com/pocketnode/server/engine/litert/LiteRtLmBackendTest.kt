@@ -224,7 +224,7 @@ class LiteRtLmBackendTest {
     fun `last message from assistant is rejected by the backend too`() = runTest {
         val backend = backend(FakeRuntime(), StandardTestDispatcher(testScheduler))
         backend.load(model, Accelerator.GPU, 4)
-        val bad = GenerationRequest(listOf(ChatMessage(Role.USER, "Hi"), ChatMessage(Role.ASSISTANT, "Hallo")))
+        val bad = GenerationRequest(listOf(ChatMessage(Role.USER, "Hi"), ChatMessage(Role.ASSISTANT, "Hello")))
         assertFailsWith<IllegalArgumentException> { backend.generate(bad).toList<GenerationEvent>() }
     }
 }

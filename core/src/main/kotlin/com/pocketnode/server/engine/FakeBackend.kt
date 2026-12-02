@@ -8,7 +8,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** Backend without real inference: for tests and the desktop run. */
 class FakeBackend(
-    val tokens: List<String> = listOf("Hallo", " von", " PocketNode", "."),
+    val tokens: List<String> = listOf("Hello", " from", " PocketNode", "."),
     val tokenDelayMs: Long = 0,
     val loadDelayMs: Long = 0,
     val failLoadFor: Set<String> = emptySet(),

@@ -79,11 +79,11 @@ fun Application.pocketNodeModule(deps: ApiDeps) {
             call.respondError(error)
         }
         status(HttpStatusCode.NotFound) { call, _ ->
-            call.respondError(ApiError(404, "invalid_request_error", "not_found", "Diesen Endpunkt gibt es nicht"))
+            call.respondError(ApiError(404, "invalid_request_error", "not_found", "No such endpoint"))
         }
         status(HttpStatusCode.MethodNotAllowed) { call, _ ->
             call.respondError(
-                ApiError(405, "invalid_request_error", "method_not_allowed", "Diese Methode ist hier nicht erlaubt"),
+                ApiError(405, "invalid_request_error", "method_not_allowed", "Method not allowed for this endpoint"),
             )
         }
     }
@@ -175,14 +175,14 @@ internal fun nowSeconds(): Long = System.currentTimeMillis() / 1000
 private fun ApiDeps.requireAuth(call: ApplicationCall) {
     val expected = apiKey() ?: return
     if (!checkBearer(call.request.header(HttpHeaders.Authorization), expected)) {
-        throw ApiError(401, "authentication_error", "invalid_api_key", "Der API-Key fehlt oder ist falsch")
+        throw ApiError(401, "authentication_error", "invalid_api_key", "Missing or invalid API key")
     }
 }
 
 /** Reads the body as text and aborts with 413 if it exceeds [MAX_BODY_BYTES]. */
 private suspend fun ApplicationCall.readLimitedBody(): String {
     fun tooLarge(): Nothing = throw ApiError(
-        413, "invalid_request_error", "request_too_large", "Die Anfrage ist größer als ${MAX_BODY_BYTES / (1024 * 1024)} MiB",
+        413, "invalid_request_error", "request_too_large", "The request is larger than ${MAX_BODY_BYTES / (1024 * 1024)} MiB",
     )
     val declared = request.contentLength()
     if (declared != null && declared > MAX_BODY_BYTES) tooLarge()

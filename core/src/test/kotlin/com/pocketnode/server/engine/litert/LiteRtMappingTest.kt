@@ -69,7 +69,7 @@ class LiteRtMappingTest {
     @Test
     fun `last message from assistant throws`() {
         assertFailsWith<IllegalArgumentException> {
-            GenerationRequest(listOf(user("Hi"), assistant("Hallo"))).toConversationPlan()
+            GenerationRequest(listOf(user("Hi"), assistant("Hello"))).toConversationPlan()
         }
     }
 

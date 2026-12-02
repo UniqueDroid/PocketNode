@@ -27,7 +27,7 @@ class RequestMapperTest {
             """{"model":"m1","messages":[
                 {"role":"system","content":"Be brief."},
                 {"role":"user","content":"Hi"},
-                {"role":"assistant","content":"Hallo"},
+                {"role":"assistant","content":"Hello"},
                 {"role":"user","content":"How are you?"}],
                "max_tokens":64,"temperature":0.7,"top_p":0.9,"top_k":40,"stop":"\n\n"}""",
         )
@@ -36,7 +36,7 @@ class RequestMapperTest {
                 messages = listOf(
                     ChatMessage(Role.SYSTEM, "Be brief."),
                     ChatMessage(Role.USER, "Hi"),
-                    ChatMessage(Role.ASSISTANT, "Hallo"),
+                    ChatMessage(Role.ASSISTANT, "Hello"),
                     ChatMessage(Role.USER, "How are you?"),
                 ),
                 maxTokens = 64,
@@ -149,7 +149,7 @@ class RequestMapperTest {
 
     @Test
     fun `last message from assistant is rejected`() = assertBadRequest(
-        """{"messages":[$user,{"role":"assistant","content":"Hallo"}]}""",
+        """{"messages":[$user,{"role":"assistant","content":"Hello"}]}""",
         "last_message_must_be_user",
     )
 

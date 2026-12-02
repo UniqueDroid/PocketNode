@@ -43,8 +43,8 @@ class GenerationLimitsTest {
 
     @Test
     fun `cuts at stop sequence spanning two tokens`() = runTest {
-        val events = source("Hal", "lo EN", "D more").withLimits(maxTokens = null, stop = listOf("END")).toList()
-        assertEquals("Hallo ", events.text())
+        val events = source("Hel", "lo EN", "D more").withLimits(maxTokens = null, stop = listOf("END")).toList()
+        assertEquals("Hello ", events.text())
         assertEquals(Done(FinishReason.STOP, null), events.last())
     }
 

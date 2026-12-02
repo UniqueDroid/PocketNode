@@ -106,7 +106,7 @@ class DtoTest {
     fun `unknown errors map to 500 without leaking the cause`() {
         val api = IllegalStateException("secret detail /data/x").toApiError()
         assertEquals(listOf<Any?>(500, "server_error", "internal_error"), listOf(api.status, api.type, api.code))
-        assertEquals("Interner Fehler", api.message)
+        assertEquals("Internal error", api.message)
         assertNull(api.retryAfterSeconds)
     }
 

@@ -69,7 +69,7 @@ class SseTest {
     fun `stream content concatenates to full text`() = ApiFixture().run {
         val chunks = client.post("/v1/chat/completions") { chat(streamBody()) }.events().chunks()
         val text = chunks.mapNotNull { it.delta()["content"]?.jsonPrimitive?.content }.joinToString("")
-        assertEquals("Hallo von PocketNode.", text)
+        assertEquals("Hello from PocketNode.", text)
     }
 
     @Test
@@ -86,7 +86,7 @@ class SseTest {
         val events = client.post("/v1/chat/completions") { chat(streamBody(""","max_tokens":2""")) }.events()
         val chunks = events.chunks()
         assertEquals("length", chunks.last().choice().getValue("finish_reason").jsonPrimitive.content)
-        assertEquals("Hallo von", chunks.mapNotNull { it.delta()["content"]?.jsonPrimitive?.content }.joinToString(""))
+        assertEquals("Hello from", chunks.mapNotNull { it.delta()["content"]?.jsonPrimitive?.content }.joinToString(""))
         assertEquals("[DONE]", events.last())
     }
 
@@ -157,7 +157,7 @@ class SseTest {
             val error = chunks.last().getValue("error").jsonObject
             assertEquals("server_error", error.getValue("type").jsonPrimitive.content)
             assertEquals("internal_error", error.getValue("code").jsonPrimitive.content)
-            assertEquals("Interner Fehler", error.getValue("message").jsonPrimitive.content)
+            assertEquals("Internal error", error.getValue("message").jsonPrimitive.content)
         }
 
     @Test
