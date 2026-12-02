@@ -8,6 +8,8 @@ import com.pocketnode.server.engine.ModelFile
 import com.pocketnode.server.models.DownloadProgress
 import com.pocketnode.server.models.DownloadResult
 import com.pocketnode.server.models.DownloadStatus
+import com.pocketnode.server.models.FailureReason
+import com.pocketnode.server.models.FileNotReadableException
 import com.pocketnode.server.models.ModelImporter
 import com.pocketnode.server.models.modelFileNameFromUrl
 import com.pocketnode.server.service.ServerStatus
@@ -28,14 +30,14 @@ data class ModelRow(val id: String, val sizeMb: Long, val loaded: Boolean, val l
 sealed interface ModelsMessage {
     data class Imported(val id: String) : ModelsMessage
     data class NameTaken(val id: String) : ModelsMessage
-    data class ImportFailed(val reason: String) : ModelsMessage
+    data class ImportFailed(val reason: FailureReason) : ModelsMessage
     data class DeleteLoaded(val id: String) : ModelsMessage
     data class LoadFailed(val id: String, val reason: String) : ModelsMessage
     data object ServerStopped : ModelsMessage
     data class DownloadStarted(val id: String) : ModelsMessage
-    data class DownloadRejected(val reason: String) : ModelsMessage
+    data class DownloadRejected(val reason: FailureReason) : ModelsMessage
     data class Downloaded(val id: String) : ModelsMessage
-    data class DownloadFailed(val id: String, val reason: String) : ModelsMessage
+    data class DownloadFailed(val id: String, val reason: FailureReason?) : ModelsMessage
 }
 
 data class ModelsUiState(
@@ -60,7 +62,7 @@ class ModelsViewModel(
     private val loadModel: suspend (String) -> Unit,
     /** File accesses run here, never on the main thread. */
     private val io: CoroutineDispatcher = Dispatchers.IO,
-    private val startDownload: (url: String, hfToken: String?) -> DownloadResult = { _, _ -> DownloadResult.Rejected("") },
+    private val startDownload: (url: String, hfToken: String?) -> DownloadResult = { _, _ -> DownloadResult.Rejected(FailureReason.Raw("")) },
     private val downloads: StateFlow<Map<String, DownloadProgress>> = MutableStateFlow(emptyMap()),
     private val pollDownloads: () -> Unit = {},
     private val dismissDownload: (String) -> Unit = {},
@@ -77,7 +79,7 @@ class ModelsViewModel(
     /** Checks the URL itself so that a wrong input gives a message immediately. */
     fun download(url: String, hfToken: String?) {
         if (modelFileNameFromUrl(url) == null) {
-            mutableState.update { it.copy(message = ModelsMessage.DownloadRejected("Nur https-Links auf eine .litertlm-Datei")) }
+            mutableState.update { it.copy(message = ModelsMessage.DownloadRejected(FailureReason.OnlyHttpsModelLinks)) }
             return
         }
         val message = when (val result = startDownload(url, hfToken)) {
@@ -101,7 +103,7 @@ class ModelsViewModel(
             val message = when (p.status) {
                 DownloadStatus.DONE -> ModelsMessage.Downloaded(id)
                 DownloadStatus.NAME_TAKEN -> ModelsMessage.NameTaken(id)
-                else -> ModelsMessage.DownloadFailed(id, p.reason.orEmpty())
+                else -> ModelsMessage.DownloadFailed(id, p.reason)
             }
             mutableState.update { it.copy(message = message) }
             dismissDownload(id)
@@ -125,7 +127,9 @@ class ModelsViewModel(
             throw e
         } catch (e: Exception) {
             // e.g. SecurityException if access to the file was revoked
-            ModelImporter.Result.Failed(e.message ?: e::class.simpleName.orEmpty())
+            ModelImporter.Result.Failed(
+                if (e is FileNotReadableException) FailureReason.FileNotReadable else FailureReason.Raw(e.message ?: e::class.simpleName.orEmpty()),
+            )
         }
         val message = when (result) {
             is ModelImporter.Result.Imported -> ModelsMessage.Imported(result.id)

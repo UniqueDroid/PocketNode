@@ -17,7 +17,7 @@ import java.io.File
 sealed interface DownloadResult {
     data class Started(val id: String) : DownloadResult
     data class NameTaken(val id: String) : DownloadResult
-    data class Rejected(val reason: String) : DownloadResult
+    data class Rejected(val reason: FailureReason) : DownloadResult
 }
 
 enum class DownloadStatus { RUNNING, DONE, NAME_TAKEN, FAILED }
@@ -39,7 +39,7 @@ fun modelIdFromPartName(name: String): String? {
 }
 
 /** [totalBytes] is −1 as long as the server has not stated the size. */
-data class DownloadProgress(val bytes: Long, val totalBytes: Long, val status: DownloadStatus, val reason: String? = null)
+data class DownloadProgress(val bytes: Long, val totalBytes: Long, val status: DownloadStatus, val reason: FailureReason? = null)
 
 /**
  * Downloads models through the system DownloadManager to `<id>.litertlm.part` and renames only
@@ -84,7 +84,7 @@ class ModelDownloader(context: Context, private val modelsDir: File) {
             when (adoptAction(query(downloadId)?.status ?: DownloadManager.STATUS_FAILED)) {
                 AdoptAction.FINISH -> finish(downloadId)
                 AdoptAction.RESUME -> mutableProgress.update { it + (id to DownloadProgress(0, -1, DownloadStatus.RUNNING)) }
-                AdoptAction.DROP -> fail(downloadId, id, "Abgebrochen")
+                AdoptAction.DROP -> fail(downloadId, id, FailureReason.DownloadCancelled)
             }
         }
     }
@@ -101,12 +101,12 @@ class ModelDownloader(context: Context, private val modelsDir: File) {
 
     @Synchronized
     fun start(url: String, hfToken: String?): DownloadResult {
-        val name = modelFileNameFromUrl(url) ?: return DownloadResult.Rejected("Nur https-Links auf eine $MODEL_EXTENSION-Datei")
+        val name = modelFileNameFromUrl(url) ?: return DownloadResult.Rejected(FailureReason.OnlyHttpsModelLinks)
         val id = name.dropLast(MODEL_EXTENSION.length)
         if (File(modelsDir, name).exists()) return DownloadResult.NameTaken(id)
-        if (id in active.values) return DownloadResult.Rejected("Download für $id läuft bereits")
+        if (id in active.values) return DownloadResult.Rejected(FailureReason.DownloadAlreadyRunning(id))
         modelsDir.mkdirs()
-        if (!hasSpaceFor(0, modelsDir.usableSpace)) return DownloadResult.Rejected("Weniger als 1 GB Speicher frei")
+        if (!hasSpaceFor(0, modelsDir.usableSpace)) return DownloadResult.Rejected(FailureReason.LowStorage)
         val part = File(modelsDir, "$name$PART_SUFFIX").apply { delete() }
         val request = DownloadManager.Request(normalizeModelUrl(url).toUri())
             .setTitle(name)
@@ -128,7 +128,7 @@ class ModelDownloader(context: Context, private val modelsDir: File) {
                 return@forEach
             }
             if (row.total > 0 && !hasSpaceFor(row.total - row.bytes, modelsDir.usableSpace)) {
-                fail(downloadId, id, "Nicht genug Speicher für ${row.total / MIB} MB")
+                fail(downloadId, id, FailureReason.InsufficientStorage(row.total / MIB))
                 return@forEach
             }
             mutableProgress.update { it + (id to DownloadProgress(row.bytes, row.total, DownloadStatus.RUNNING)) }
@@ -143,7 +143,7 @@ class ModelDownloader(context: Context, private val modelsDir: File) {
         val id = active[downloadId] ?: return
         val row = query(downloadId)
         if (row?.status != DownloadManager.STATUS_SUCCESSFUL) {
-            fail(downloadId, id, row?.reason?.let { "Fehler $it" } ?: "Abgebrochen")
+            fail(downloadId, id, row?.reason?.let { FailureReason.DownloadError(it) } ?: FailureReason.DownloadCancelled)
             return
         }
         active.remove(downloadId)
@@ -153,17 +153,17 @@ class ModelDownloader(context: Context, private val modelsDir: File) {
         // Remove finished entries; remove() also deletes the file on success, hence only after the rename.
         val isHtml = part.isFile && looksLikeHtml(part.inputStream().use { input -> ByteArray(HEAD_BYTES).let { it.copyOf(input.read(it).coerceAtLeast(0)) } })
         val (status, reason) = when {
-            !part.isFile -> DownloadStatus.FAILED to "Datei fehlt"
-            isHtml -> DownloadStatus.FAILED.also { part.delete() } to "Der Link liefert eine Webseite statt einer Modelldatei"
+            !part.isFile -> DownloadStatus.FAILED to FailureReason.DownloadFileMissing
+            isHtml -> DownloadStatus.FAILED.also { part.delete() } to FailureReason.LinkIsWebPage
             target.exists() -> DownloadStatus.NAME_TAKEN.also { part.delete() } to null
             part.renameTo(target) -> DownloadStatus.DONE to null
-            else -> DownloadStatus.FAILED.also { part.delete() } to "Umbenennen fehlgeschlagen"
+            else -> DownloadStatus.FAILED.also { part.delete() } to FailureReason.DownloadRenameFailed
         }
         manager.remove(downloadId)
         mutableProgress.update { it + (id to DownloadProgress(row.bytes, row.total, status, reason)) }
     }
 
-    private fun fail(downloadId: Long, id: String, reason: String) {
+    private fun fail(downloadId: Long, id: String, reason: FailureReason) {
         active.remove(downloadId)
         manager.remove(downloadId) // also deletes the DownloadManager's partial file
         File(modelsDir, "$id$MODEL_EXTENSION$PART_SUFFIX").delete()

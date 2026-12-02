@@ -6,6 +6,8 @@ import com.pocketnode.server.engine.EngineState
 import com.pocketnode.server.engine.LoadedModel
 import com.pocketnode.server.engine.ModelFile
 import com.pocketnode.server.models.DownloadResult
+import com.pocketnode.server.models.FailureReason
+import com.pocketnode.server.models.FileNotReadableException
 import com.pocketnode.server.models.ModelImporter
 import com.pocketnode.server.service.ServerStatus
 import kotlinx.coroutines.CoroutineDispatcher
@@ -136,15 +138,22 @@ class ModelsViewModelTest {
     fun `failure to open the file becomes a message instead of a crash`() = runTest {
         val vm = viewModel()
         vm.import("x.litertlm") { throw SecurityException("Access revoked") }.join()
-        assertEquals(ModelsMessage.ImportFailed("Access revoked"), vm.state.value.message)
+        assertEquals(ModelsMessage.ImportFailed(FailureReason.Raw("Access revoked")), vm.state.value.message)
         assertEquals(null, vm.state.value.importProgressMb)
+    }
+
+    @Test
+    fun `unopenable file becomes a typed reason`() = runTest {
+        val vm = viewModel()
+        vm.import("x.litertlm") { throw FileNotReadableException() }.join()
+        assertEquals(ModelsMessage.ImportFailed(FailureReason.FileNotReadable), vm.state.value.message)
     }
 
     @Test
     fun `rejected download url becomes a message`() {
         val vm = viewModel()
         vm.download("http://example.com/model.task", null)
-        assertIs<ModelsMessage.DownloadRejected>(vm.state.value.message)
+        assertEquals(ModelsMessage.DownloadRejected(FailureReason.OnlyHttpsModelLinks), vm.state.value.message)
         assertEquals(emptyList<String>(), startedDownloads)
     }
 

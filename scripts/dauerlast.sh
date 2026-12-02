@@ -21,6 +21,7 @@ minutes=${3:-10}
 port=${4:-8080}
 base="http://$ip:$port"
 out="dauerlast-$(date +%Y%m%d-%H%M).csv"
+# The prompt is deliberately German (model input); it stays unchanged so runs remain comparable.
 body='{"messages":[{"role":"user","content":"Erzähle eine ausführliche Geschichte über einen Leuchtturmwärter. Mindestens 300 Wörter."}],"max_tokens":400}'
 levels=(none light moderate severe critical emergency shutdown)
 

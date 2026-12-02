@@ -187,4 +187,19 @@
     <string name="opt_metric_decode">write %1$s tok/s</string>
     <string name="opt_metric_memory">%1$d MB</string>
     <string name="opt_metric_typical">typical request %1$s s</string>
+
+    <!-- Reasons for failed downloads and imports (see FailureReasonTexts.kt) -->
+    <string name="reason_only_https_model_links">Only https links to a .litertlm file</string>
+    <string name="reason_download_already_running">Download for %1$s is already running</string>
+    <string name="reason_low_storage">Less than 1 GB of free storage</string>
+    <string name="reason_insufficient_storage">Not enough storage for %1$d MB</string>
+    <string name="reason_download_cancelled">Cancelled</string>
+    <string name="reason_download_error">Error %1$d</string>
+    <string name="reason_download_file_missing">File missing</string>
+    <string name="reason_link_is_web_page">The link returns a web page instead of a model file</string>
+    <string name="reason_download_rename_failed">Renaming failed</string>
+    <string name="reason_wrong_extension">The file must end in %1$s</string>
+    <string name="reason_import_rename_failed">The file could not be renamed</string>
+    <string name="reason_file_not_readable">File not readable</string>
+    <string name="reason_read_error">Read error</string>
 </resources>

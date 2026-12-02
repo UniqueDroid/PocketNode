@@ -43,7 +43,7 @@ class ModelImporterTest {
     @Test
     fun `rejects names without litertlm extension`() = runTest {
         val result = ModelImporter(models).import("modell.task", ByteArrayInputStream(bytes(10)))
-        assertIs<ModelImporter.Result.Failed>(result)
+        assertEquals(ModelImporter.Result.Failed(FailureReason.WrongExtension(".litertlm")), result)
         assertEquals(0, models.list()?.size ?: 0)
     }
 
@@ -60,7 +60,7 @@ class ModelImporterTest {
     @Test
     fun `failed copy leaves no file behind`() = runTest {
         val result = ModelImporter(models).import("gemma.litertlm", BrokenStream(10))
-        assertIs<ModelImporter.Result.Failed>(result)
+        assertEquals(ModelImporter.Result.Failed(FailureReason.Raw("Read error")), result)
         assertEquals(emptyList(), models.list()?.toList() ?: emptyList())
     }
 

@@ -27,7 +27,7 @@ class ModelImporter(
     sealed interface Result {
         data class Imported(val id: String) : Result
         data class NameTaken(val id: String) : Result
-        data class Failed(val reason: String) : Result
+        data class Failed(val reason: FailureReason) : Result
     }
 
     /**
@@ -39,7 +39,7 @@ class ModelImporter(
         withContext(Dispatchers.IO) {
             val name = sanitizeModelFileName(displayName)
             if (!name.endsWith(EXTENSION, ignoreCase = true) || name.length == EXTENSION.length) {
-                return@withContext Result.Failed("Die Datei muss auf $EXTENSION enden")
+                return@withContext Result.Failed(FailureReason.WrongExtension(EXTENSION))
             }
             val id = name.dropLast(EXTENSION.length)
             val target = File(modelsDir, "$id$EXTENSION")
@@ -62,14 +62,14 @@ class ModelImporter(
                     }
                 }
                 if (target.exists()) return@withContext Result.NameTaken(id).also { part.delete() }
-                if (!part.renameTo(target)) return@withContext Result.Failed("Die Datei ließ sich nicht umbenennen").also { part.delete() }
+                if (!part.renameTo(target)) return@withContext Result.Failed(FailureReason.ImportRenameFailed).also { part.delete() }
                 Result.Imported(id)
             } catch (e: CancellationException) {
                 part.delete()
                 throw e
             } catch (e: IOException) {
                 part.delete()
-                Result.Failed(e.message ?: "Lesefehler")
+                Result.Failed(e.message?.let { FailureReason.Raw(it) } ?: FailureReason.ReadError)
             } catch (e: Throwable) {
                 part.delete()
                 throw e

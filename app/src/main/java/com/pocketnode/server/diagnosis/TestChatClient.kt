@@ -105,7 +105,7 @@ class TestChatClient(
             connection.outputStream.use { it.write(body(prompt).toByteArray()) }
             connection.responseCode
         } catch (e: ConnectException) {
-            emit(TestChatEvent.Failed("server_not_running", "Server läuft nicht", null))
+            emit(TestChatEvent.Failed("server_not_running", "Server not running", null))
             return
         }
         if (status != HttpURLConnection.HTTP_OK) {

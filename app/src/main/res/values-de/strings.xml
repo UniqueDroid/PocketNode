@@ -185,4 +185,19 @@
     <string name="opt_metric_decode">Schreiben %1$s tok/s</string>
     <string name="opt_metric_memory">%1$d MB</string>
     <string name="opt_metric_typical">typische Anfrage %1$s s</string>
+
+    <!-- Gründe für fehlgeschlagene Downloads und Importe (siehe FailureReasonTexts.kt) -->
+    <string name="reason_only_https_model_links">Nur https-Links auf eine .litertlm-Datei</string>
+    <string name="reason_download_already_running">Download für %1$s läuft bereits</string>
+    <string name="reason_low_storage">Weniger als 1 GB Speicher frei</string>
+    <string name="reason_insufficient_storage">Nicht genug Speicher für %1$d MB</string>
+    <string name="reason_download_cancelled">Abgebrochen</string>
+    <string name="reason_download_error">Fehler %1$d</string>
+    <string name="reason_download_file_missing">Datei fehlt</string>
+    <string name="reason_link_is_web_page">Der Link liefert eine Webseite statt einer Modelldatei</string>
+    <string name="reason_download_rename_failed">Umbenennen fehlgeschlagen</string>
+    <string name="reason_wrong_extension">Die Datei muss auf %1$s enden</string>
+    <string name="reason_import_rename_failed">Die Datei ließ sich nicht umbenennen</string>
+    <string name="reason_file_not_readable">Datei nicht lesbar</string>
+    <string name="reason_read_error">Lesefehler</string>
 </resources>
