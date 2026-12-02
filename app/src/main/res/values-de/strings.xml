@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <string name="notification_channel">PocketNode-Server</string>
     <string name="notification_title">PocketNode KI-Server</string>
     <string name="notification_stopped">Gestoppt</string>
@@ -174,6 +174,7 @@
     <string name="opt_error_gpu_unavailable">keine OpenCL-Bibliothek gefunden</string>
     <string name="opt_error_npu_libraries_missing">keine NPU-Bibliotheken hinzugefügt</string>
     <string name="opt_error_too_few_tokens">zu wenige Token für eine Messung</string>
+    <string name="opt_error_too_few_tokens_count" tools:ignore="PluralsCandidate">zu wenige Token für eine Messung (%1$d Token)</string>
     <string name="opt_error_insufficient_memory">%1$d MiB nötig, %2$d MiB frei</string>
     <string name="opt_problem_too_warm">Abgebrochen: Das Gerät kühlte nicht rechtzeitig ab. Abkühlen lassen und erneut versuchen.</string>
     <string name="opt_problem_all_failed">Kein Kandidat lieferte ein brauchbares Ergebnis. Es wurde kein Profil gespeichert.</string>

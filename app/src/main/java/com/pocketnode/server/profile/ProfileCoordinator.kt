@@ -90,6 +90,9 @@ class ProfileCoordinator(
      * A failure in it does not abort the optimization.
      */
     private val recordFingerprint: suspend (String) -> Unit = {},
+    /** Cool-down polling of the measurement; tests shorten it. */
+    private val thermalPollMs: Long = 5_000,
+    private val thermalMaxWaitMs: Long = 120_000,
 ) {
     /** Cached profiles; the local one is re-read after every saved measurement. */
     private class Profiles(val local: DeviceProfile?, val bundled: List<DeviceProfile>)
@@ -151,7 +154,10 @@ class ProfileCoordinator(
 
     /** Optimizer for [engine] with the version and date of this coordinator. */
     fun optimizer(engine: EngineManager, heat: () -> HeatReading, availableMemoryBytes: () -> Long?): EngineOptimizer =
-        EngineOptimizer(engine, heat, availableMemoryBytes, litertlmVersion, today)
+        EngineOptimizer(
+            engine, heat, availableMemoryBytes, litertlmVersion, today,
+            thermalPollMs = thermalPollMs, thermalMaxWaitMs = thermalMaxWaitMs,
+        )
 
     /**
      * Measures [file] with all possible candidates. A winner is saved in the local profile.

@@ -14,7 +14,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -51,6 +53,7 @@ import com.pocketnode.server.hardware.BatteryExemption
 import com.pocketnode.server.hardware.ThermalLevel
 import com.pocketnode.server.service.ServerStatus
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun OverviewScreen(viewModel: OverviewViewModel, modifier: Modifier = Modifier, onOpenServerMode: () -> Unit = {}) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -156,21 +159,29 @@ fun OverviewScreen(viewModel: OverviewViewModel, modifier: Modifier = Modifier, 
             }
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        // FlowRow: on a narrow screen a button moves to the next line instead of wrapping its label.
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             when (current.status) {
                 ServerStatus.Stopped, is ServerStatus.Failed, ServerStatus.BlockedByOptimization ->
-                    Button(onClick = { viewModel.start() }) { Text(stringResource(R.string.action_start)) }
-                else -> Button(onClick = { viewModel.stop() }) { Text(stringResource(R.string.action_stop)) }
+                    Button(onClick = { viewModel.start() }) { ButtonLabel(stringResource(R.string.action_start)) }
+                else -> Button(onClick = { viewModel.stop() }) { ButtonLabel(stringResource(R.string.action_stop)) }
             }
-            OutlinedButton(onClick = { showKey = true }) { Text(stringResource(R.string.action_show_key)) }
+            OutlinedButton(onClick = { showKey = true }) { ButtonLabel(stringResource(R.string.action_show_key)) }
             if (current.status is ServerStatus.Running) {
-                OutlinedButton(onClick = onOpenServerMode) { Text(stringResource(R.string.overview_server_mode)) }
+                OutlinedButton(onClick = onOpenServerMode) { ButtonLabel(stringResource(R.string.overview_server_mode)) }
             }
         }
     }
 
     if (showKey) ApiKeyDialog(current.apiKey) { showKey = false }
 }
+
+/** Button label on one line; the guard against wrapping inside the button. */
+@Composable
+private fun ButtonLabel(text: String) = Text(text, maxLines = 1, softWrap = false)
 
 @Composable
 private fun ThermalLine(state: OverviewUiState) {

@@ -78,6 +78,26 @@ class TestChatClientTest {
     }
 
     @Test
+    fun `request asks for up to 2048 tokens`() = runBlocking<Unit> {
+        val seen = java.util.concurrent.atomic.AtomicReference<String>()
+        val port = freePort()
+        val http = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", port), 0)
+        http.createContext("/") { ex ->
+            seen.set(ex.requestBody.readBytes().decodeToString())
+            ex.sendResponseHeaders(500, -1)
+            ex.close()
+        }
+        http.start()
+        try {
+            store.update { it.copy(port = port) }
+            client().ask("Hi").toList()
+        } finally {
+            http.stop(0)
+        }
+        assertTrue("\"max_tokens\":2048" in seen.get(), seen.get())
+    }
+
+    @Test
     fun `wrong api key yields invalid_api_key`() = runBlocking {
         server()
         val events = client { it.copy(apiKey = "falsch") }.ask("Hi").toList()

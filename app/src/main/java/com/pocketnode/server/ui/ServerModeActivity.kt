@@ -165,7 +165,7 @@ private fun ServerModeScreen(
 
 @Composable
 private fun ServerModeText(lines: ServerModeLines, hintVisible: Boolean, color: Color) {
-    val style = androidx.compose.ui.text.TextStyle(color = color, fontSize = 12.sp)
+    val style = androidx.compose.ui.text.TextStyle(color = color, fontSize = 16.sp)
     Text(
         when (lines.kind) {
             ServerModeKind.RUNNING -> stringResource(R.string.server_mode_running)

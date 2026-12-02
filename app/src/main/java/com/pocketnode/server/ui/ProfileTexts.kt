@@ -56,6 +56,8 @@ sealed interface CandidateErrorDetail {
 
 private val INSUFFICIENT_MEMORY_DETAIL = Regex("""${CandidateErrors.INSUFFICIENT_MEMORY}: (\d+) MiB required, (\d+) MiB free""")
 
+private val TOO_FEW_TOKENS_DETAIL = Regex("""${CandidateErrors.TOO_FEW_TOKENS}: (\d+) tokens""")
+
 fun candidateErrorDetail(error: String?): CandidateErrorDetail? {
     val text = error?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     return when (text) {
@@ -64,6 +66,8 @@ fun candidateErrorDetail(error: String?): CandidateErrorDetail? {
         CandidateErrors.TOO_FEW_TOKENS -> CandidateErrorDetail.Localized(R.string.opt_error_too_few_tokens)
         else -> INSUFFICIENT_MEMORY_DETAIL.matchEntire(text)?.let { m ->
             CandidateErrorDetail.Localized(R.string.opt_error_insufficient_memory, listOf(m.groupValues[1].toLong(), m.groupValues[2].toLong()))
+        } ?: TOO_FEW_TOKENS_DETAIL.matchEntire(text)?.let { m ->
+            CandidateErrorDetail.Localized(R.string.opt_error_too_few_tokens_count, listOf(m.groupValues[1].toLong()))
         } ?: CandidateErrorDetail.Raw(text)
     }
 }

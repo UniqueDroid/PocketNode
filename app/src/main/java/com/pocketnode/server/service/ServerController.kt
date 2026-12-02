@@ -27,6 +27,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -149,6 +150,9 @@ class ServerController(
     @Volatile
     private var optimization: Job? = null
     private val optimizationLock = Any()
+
+    /** Set by [cancelOptimization]: this cancel comes from the user, the server keeps running and needs a model again. */
+    private val userCancelledOptimization = java.util.concurrent.atomic.AtomicBoolean(false)
 
     /** true while a manual optimization runs with the server stopped. A start is then rejected. */
     @Volatile
@@ -395,6 +399,7 @@ class ServerController(
 
     /** Cancels the running optimization (user cancel: no further automatic measurement for this model). */
     fun cancelOptimization() {
+        if (optimization?.isActive == true) userCancelledOptimization.set(true)
         profiles?.cancel()
         optimization?.cancel()
     }
@@ -417,18 +422,35 @@ class ServerController(
         /** Library state of the backend that is measured with. */
         libraries: String,
     ) {
+        userCancelledOptimization.set(false)
         val result = try {
             coordinator.optimize(coordinator.optimizer(target, { heat.value }, availableMemoryBytes), file, automatic, libraries)
         } catch (e: CancellationException) {
+            // A cancel by the user leaves the server without a model: load it again. Any other cancel (server
+            // stopping, restart) must not reload: the engine goes away with the server.
+            if (loadWinner && userCancelledOptimization.getAndSet(false)) {
+                withContext(NonCancellable) { reload(target, file, "Model after the cancelled optimization") }
+            }
             throw e
         } catch (e: Exception) {
             log.log(ServerLog.Level.ERROR, "Optimization for ${file.id} failed", e)
-            return
+            null
         }
-        // Outside exclusive: afterwards the server accepts requests again.
-        if (loadWinner && result is OptimizationResult.Done) {
-            runCatching { target.load(file.id) }
-                .onFailure { log.log(ServerLog.Level.WARN, "Winner of the optimization for ${file.id} not loaded", it) }
+        // Outside exclusive: afterwards the server accepts requests again. Whatever the outcome (Done, AllFailed,
+        // TooWarm, error), the model is loaded again, otherwise the server stays without one.
+        if (loadWinner) {
+            reload(target, file, if (result is OptimizationResult.Done) "Winner of the optimization" else "Model after the optimization")
+        }
+    }
+
+    /** The normal load of [file]; a failure is only logged (WARN), never thrown. */
+    private suspend fun reload(target: EngineManager, file: ModelFile, what: String) {
+        try {
+            target.load(file.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log.log(ServerLog.Level.WARN, "$what for ${file.id} not loaded", e)
         }
     }
 
