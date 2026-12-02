@@ -99,9 +99,10 @@ class ServerControllerTest {
         usedLibraries: (InferenceBackend) -> String = { "" },
         catalog: ModelCatalog = this.catalog,
         backendFactory: () -> InferenceBackend = { backend },
+        logHook: (String) -> Unit = {},
     ): ServerController =
         ServerController(
-            settings, catalog, backendFactory, { 2 }, ServerLog { level, message, _ -> logs += message; leveledLogs += level to message }, scope,
+            settings, catalog, backendFactory, { 2 }, ServerLog { level, message, _ -> logs += message; leveledLogs += level to message; logHook(message) }, scope,
             host = "127.0.0.1",
             heat = heat,
             availableMemoryBytes = { freeMemory },
@@ -117,7 +118,7 @@ class ServerControllerTest {
     /** Unknown device without GPU and NPU: the optimization measures only the CPU with 2 threads. */
     private val recordedLibraries = mutableListOf<String>()
 
-    private fun coordinator(store: ProfileStore = profileStore()) = ProfileCoordinator(
+    private fun coordinator(store: ProfileStore = profileStore(), thermalPollMs: Long = 5_000, thermalMaxWaitMs: Long = 120_000) = ProfileCoordinator(
         store = store,
         identity = pixel,
         capabilities = HardwareCapabilities(File(dir, "npu"), vendorLibDirs = emptyList()),
@@ -130,6 +131,8 @@ class ServerControllerTest {
         log = ServerLog { _, _, _ -> },
         recommendedThreads = { 2 },
         recordFingerprint = { recordedLibraries += it },
+        thermalPollMs = thermalPollMs,
+        thermalMaxWaitMs = thermalMaxWaitMs,
     )
 
     private fun health(port: Int) = get(port, "/health", key = null).body()
@@ -625,6 +628,97 @@ class ServerControllerTest {
         assertNotNull(profileStore().local())
     }
 
+    /** Measurements (strict load) fail or block; the normal load works. [blockStrict]: strict loads hang until cancelled. */
+    private class StrictFailingBackend(private val fake: FakeBackend, private val blockStrict: Boolean = false) : InferenceBackend by fake {
+        val plainLoads = java.util.concurrent.atomic.AtomicInteger(0)
+
+        override suspend fun load(model: ModelFile, preferred: Accelerator, cpuThreads: Int, strict: Boolean): LoadedModel {
+            if (!strict) {
+                plainLoads.incrementAndGet()
+                return fake.load(model, preferred, cpuThreads, false)
+            }
+            if (blockStrict) kotlinx.coroutines.awaitCancellation()
+            error("measurement load intentionally fails")
+        }
+    }
+
+    private suspend fun ServerController.awaitLoaded(id: String) =
+        awaitStatus { (it as? ServerStatus.Running)?.engine.let { e -> e?.loaded?.id == id && !e.optimizing } }
+
+    @Test
+    fun `a failed optimization while serving loads the model again`() = runBlocking<Unit> {
+        backend = FakeBackend()
+        val failing = StrictFailingBackend(backend)
+        settings.update { it.copy(port = freePort(), selectedModel = "m2") }
+        val profiles = coordinator()
+        val controller = controller(profiles = profiles, backendFactory = { failing })
+        controller.start()
+        controller.awaitLoaded("m2")
+        assertNotNull(controller.startOptimization("m1")).join()
+        assertEquals(OptimizationProblem.ALL_FAILED, profiles.status.value.lastProblem)
+        val running = controller.awaitLoaded("m1") as ServerStatus.Running
+        assertEquals("m1", running.engine.loaded?.id)
+    }
+
+    @Test
+    fun `a too warm optimization loads the model again`() = runBlocking<Unit> {
+        settings.update { it.copy(port = freePort(), selectedModel = "m2") }
+        setHeat(ThermalLevel.MODERATE, 30.0)
+        val profiles = coordinator(thermalPollMs = 10, thermalMaxWaitMs = 30)
+        val controller = controller(profiles = profiles)
+        controller.start()
+        val running = controller.awaitLoaded("m2") as ServerStatus.Running
+        assertEquals("m2", running.engine.loaded?.id)
+        assertEquals(OptimizationProblem.TOO_WARM, profiles.status.value.lastProblem)
+    }
+
+    @Test
+    fun `a reload failure is only logged`() = runBlocking<Unit> {
+        backend = FakeBackend(failLoadFor = setOf("m2"))
+        settings.update { it.copy(port = freePort(), selectedModel = "m1") }
+        val controller = controller(profiles = coordinator())
+        controller.start()
+        controller.awaitLoaded("m1")
+        assertNotNull(controller.startOptimization("m2")).join()
+        withTimeout(3_000) { while (leveledLogs.none { it.first == ServerLog.Level.WARN && "not loaded" in it.second }) delay(10) }
+        assertTrue(controller.status.value is ServerStatus.Running)
+    }
+
+    @Test
+    fun `a user cancel while serving loads the model again`() = runBlocking<Unit> {
+        val blocking = StrictFailingBackend(FakeBackend(), blockStrict = true)
+        settings.update { it.copy(port = freePort(), selectedModel = "m2") }
+        val store = profileStore()
+        // No automatic measurement at the start: only the manual one blocks.
+        store.recordAttempt(pixel, "m2", 1, AttemptOutcome.CANCELLED)
+        val controller = controller(profiles = coordinator(store), backendFactory = { blocking })
+        controller.start()
+        controller.awaitLoaded("m2")
+        val job = assertNotNull(controller.startOptimization("m1"))
+        controller.awaitStatus { (it as? ServerStatus.Running)?.engine?.optimizing == true }
+        controller.cancelOptimization()
+        job.join()
+        controller.awaitLoaded("m1")
+    }
+
+    @Test
+    fun `stopping the server during an optimization does not reload`() = runBlocking<Unit> {
+        val blocking = StrictFailingBackend(FakeBackend(), blockStrict = true)
+        settings.update { it.copy(port = freePort(), selectedModel = "m2") }
+        val store = profileStore()
+        // No automatic measurement at the start: only the manual one blocks.
+        store.recordAttempt(pixel, "m2", 1, AttemptOutcome.CANCELLED)
+        val controller = controller(profiles = coordinator(store), backendFactory = { blocking })
+        controller.start()
+        controller.awaitLoaded("m2")
+        val loadsBefore = blocking.plainLoads.get()
+        val job = assertNotNull(controller.startOptimization("m1"))
+        controller.awaitStatus { (it as? ServerStatus.Running)?.engine?.optimizing == true }
+        controller.stop()
+        job.join()
+        assertEquals(loadsBefore, blocking.plainLoads.get())
+    }
+
     @Test
     fun `health reports none without profile and optimization disabled`() = runBlocking {
         val store = profileStore()
@@ -960,5 +1054,96 @@ class ServerControllerTest {
 
         assertNull(profiles.status.value.lastResult)
         assertEquals(ProfileSource.NONE, profiles.status.value.source)
+    }
+
+    /** Unload takes a while, like the server stop in the real app. */
+    private class SlowUnloadBackend(private val fake: FakeBackend, private val unloadMs: Long) : InferenceBackend by fake {
+        val unloadStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+
+        override suspend fun unload() {
+            unloadStarted.complete(Unit)
+            delay(unloadMs)
+            fake.unload()
+        }
+    }
+
+    @Test
+    fun `a stop during a restart wins and leaves nothing running`() = runBlocking<Unit> {
+        val slow = SlowUnloadBackend(FakeBackend(), unloadMs = 500)
+        val port = freePort()
+        settings.update { it.copy(port = port) }
+        val controller = controller(backendFactory = { slow })
+        controller.start()
+
+        val restart = scope.async { controller.restart() }
+        withTimeout(5_000) { slow.unloadStarted.await() }
+        controller.stop()
+        restart.await()
+
+        assertEquals(ServerStatus.Stopped, controller.status.value)
+        assertFailsWith<java.io.IOException> { health(port) }
+    }
+
+    @Test
+    fun `a start refused while the standalone run ends in the same moment is not lost`() = runBlocking<Unit> {
+        backend = FakeBackend(loadDelayMs = 60_000)
+        settings.update { it.copy(port = freePort()) }
+        val profiles = coordinator()
+        var job: Job? = null
+        lateinit var controller: ServerController
+        // The refusal is logged before the status becomes Blocked: end the run exactly in that gap, so its
+        // completion handler sees a status that is not yet Blocked.
+        controller = controller(profiles = profiles, logHook = { message ->
+            if ("only after the running optimization" in message) {
+                controller.cancelOptimization()
+                runBlocking { job!!.join() }
+                Thread.sleep(200)
+            }
+        })
+        job = assertNotNull(controller.startOptimization("m1"))
+        withTimeout(5_000) { profiles.status.first { it.optimizing != null } }
+
+        controller.start()
+
+        controller.awaitStatus { it is ServerStatus.Running }
+    }
+
+    @Test
+    fun `a cancel right after starting a manual run leaves a model loaded`() = runBlocking<Unit> {
+        val blocking = StrictFailingBackend(FakeBackend(), blockStrict = true)
+        settings.update { it.copy(port = freePort(), selectedModel = "m2") }
+        val store = profileStore()
+        store.recordAttempt(pixel, "m2", 1, AttemptOutcome.CANCELLED)
+        val controller = controller(profiles = coordinator(store), backendFactory = { blocking })
+        controller.start()
+        controller.awaitLoaded("m2")
+
+        val job = assertNotNull(controller.startOptimization("m1"))
+        controller.cancelOptimization()
+        job.join()
+
+        controller.awaitStatus { (it as? ServerStatus.Running)?.engine.let { e -> e?.loaded != null && !e.optimizing } }
+    }
+
+    @Test
+    fun `loadModel looks the model up off the caller thread`() = runBlocking<Unit> {
+        val caller = Thread.currentThread()
+        val lookups = java.util.concurrent.CopyOnWriteArrayList<Thread>()
+        val models = object : ModelCatalog {
+            val inner = GrowingCatalog()
+            override fun list(): List<ModelFile> = inner.list()
+            override fun find(id: String): ModelFile? = inner.find(id).also { lookups += Thread.currentThread() }
+        }
+        val profiles = coordinator()
+        settings.update { it.copy(port = freePort()) }
+        val controller = controller(profiles = profiles, catalog = models)
+        controller.start()
+        models.inner.models += ModelFile("m1", "/m1", 1)
+        lookups.clear()
+
+        controller.loadModel("m1")
+
+        assertTrue(lookups.isNotEmpty())
+        assertTrue(lookups.none { it === caller }, "model lookup ran on the caller thread")
     }
 }

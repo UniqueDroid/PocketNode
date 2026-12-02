@@ -20,6 +20,8 @@ data class Settings(
     val idleUnloadMinutes: Int = 0,
     /** Open the dark server mode screen when the server runs and the app is in the foreground. */
     val serverModeOnStart: Boolean = false,
+    /** Absolute path of an extra folder with `.litertlm` files on the device storage; `null` = none. */
+    val modelFolder: String? = null,
 ) {
     companion object {
         const val DEFAULT_PORT = 8080

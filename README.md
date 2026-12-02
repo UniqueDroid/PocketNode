@@ -13,9 +13,9 @@ Reference device: Pixel 7 Pro (Tensor G2, Mali-G710, 12 GB RAM).
 
 ## Status
 
-**Stage 5 of 6: dedicated server operation (server mode screen, heat limits for continuous operation, more CPU variants, charge-limit hint).**
+**Stage 6: model folder and polish (models read in place from a folder on the device storage, fixes from the device test).**
 
-GPU inference on the Pixel 7 Pro works (about 10–12 tokens/s with `gemma-4-E2B-it`). The remaining device checks are in [docs/geraetetest-stufe-2.md](docs/geraetetest-stufe-2.md), [docs/geraetetest-stufe-3.md](docs/geraetetest-stufe-3.md), [docs/geraetetest-stufe-4.md](docs/geraetetest-stufe-4.md) and [docs/geraetetest-stufe-5.md](docs/geraetetest-stufe-5.md).
+GPU inference on the Pixel 7 Pro works (about 10–12 tokens/s with `gemma-4-E2B-it`). The remaining device checks are in [docs/geraetetest-stufe-2.md](docs/geraetetest-stufe-2.md), [docs/geraetetest-stufe-3.md](docs/geraetetest-stufe-3.md), [docs/geraetetest-stufe-4.md](docs/geraetetest-stufe-4.md), [docs/geraetetest-stufe-5.md](docs/geraetetest-stufe-5.md) and [docs/geraetetest-stufe-6.md](docs/geraetetest-stufe-6.md).
 
 | Stage | Content | State |
 |---|---|---|
@@ -24,7 +24,10 @@ GPU inference on the Pixel 7 Pro works (about 10–12 tokens/s with `gemma-4-E2B
 | 3 Robustness | RAM guard, thermal handling, autostart, idle unload, model download, diagnostics | done, device test open |
 | 4 Device profiles | Device profiles, engine optimization (GPU / CPU threads / NPU), export, NPU libraries | done, device test open |
 | 5 Server operation | Server mode screen, heat limits with battery temperature, CPU variant with all cores, charge-limit hint | done, device test open |
-| 6 Embeddings | `/v1/embeddings` on the NPU, only if the probe succeeds | open |
+| 6 Model folder and polish | Model folder on the device storage, reload after a failed optimization, token count for `too_few_tokens`, larger server-mode text, test chat 2048 tokens, notification offers "Start" when stopped | done, device test open |
+| 7 Performance | Use the hardware more | open |
+| 8 Web admin | Web admin with several API keys | open |
+| 9 Embeddings | `/v1/embeddings`, only if the NPU probe succeeds | open |
 
 Design and plans:
 
@@ -34,6 +37,7 @@ Design and plans:
 - [Plan for stage 3](docs/superpowers/plans/2026-11-29-pocketnode-stufe-3-robustheit.md)
 - [Design for stage 4: device profiles](docs/superpowers/specs/2026-11-30-pocketnode-geraeteprofile-design.md)
 - [Design for stage 5: dedicated server operation](docs/superpowers/specs/2026-12-01-pocketnode-server-betrieb-design.md)
+- [Design for stage 6: model folder and polish](docs/superpowers/specs/2026-12-02-pocketnode-model-folder-design.md)
 
 ## Modules
 
@@ -55,15 +59,32 @@ Design and plans:
 
 The debug APK is signed with a fixed key that is checked into this repository (`app/debug.keystore`). Updates therefore install over the previous version without losing the downloaded models. Because the key is public, anyone could sign an APK that replaces yours: install only builds from this repository, for your own use.
 
+### Model folder
+
+Instead of importing a model (which copies it into the app's folder), you can point PocketNode at a folder on the device storage, for example `/storage/emulated/0/AI-Modelle`. Every `.litertlm` file in it appears on the **Models** screen marked "from folder" and is read in place, without a copy.
+
+1. In **Settings**, under "Model folder", tap "Grant access". This opens the system screen "All files access" for the app. PocketNode needs that permission (`MANAGE_EXTERNAL_STORAGE`) to hand LiteRT-LM a normal file path. It uses it only to list and read `.litertlm` files in the chosen folder. Back in the app, the state updates without a restart.
+2. Tap "Choose folder" and pick the folder in the system picker. Only folders on the device storage are accepted: the internal storage (`primary:<folder>` becomes `<external storage>/<folder>`) and SD cards or other volumes (`<volume>:<folder>` becomes `/storage/<volume>/<folder>`). Cloud providers, the Downloads provider and anything else are rejected with a message, and nothing is stored. Only the resulting path is stored, one folder at a time.
+3. "Remove" forgets the folder; its models disappear from the list without a server restart.
+
+Rules:
+
+- **Duplicates:** If a file in the model folder has the same model id (file name without the extension) as a model in the app's folder, the app folder's file wins, the folder file is skipped, and the log shows one WARN line per change.
+- **No delete:** The app never deletes files in the model folder; the "Delete" button is hidden for folder models. Downloads and imports still go into the app's folder.
+- **Folder gone or access revoked:** If the folder is missing, unreadable or the "All files access" permission is revoked, the folder contributes no models and Settings shows the reason. No crash, models in the app's folder keep working and the server keeps running. A model loaded from the folder stays loaded even if its file is deleted or the folder vanishes; it disappears from the list and from `/v1/models`, and a request naming it after another model was loaded gets `404 model_not_found`. Nothing crashes.
+- **Everything else works the same:** folder models are selectable, loadable, optimizable (profiles are keyed by file name and size) and listed by `/v1/models`.
+- When the Models screen has no model at all, its hint also mentions that a model folder can be set in Settings.
+
 ### Continuous operation
 
 - **Heat limits:** The system thermal status and the battery temperature are evaluated together. New requests get `503 too_hot` with `Retry-After: 30` from thermal status `CRITICAL` **or** a battery at 45 °C or more; a running generation finishes. The running generation is aborted from `EMERGENCY` **or** 50 °C. After rejecting, requests are admitted again only when the status is below `CRITICAL` **and** the battery is at 42 °C or less (3 °C gap against flapping); if the battery temperature is unknown, only the status counts. The overview shows the thermal status, the battery temperature and a warning while requests are rejected, also when the server is stopped. The engine optimization also waits (up to 2 minutes) until the status is below `MODERATE` **and** the battery is below 45 °C (an unknown battery temperature does not hold it back). The limits are constants in `core/.../hardware/HeatGuard.kt`.
-- **Server mode:** For a phone that only serves, the overview has a "Server mode" button (or the setting "Open server mode when the server runs" opens it once per server run while the app is visible; the boot start itself never opens it, but bringing the app to the foreground while the server runs can open it once). The screen stays on at minimal brightness, shows only a few grey status lines (address, model and accelerator, queue, speed, thermal status and battery temperature) on black, hides the system bars and moves the lines every minute against burn-in. A tap shows "Double-tap to exit" for 5 s; a double tap or back leaves it, and the server keeps running. Because the app is in the foreground with the screen on, the low-latency Wi-Fi lock applies.
+- **Server mode:** For a phone that only serves, the overview has a "Server mode" button (or the setting "Open server mode when the server runs" opens it once per server run while the app is visible; the boot start itself never opens it, but bringing the app to the foreground while the server runs can open it once). The screen stays on at minimal brightness, shows only a few grey status lines (address, model and accelerator, queue, speed, thermal status and battery temperature) on black, hides the system bars and moves the lines every minute against burn-in (16 sp text, grey). A tap shows "Double-tap to exit" for 5 s; a double tap or back leaves it, and the server keeps running. Because the app is in the foreground with the screen on, the low-latency Wi-Fi lock applies.
 - **Charge limit:** While charging at 90 % or more, the overview suggests limiting the charge to 80 % in the system battery settings (button "Battery settings", "Hide" hides the hint for good). Android normally does not let apps read whether a charge limit is already active, so the hint may show even if it is.
+- **Notification:** While the server starts or runs, the notification offers "Stop". When the server is stopped (from the app or the notification), the notification says "Stopped" and offers "Start"; tapping it starts the server again, and the notification then shows the real status. After a failed start (for example the port is taken) it offers "Start" (retry) and "Stop", because a failed server still holds the foreground service. The stopped notification can be swiped away.
 - **Memory:** Before loading, the app checks that free RAM covers 1.2 × the model file plus 512 MB. Otherwise the request fails with `503 insufficient_memory`, naming both numbers.
 - **Autostart:** In **Settings**, "Start after reboot (if it was running)" restarts the server after the phone booted, but only if it was running before. It starts once the phone has been unlocked for the first time.
 - **Idle unload:** Optionally frees the model's memory after 15 to 120 minutes without requests. The next request loads it again, which takes a few seconds.
-- **Diagnosis:** The fourth tab shows the device profile and the last 200 log entries, with a button to copy both into a bug report. Its "Test model" card sends a question through the app's own API on `127.0.0.1` (API key, streaming) and shows the answer live with time to first token and tokens/s. If it works there but not from another device, the problem is the network, not the server.
+- **Diagnosis:** The fourth tab shows the device profile and the last 200 log entries, with a button to copy both into a bug report. Its "Test model" card sends a question through the app's own API on `127.0.0.1` (API key, streaming; up to 2048 output tokens) and shows the answer live with time to first token and tokens/s. If it works there but not from another device, the problem is the network, not the server.
 - **GPU fallback:** The overview shows a clear notice when the GPU was requested but the model runs on the CPU. The reason is in logcat under the tag `PocketNode`.
 - **Wi-Fi with the screen off:** The app holds a low-latency Wi-Fi lock, but Android only honours it while the screen is on and the app is in the foreground. With the screen off, Wi-Fi power saving adds a few hundred milliseconds to the first response. For the lowest latency, run the phone with the screen on, ideally in server mode.
 
@@ -91,9 +112,9 @@ A device profile tells PocketNode which compute unit (CPU, GPU or NPU), how many
 
 The setting **Accelerator** in the settings keeps working: "Automatic" follows the profile, "GPU" and "CPU" override the compute unit but keep the profile's threads and memory factor.
 
-**Engine optimization** measures what is possible on the device (CPU thread variants: the recommended count, the fast cores and all cores, each at most 8 and without duplicates, so 4 and 8 on the Pixel 7 Pro; GPU if an OpenCL library exists, NPU if its libraries were added), one candidate after the other, with a fixed benchmark prompt of about 256 tokens. The winner is the setting that answers a typical agent request fastest: reading 1500 prompt tokens plus writing 300 answer tokens (prefill and decode both count; Open WebUI sends long system prompts, history and tool descriptions). An NPU within 10 % of the best wins anyway because it draws less power and stays cooler. The Diagnosis tab shows the typical-request time per candidate. The result is stored as the measured profile and applied on every later start.
+**Engine optimization** measures what is possible on the device (CPU thread variants: the recommended count, the fast cores and all cores, each at most 8 and without duplicates, so 4 and 8 on the Pixel 7 Pro; GPU if an OpenCL library exists, NPU if its libraries were added), one candidate after the other, with a fixed benchmark prompt of about 256 tokens. The winner is the setting that answers a typical agent request fastest: reading 1500 prompt tokens plus writing 300 answer tokens (prefill and decode both count; Open WebUI sends long system prompts, history and tool descriptions). An NPU within 10 % of the best wins anyway because it draws less power and stays cooler. The Diagnosis tab shows the typical-request time per candidate. A candidate that fails because the run produced too few tokens shows how many it produced, e.g. "too few tokens for a measurement (produced: 1)". The result is stored as the measured profile and applied on every later start.
 
-- **Automatic:** On a device without any profile, the optimization runs the first time the server starts with a model installed (for the selected or first model), or the first time you tap "Load" on a model in the app. A model loaded implicitly by an API request does not start it. Until it finishes, the API answers `503 optimizing` with `Retry-After: 30`, and `/health` reports `status: unavailable`. Afterwards the winner is loaded.
+- **Automatic:** On a device without any profile, the optimization runs the first time the server starts with a model installed (for the selected or first model), or the first time you tap "Load" on a model in the app. A model loaded implicitly by an API request does not start it. Until it finishes, the API answers `503 optimizing` with `Retry-After: 30`, and `/health` reports `status: unavailable`. Afterwards the winner is loaded. If a run that was started with "load the winner" ends without a winner (the device got too warm, the run was cancelled or every candidate failed), the model is loaded again with its normal profile or default settings instead of leaving the server without a model; if that reload fails, it is only logged.
 - **Retries:** If the device got too warm or the app was killed mid-measurement, the next start tries again, at most 3 attempts in total. After a cancel by the user or when every candidate failed, nothing runs automatically any more; start it by hand. A restart or stop caused by the app itself does not count.
 - **By hand:** Diagnosis, card "Engine optimization": start, cancel, results table. "Export profile" opens the Android share sheet with the JSON file (only with a measured profile). The server may be stopped meanwhile; starting the server then waits and happens by itself once the run ends. With the server stopped, stay in the app while it measures: if the app goes to the background, the run is cancelled without saving anything (without the server's foreground service Android could freeze it mid-measurement).
 - **Re-measure hint:** The card suggests measuring again when the profile was measured with another LiteRT-LM version, or when the NPU libraries changed since the last successful measurement.

@@ -7,6 +7,7 @@ import com.pocketnode.server.engine.EngineException
 import com.pocketnode.server.engine.EngineState
 import com.pocketnode.server.engine.ModelCatalog
 import com.pocketnode.server.engine.ModelFile
+import com.pocketnode.server.engine.ModelSource
 import com.pocketnode.server.engine.toEngineError
 import com.pocketnode.server.models.DownloadProgress
 import com.pocketnode.server.models.DownloadResult
@@ -19,7 +20,9 @@ import com.pocketnode.server.service.ServerStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -28,7 +31,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineDispatcher
 import java.io.InputStream
 
-data class ModelRow(val id: String, val sizeMb: Long, val loaded: Boolean, val loading: Boolean)
+data class ModelRow(val id: String, val sizeMb: Long, val loaded: Boolean, val loading: Boolean, val fromFolder: Boolean = false)
 
 sealed interface ModelsMessage {
     data class Imported(val id: String) : ModelsMessage
@@ -56,7 +59,7 @@ data class ModelsUiState(
 private const val MB = 1024L * 1024L
 
 fun modelRows(files: List<ModelFile>, engine: EngineState?): List<ModelRow> = files.map {
-    ModelRow(it.id, it.sizeBytes / MB, loaded = engine?.loaded?.id == it.id, loading = engine?.loading == it.id)
+    ModelRow(it.id, it.sizeBytes / MB, loaded = engine?.loaded?.id == it.id, loading = engine?.loading == it.id, fromFolder = it.source == ModelSource.FOLDER)
 }
 
 class ModelsViewModel(
@@ -71,6 +74,8 @@ class ModelsViewModel(
     private val pollDownloads: () -> Unit = {},
     private val dismissDownload: (String) -> Unit = {},
     private val cancelDownload: (String) -> Unit = {},
+    /** Emits when the model folder setting changes; the list is reloaded then. */
+    private val modelFolder: Flow<String?> = emptyFlow(),
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(ModelsUiState())
     val state: StateFlow<ModelsUiState> = mutableState.asStateFlow()
@@ -78,6 +83,7 @@ class ModelsViewModel(
     init {
         viewModelScope.launch { status.collect { reload() } }
         viewModelScope.launch { downloads.collect { onDownloads(it) } }
+        viewModelScope.launch { modelFolder.collect { reload() } }
     }
 
     /** Checks the URL itself so that a wrong input gives a message immediately. */
@@ -145,6 +151,8 @@ class ModelsViewModel(
     }
 
     fun delete(id: String) {
+        // Files in the model folder belong to the user; the app never deletes them.
+        if (mutableState.value.models.firstOrNull { it.id == id }?.fromFolder == true) return
         val engine = (status.value as? ServerStatus.Running)?.engine
         if (engine?.loaded?.id == id || engine?.loading == id) {
             mutableState.update { it.copy(message = ModelsMessage.DeleteLoaded(id)) }

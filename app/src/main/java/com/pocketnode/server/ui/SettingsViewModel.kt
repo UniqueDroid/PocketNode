@@ -2,6 +2,7 @@ package com.pocketnode.server.ui
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.pocketnode.server.models.pickedFolderPath
 import com.pocketnode.server.service.ServerStatus
 import com.pocketnode.server.settings.AcceleratorPreference
 import com.pocketnode.server.settings.Settings
@@ -16,6 +17,8 @@ import kotlinx.coroutines.launch
 
 sealed interface SettingsMessage {
     data object InvalidPort : SettingsMessage
+    /** The picked folder is not on the device's storage (cloud or downloads provider). */
+    data object FolderNotOnDevice : SettingsMessage
 }
 
 /**
@@ -55,6 +58,25 @@ class SettingsViewModel(
     fun setServerModeOnStart(value: Boolean): Job = viewModelScope.launch { store.update { it.copy(serverModeOnStart = value) } }
 
     fun setAuthDisabled(value: Boolean): Job = viewModelScope.launch { store.update { it.copy(authDisabled = value) } }
+
+    /**
+     * Saves the folder of a picker result; a provider or document id that is not on the device storage saves nothing and
+     * sets [SettingsMessage.FolderNotOnDevice]. No server restart: the catalog reads the folder per call.
+     */
+    fun onFolderPicked(authority: String?, documentId: String?, externalRoot: String): Job = viewModelScope.launch {
+        val path = pickedFolderPath(authority, documentId, externalRoot)
+        if (path == null) {
+            mutableMessage.value = SettingsMessage.FolderNotOnDevice
+            return@launch
+        }
+        mutableMessage.value = null
+        store.update { it.copy(modelFolder = path) }
+    }
+
+    fun clearFolder(): Job = viewModelScope.launch {
+        mutableMessage.value = null
+        store.update { it.copy(modelFolder = null) }
+    }
 
     fun regenerateApiKey(): Job = viewModelScope.launch { store.regenerateApiKey() }
 

@@ -97,7 +97,7 @@ class EngineOptimizer(
     private class Measured(val result: CandidateResult, val growthBytes: Long?)
 
     /** Rates of a measurement run; `null` if they could not be determined. */
-    private class Rates(val prefillTps: Double?, val decodeTps: Double?)
+    private class Rates(val prefillTps: Double?, val decodeTps: Double?, val tokens: Int)
 
     /**
      * Measures [candidates] in this order. [unavailable] is carried into the result unchanged.
@@ -179,7 +179,7 @@ class EngineOptimizer(
                     growth,
                 )
             } else {
-                failed(candidate, threads, loadMs, growth, CandidateErrors.TOO_FEW_TOKENS)
+                failed(candidate, threads, loadMs, growth, CandidateErrors.tooFewTokens(rates.tokens))
             }
         } catch (e: CancellationException) {
             throw e
@@ -213,7 +213,7 @@ class EngineOptimizer(
                 is GenerationEvent.Started -> Unit
             }
         }
-        if (tokens == 0) return Rates(null, null)
+        if (tokens == 0) return Rates(null, null, 0)
         val end = doneAt ?: nanoTime()
         val inputTokens = promptTokens?.takeIf { it > 0 } ?: ESTIMATED_PROMPT_TOKENS
         val prefillNanos = firstTokenAt - start
@@ -221,6 +221,7 @@ class EngineOptimizer(
         return Rates(
             prefillTps = if (prefillNanos > 0) inputTokens * NANOS_PER_SECOND / prefillNanos else null,
             decodeTps = if (tokens >= 2 && decodeNanos > 0) (tokens - 1) * NANOS_PER_SECOND / decodeNanos else null,
+            tokens = tokens,
         )
     }
 

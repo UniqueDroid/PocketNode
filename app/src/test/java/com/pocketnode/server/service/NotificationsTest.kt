@@ -46,3 +46,26 @@ class NotificationsTest {
         )
     }
 }
+
+class NotificationActionTest {
+    @Test
+    fun `stopped offers start only`() {
+        assertEquals(listOf(NotificationAction.START), notificationActions(ServerStatus.Stopped))
+    }
+
+    @Test
+    fun `failed offers retry and stop`() {
+        assertEquals(
+            listOf(NotificationAction.START, NotificationAction.STOP),
+            notificationActions(ServerStatus.Failed(FailureCause.PortInUse(8080))),
+        )
+    }
+
+    @Test
+    fun `starting running and blocked offer stop only`() {
+        val stopOnly = listOf(NotificationAction.STOP)
+        assertEquals(stopOnly, notificationActions(ServerStatus.Starting))
+        assertEquals(stopOnly, notificationActions(ServerStatus.Running(8080, EngineState())))
+        assertEquals(stopOnly, notificationActions(ServerStatus.BlockedByOptimization))
+    }
+}

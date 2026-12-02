@@ -13,6 +13,7 @@ Each file is a JSON object (`schemaVersion` 1) with:
 - `tasks`: for each task (currently `chat`) a device default `default` (accelerator, CPU threads, memory factor)
   and the measurements of individual models (`models`) with all tested candidates
 - `error` of a candidate: a fixed English code (`gpu_unavailable`, `npu_libraries_missing`, `too_few_tokens`,
+  `too_few_tokens: <n> tokens` with the number of tokens the run produced (older files carry the plain code),
   `insufficient_memory: … MiB required, … MiB free`) or the sanitized error text of the engine (without paths and IP addresses)
 
 Files with an unknown schema version, broken JSON or implausible values are skipped by the app.

@@ -30,6 +30,7 @@ class SettingsStore(
         val autostart = booleanPreferencesKey("autostart")
         val idleUnloadMinutes = intPreferencesKey("idle_unload_minutes")
         val serverModeOnStart = booleanPreferencesKey("server_mode_on_start")
+        val modelFolder = stringPreferencesKey("model_folder")
     }
 
     val settings: Flow<Settings> = flow {
@@ -58,6 +59,7 @@ class SettingsStore(
             prefs[Keys.autostart] = next.autostart
             prefs[Keys.idleUnloadMinutes] = next.idleUnloadMinutes
             prefs[Keys.serverModeOnStart] = next.serverModeOnStart
+            if (next.modelFolder != null) prefs[Keys.modelFolder] = next.modelFolder else prefs.remove(Keys.modelFolder)
         }
     }
 
@@ -87,5 +89,6 @@ class SettingsStore(
         autostart = this[Keys.autostart] ?: false,
         idleUnloadMinutes = this[Keys.idleUnloadMinutes] ?: 0,
         serverModeOnStart = this[Keys.serverModeOnStart] ?: false,
+        modelFolder = this[Keys.modelFolder],
     )
 }

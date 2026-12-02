@@ -7,7 +7,20 @@ import android.system.Os
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.preferencesDataStoreFile
 import com.pocketnode.server.api.ServerLog
+import android.os.Environment
+import android.os.Looper
+import com.pocketnode.server.engine.CombinedModelCatalog
 import com.pocketnode.server.engine.DirectoryModelCatalog
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.ConcurrentHashMap
 import com.pocketnode.server.engine.litert.LiteRtLmBackend
 import com.pocketnode.server.service.ServerController
 import kotlinx.coroutines.CoroutineScope
@@ -48,12 +61,68 @@ class AppContainer(context: Context) {
     /** Cache for translated GPU shaders so that later starts are faster. */
     val engineCacheDir: File = File(appContext.cacheDir, "litert").apply { mkdirs() }
 
-    val catalog = DirectoryModelCatalog(modelsDir)
+    val eventLog = EventLog()
+
+    /** Lives as long as the process. Service and UI control the server through it. */
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    private val modelFolderState = MutableStateFlow<String?>(null)
+    private val modelFolderLoaded = CompletableDeferred<Unit>()
+
+    /** The model folder setting; updated before it emits, so a reload on a change sees the new folder. */
+    val modelFolder: StateFlow<String?> = modelFolderState.asStateFlow()
+
+    /** Duplicate pairs (id, skipped path) that were logged already; cleared when the folder changes. */
+    private val loggedDuplicates: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    init {
+        // Never block the main thread on DataStore: the field is filled asynchronously.
+        scope.launch {
+            try {
+                settingsStore.settings.map { it.modelFolder }.distinctUntilChanged().collect { path ->
+                    loggedDuplicates.clear()
+                    modelFolderState.value = path
+                    modelFolderLoaded.complete(Unit)
+                }
+            } finally {
+                // A collector that ends before its first value must not make every later lookup wait.
+                modelFolderLoaded.complete(Unit)
+            }
+        }
+    }
+
+    /**
+     * The model folder as a directory, or `null` without a folder or without "All files access". Off the
+     * main thread it waits (briefly) for the first read of the setting so a server start right after the
+     * process start does not miss the folder; on the main thread it never waits.
+     */
+    private fun modelFolderDir(): File? {
+        if (!modelFolderLoaded.isCompleted && !Looper.getMainLooper().isCurrentThread) {
+            runBlocking { withTimeoutOrNull(2_000) { modelFolderLoaded.await() } }
+        }
+        return modelFolderState.value?.takeIf { Environment.isExternalStorageManager() }?.let(::File)
+    }
+
+    /** Called on every list that meets the duplicate: logs each (id, path) pair once, never throws. */
+    private fun onDuplicateModel(id: String, skippedPath: String) {
+        try {
+            if (loggedDuplicates.add("$id\u0000$skippedPath")) {
+                eventLog.log(
+                    ServerLog.Level.WARN,
+                    "Model '$id' in the model folder is hidden by the imported model of the same name ($skippedPath)",
+                    null,
+                )
+            }
+        } catch (_: Exception) {
+            // A log failure must not break the model list.
+        }
+    }
+
+    val catalog = CombinedModelCatalog(DirectoryModelCatalog(modelsDir), folder = { modelFolderDir() }, onDuplicate = ::onDuplicateModel)
     // Adopt the downloads first, then clean up: partial files of running downloads stay.
     val downloader = ModelDownloader(appContext, modelsDir)
     val importer = ModelImporter(modelsDir, keepParts = downloader.ownedPartNames())
     val deviceInfo = DeviceInfo(appContext)
-    val eventLog = EventLog()
     val thermalMonitor = ThermalMonitor(appContext)
 
     /** Remembers whether server mode was already opened automatically for the current server run. */
@@ -117,9 +186,6 @@ class AppContainer(context: Context) {
             eventLog.log(ServerLog.Level.WARN, "NPU libraries not readable, state unknown", e)
             UNKNOWN_LIBRARIES
         }
-
-    /** Lives as long as the process. Service and UI control the server through it. */
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     val controller = ServerController(
         settingsStore = settingsStore,

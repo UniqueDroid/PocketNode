@@ -22,6 +22,23 @@ class ProfileTextsTest {
     }
 
     @Test
+    fun `too few tokens with a count maps to the counted text`() {
+        assertEquals(
+            CandidateErrorDetail.Localized(R.string.opt_error_too_few_tokens_count, listOf(1L)),
+            candidateErrorDetail(CandidateErrors.tooFewTokens(1)),
+        )
+        assertEquals(
+            CandidateErrorDetail.Localized(R.string.opt_error_too_few_tokens_count, listOf(0L)),
+            candidateErrorDetail("too_few_tokens: 0 tokens"),
+        )
+    }
+
+    @Test
+    fun `plain too few tokens still maps`() {
+        assertEquals(CandidateErrorDetail.Localized(R.string.opt_error_too_few_tokens), candidateErrorDetail("too_few_tokens"))
+    }
+
+    @Test
     fun `unknown or raw error text is shown as it is`() {
         val raw = "UnsupportedOperationException: NPU delegate failed"
         assertEquals(CandidateErrorDetail.Raw(raw), candidateErrorDetail(raw))

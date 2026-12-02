@@ -19,6 +19,7 @@
     <string name="status_failed">Fehler: %1$s</string>
     <string name="status_blocked_by_optimization">Server wartet: Eine Optimierung läuft. Er startet danach von selbst.</string>
     <string name="action_start">Server starten</string>
+    <string name="action_start_short">Starten</string>
     <string name="action_show_key">API-Key zeigen</string>
     <string name="action_copy">Kopieren</string>
     <string name="action_close">Schließen</string>
@@ -35,7 +36,7 @@
     <string name="overview_auth_off">Achtung: Authentifizierung ist aus</string>
     <string name="key_title">API-Key</string>
     <string name="key_copied">API-Key kopiert</string>
-    <string name="models_empty">Noch keine Modelle. Importiere eine .litertlm-Datei oder kopiere sie mit:\nadb push modell.litertlm %1$s/</string>
+    <string name="models_empty">Noch keine Modelle. Importiere eine .litertlm-Datei oder kopiere sie mit:\nadb push modell.litertlm %1$s/\nDu kannst auch in den Einstellungen einen Modellordner festlegen.</string>
     <string name="models_import">Modell importieren</string>
     <string name="models_importing">Importiere … %1$d MB</string>
     <string name="models_size">%1$d MB</string>
@@ -174,6 +175,7 @@
     <string name="opt_error_gpu_unavailable">keine OpenCL-Bibliothek gefunden</string>
     <string name="opt_error_npu_libraries_missing">keine NPU-Bibliotheken hinzugefügt</string>
     <string name="opt_error_too_few_tokens">zu wenige Token für eine Messung</string>
+    <string name="opt_error_too_few_tokens_count">zu wenige Token für eine Messung (erzeugt: %1$d)</string>
     <string name="opt_error_insufficient_memory">%1$d MiB nötig, %2$d MiB frei</string>
     <string name="opt_problem_too_warm">Abgebrochen: Das Gerät kühlte nicht rechtzeitig ab. Abkühlen lassen und erneut versuchen.</string>
     <string name="opt_problem_all_failed">Kein Kandidat lieferte ein brauchbares Ergebnis. Es wurde kein Profil gespeichert.</string>
@@ -220,4 +222,16 @@
     <string name="reason_file_not_readable">Datei nicht lesbar</string>
     <string name="reason_read_error">Lesefehler</string>
     <string name="server_failure_port_in_use">Port %1$d ist belegt</string>
+    <string name="models_from_folder">aus Ordner</string>
+    <string name="settings_model_folder">Modellordner</string>
+    <string name="settings_model_folder_hint">.litertlm-Dateien in diesem Ordner auf dem Gerätespeicher erscheinen in der Modellliste. Sie werden direkt gelesen, nicht kopiert, und von der App nie gelöscht.</string>
+    <string name="settings_model_folder_none">Kein Ordner gewählt</string>
+    <string name="settings_model_folder_ok">%1$s</string>
+    <string name="settings_model_folder_no_permission">%1$s\nDer Zugriff auf alle Dateien fehlt, deshalb wird der Ordner ignoriert.</string>
+    <string name="settings_model_folder_unreadable">%1$s\nDer Ordner fehlt oder ist nicht lesbar und wird deshalb ignoriert.</string>
+    <string name="settings_model_folder_grant">Zugriff erlauben</string>
+    <string name="settings_model_folder_choose">Ordner wählen</string>
+    <string name="settings_model_folder_remove">Entfernen</string>
+    <string name="settings_model_folder_not_on_device">Dieser Ordner liegt nicht auf dem Gerätespeicher. Wähle einen Ordner im internen Speicher oder auf einer SD-Karte.</string>
+    <string name="settings_model_folder_no_settings">Die Systemeinstellung für den Zugriff auf alle Dateien konnte nicht geöffnet werden.</string>
 </resources>

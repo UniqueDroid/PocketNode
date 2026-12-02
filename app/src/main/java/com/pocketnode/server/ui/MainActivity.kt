@@ -126,6 +126,7 @@ class MainActivity : ComponentActivity() {
                 pollDownloads = { app.downloader.poll() },
                 dismissDownload = { app.downloader.dismiss(it) },
                 cancelDownload = { app.downloader.cancel(it) },
+                modelFolder = app.modelFolder,
             )
             SettingsViewModel::class.java -> SettingsViewModel(
                 store = app.settingsStore,

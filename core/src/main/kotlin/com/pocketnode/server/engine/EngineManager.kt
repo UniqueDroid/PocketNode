@@ -234,11 +234,15 @@ class EngineManager(
     private fun requiredFor(file: ModelFile, choice: EngineChoice? = choiceFor(file)): Long =
         requiredMemoryBytes(file, choice?.memoryFactor ?: DEFAULT_MEMORY_FACTOR)
 
+    /** Memory requirement of the currently loaded model, as computed when it was loaded. Only with [engineLock] held. */
+    private var loadedRequiredBytes: Long = 0L
+
     /** Throws [EngineException.InsufficientMemory] without unloading anything. Only with [engineLock] held. */
     private fun checkMemory(file: ModelFile, choice: EngineChoice?) {
         val free = availableMemoryBytes() ?: return
         // The loaded model is unloaded before loading, so its memory counts as free.
-        val reclaimable = mutableState.value.loaded?.let { loaded -> catalog.find(loaded.id)?.let { requiredFor(it) } } ?: 0L
+        // Remembered at load time: the model may have left the catalog meanwhile (folder removed or changed).
+        val reclaimable = if (mutableState.value.loaded != null) loadedRequiredBytes else 0L
         val available = free + reclaimable
         val required = requiredFor(file, choice)
         if (required > available) {
@@ -261,6 +265,7 @@ class EngineManager(
             )
             mutableState.update { it.copy(loaded = model, loading = null, lastError = null, requestedAccelerator = requested) }
             lastGoodModel = model.id
+            loadedRequiredBytes = requiredFor(file, choice)
             return model
         } catch (e: CancellationException) {
             // A cancelled load can leave a half-loaded model behind.

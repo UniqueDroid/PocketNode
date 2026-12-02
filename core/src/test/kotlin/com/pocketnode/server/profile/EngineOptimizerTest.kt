@@ -164,6 +164,14 @@ class EngineOptimizerTest {
     }
 
     @Test
+    fun `too few tokens reports the produced count`() = runTest {
+        val one = optimizer(engine(FailingTokensBackend(FakeBackend()))).optimize(model, listOf(cpu), emptyList()) {}
+        assertEquals("too_few_tokens: 1 tokens", assertIs<OptimizationResult.AllFailed>(one).measurement.result(CPU).error)
+        val none = optimizer(engine(FailingTokensBackend(FakeBackend(), tokens = 0))).optimize(model, listOf(cpu), emptyList()) {}
+        assertEquals("too_few_tokens: 0 tokens", assertIs<OptimizationResult.AllFailed>(none).measurement.result(CPU).error)
+    }
+
+    @Test
     fun `error text of a root cause without message keeps the nearest message`() {
         val e = IllegalStateException("load failed at 10.0.0.2", NullPointerException())
         assertEquals("NullPointerException: load failed at …", errorText(e))
@@ -179,7 +187,7 @@ class EngineOptimizerTest {
     fun `fixed error texts are stable english codes`() = runTest {
         val tooFew = FailingTokensBackend(FakeBackend())
         val failed = optimizer(engine(tooFew)).optimize(model, listOf(cpu), emptyList()) {}
-        assertEquals(CandidateErrors.TOO_FEW_TOKENS, assertIs<OptimizationResult.AllFailed>(failed).measurement.result(CPU).error)
+        assertEquals("too_few_tokens: 1 tokens", assertIs<OptimizationResult.AllFailed>(failed).measurement.result(CPU).error)
 
         val oom = optimizer(engine(FakeBackend()), free = { 1_700 * mib }).optimize(model, listOf(cpu), emptyList()) {}
         assertEquals(
@@ -375,10 +383,10 @@ class EngineOptimizerTest {
     }
 
     /** Delivers only one token: decode cannot be measured. */
-    private class FailingTokensBackend(private val fake: FakeBackend) : InferenceBackend by fake {
+    private class FailingTokensBackend(private val fake: FakeBackend, private val tokens: Int = 1) : InferenceBackend by fake {
         override fun generate(request: GenerationRequest): Flow<GenerationEvent> = flow {
-            emit(GenerationEvent.Token("x"))
-            emit(GenerationEvent.Done(FinishReason.STOP, Usage(10, 1)))
+            repeat(tokens) { emit(GenerationEvent.Token("x")) }
+            emit(GenerationEvent.Done(FinishReason.STOP, Usage(10, tokens)))
         }
     }
 

@@ -19,6 +19,11 @@ class ManifestTest {
     }
 
     @Test
+    fun `declares all files access`() {
+        assertTrue("android.permission.MANAGE_EXTERNAL_STORAGE" in manifest)
+    }
+
+    @Test
     fun `manifest uses the pocketnode launcher icon`() {
         assertTrue("android:icon=\"@mipmap/ic_launcher\"" in manifest)
         assertTrue(File("src/main/res/mipmap-anydpi/ic_launcher.xml").readText().contains("<monochrome"))

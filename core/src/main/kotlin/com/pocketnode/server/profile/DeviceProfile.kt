@@ -60,8 +60,14 @@ object CandidateErrors {
     /** No NPU libraries added: NPU not measured. */
     const val NPU_LIBRARIES_MISSING = "npu_libraries_missing"
 
-    /** The measurement run produced too few tokens for a decode rate. */
+    /**
+     * The measurement run produced too few tokens for a decode rate. Plain code of older profiles; new
+     * profiles carry the count, see [tooFewTokens].
+     */
     const val TOO_FEW_TOKENS = "too_few_tokens"
+
+    /** e.g. "too_few_tokens: 1 tokens": [tokens] is the number of tokens the measured run produced. */
+    fun tooFewTokens(tokens: Int): String = "$TOO_FEW_TOKENS: $tokens tokens"
 
     /** Prefix for insufficient free memory, see [insufficientMemory]. */
     const val INSUFFICIENT_MEMORY = "insufficient_memory"

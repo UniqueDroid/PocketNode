@@ -20,6 +20,7 @@
     <string name="status_failed">Error: %1$s</string>
     <string name="status_blocked_by_optimization">Server waiting: an optimization is running. It starts by itself afterwards.</string>
     <string name="action_start">Start server</string>
+    <string name="action_start_short">Start</string>
     <string name="action_show_key">Show API key</string>
     <string name="action_copy">Copy</string>
     <string name="action_close">Close</string>
@@ -36,7 +37,7 @@
     <string name="overview_auth_off">Warning: authentication is off</string>
     <string name="key_title">API key</string>
     <string name="key_copied">API key copied</string>
-    <string name="models_empty">No models yet. Import a .litertlm file or copy it with:\nadb push model.litertlm %1$s/</string>
+    <string name="models_empty">No models yet. Import a .litertlm file or copy it with:\nadb push model.litertlm %1$s/\nYou can also set a model folder in Settings.</string>
     <string name="models_import">Import model</string>
     <string name="models_importing">Importing … %1$d MB</string>
     <string name="models_size">%1$d MB</string>
@@ -176,6 +177,7 @@
     <string name="opt_error_gpu_unavailable">no OpenCL library found</string>
     <string name="opt_error_npu_libraries_missing">no NPU libraries added</string>
     <string name="opt_error_too_few_tokens">too few tokens for a measurement</string>
+    <string name="opt_error_too_few_tokens_count">too few tokens for a measurement (produced: %1$d)</string>
     <string name="opt_error_insufficient_memory">%1$d MiB required, %2$d MiB free</string>
     <string name="opt_problem_too_warm">Stopped: the device did not cool down in time. Let it cool down and try again.</string>
     <string name="opt_problem_all_failed">No candidate gave a usable result. No profile was saved.</string>
@@ -222,4 +224,16 @@
     <string name="reason_file_not_readable">File not readable</string>
     <string name="reason_read_error">Read error</string>
     <string name="server_failure_port_in_use">Port %1$d is in use</string>
+    <string name="models_from_folder">from folder</string>
+    <string name="settings_model_folder">Model folder</string>
+    <string name="settings_model_folder_hint">.litertlm files in this folder on the device storage appear on the Models screen. They are read in place, not copied, and never deleted by the app.</string>
+    <string name="settings_model_folder_none">No folder chosen</string>
+    <string name="settings_model_folder_ok">%1$s</string>
+    <string name="settings_model_folder_no_permission">%1$s\nAll files access is missing, so the folder is ignored.</string>
+    <string name="settings_model_folder_unreadable">%1$s\nThe folder is missing or not readable, so it is ignored.</string>
+    <string name="settings_model_folder_grant">Grant access</string>
+    <string name="settings_model_folder_choose">Choose folder</string>
+    <string name="settings_model_folder_remove">Remove</string>
+    <string name="settings_model_folder_not_on_device">This folder is not on the device\'s storage. Choose a folder on the internal storage or an SD card.</string>
+    <string name="settings_model_folder_no_settings">The system settings for All files access could not be opened.</string>
 </resources>

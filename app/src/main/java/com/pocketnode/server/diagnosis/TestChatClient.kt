@@ -180,7 +180,7 @@ class TestChatClient(
     }
 
     private companion object {
-        const val MAX_TOKENS = 512
+        const val MAX_TOKENS = 2048
         const val CONNECT_TIMEOUT_MS = 3_000
         const val READ_TIMEOUT_MS = 120_000
     }

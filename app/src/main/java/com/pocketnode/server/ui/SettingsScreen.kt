@@ -1,5 +1,26 @@
 package com.pocketnode.server.ui
 
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Environment
+import android.provider.DocumentsContract
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.Button
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import com.pocketnode.server.models.ModelFolderState
+import com.pocketnode.server.models.modelFolderState
+import java.io.File
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -104,6 +125,8 @@ fun SettingsScreen(viewModel: SettingsViewModel, modifier: Modifier = Modifier) 
             if (off) confirm = Confirm.AuthOff else viewModel.setAuthDisabled(false)
         }
         HorizontalDivider()
+        ModelFolderSection(current.modelFolder, message == SettingsMessage.FolderNotOnDevice, viewModel)
+        HorizontalDivider()
         OutlinedButton(onClick = { confirm = Confirm.NewKey }) { Text(stringResource(R.string.settings_new_key)) }
     }
 
@@ -141,3 +164,69 @@ private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Un
 }
 
 private val IDLE_UNLOAD_CHOICES = listOf(0, 15, 30, 60, 120)
+
+@Composable
+private fun ModelFolderSection(folder: String?, rejected: Boolean, viewModel: SettingsViewModel) {
+    val context = LocalContext.current
+    // Read again on resume (the user comes back from the system screen), not polled.
+    var resumes by remember { mutableIntStateOf(0) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { resumes++ }
+    val hasAccess = remember(resumes) { Environment.isExternalStorageManager() }
+    // The directory check touches the file system, so it runs off the main thread.
+    val readable by produceState<Boolean?>(null, resumes, folder) {
+        value = folder?.let { withContext(Dispatchers.IO) { File(it).let { dir -> dir.isDirectory && dir.canRead() } } }
+    }
+    val state = modelFolderState(folder, hasAccess) { readable ?: true }
+    var settingsMissing by remember { mutableStateOf(false) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val documentId = try {
+            DocumentsContract.getTreeDocumentId(uri)
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+        viewModel.onFolderPicked(uri.authority, documentId, Environment.getExternalStorageDirectory().absolutePath)
+    }
+
+    Text(stringResource(R.string.settings_model_folder), style = MaterialTheme.typography.titleMedium)
+    Text(stringResource(R.string.settings_model_folder_hint), style = MaterialTheme.typography.bodySmall)
+    val path = folder.orEmpty()
+    Text(
+        when (state) {
+            ModelFolderState.NONE -> stringResource(R.string.settings_model_folder_none)
+            ModelFolderState.NO_PERMISSION -> stringResource(R.string.settings_model_folder_no_permission, path)
+            ModelFolderState.UNREADABLE -> stringResource(R.string.settings_model_folder_unreadable, path)
+            ModelFolderState.OK -> stringResource(R.string.settings_model_folder_ok, path)
+        },
+        color = if (state == ModelFolderState.NO_PERMISSION || state == ModelFolderState.UNREADABLE) MaterialTheme.colorScheme.error else Color.Unspecified,
+    )
+    if (rejected) Text(stringResource(R.string.settings_model_folder_not_on_device), color = MaterialTheme.colorScheme.error)
+    if (settingsMissing) Text(stringResource(R.string.settings_model_folder_no_settings), color = MaterialTheme.colorScheme.error)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (!hasAccess) {
+            Button(onClick = { settingsMissing = !openAllFilesAccessSettings(context) }) {
+                Text(stringResource(R.string.settings_model_folder_grant))
+            }
+        }
+        OutlinedButton(onClick = { picker.launch(null) }) { Text(stringResource(R.string.settings_model_folder_choose)) }
+        if (folder != null) {
+            OutlinedButton(onClick = { viewModel.clearFolder() }) { Text(stringResource(R.string.settings_model_folder_remove)) }
+        }
+    }
+}
+
+/** Opens the "All files access" screen of this app, or the general list; `false` if neither exists. */
+private fun openAllFilesAccessSettings(context: Context): Boolean {
+    val own = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.fromParts("package", context.packageName, null))
+    return try {
+        context.startActivity(own)
+        true
+    } catch (_: ActivityNotFoundException) {
+        try {
+            context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
+        }
+    }
+}
