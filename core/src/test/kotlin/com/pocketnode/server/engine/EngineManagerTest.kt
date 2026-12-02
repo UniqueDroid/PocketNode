@@ -455,6 +455,25 @@ class EngineManagerTest {
     }
 
     @Test
+    fun `memory of the loaded model is reclaimed even after it left the catalog`() = runTest {
+        // The model folder was removed or changed: the loaded model is no longer in the catalog.
+        // small needs 1712 MiB, large 5312 MiB. Free after small is gone from the catalog: 3700 MiB.
+        // 3700 + 1712 = 5412 is enough, without the reclaimable memory (3700) it is not.
+        val models = mutableListOf(ModelFile("small", "/small", 1000 * mib), ModelFile("large", "/large", 4000 * mib))
+        val dynamic = object : ModelCatalog {
+            override fun list() = models.toList()
+            override fun find(id: String) = models.firstOrNull { it.id == id }
+        }
+        var free = 4000 * mib
+        val manager = EngineManager(FakeBackend(), dynamic, availableMemoryBytes = { free })
+        manager.load("small")
+        models.removeAll { it.id == "small" }
+        free = 3700 * mib
+        manager.load("large")
+        assertEquals("large", manager.state.value.loaded?.id)
+    }
+
+    @Test
     fun `strict load does not fall back`() = runTest {
         val backend = FakeBackend(failAccelerators = setOf(Accelerator.GPU))
         val manager = EngineManager(backend, catalog)

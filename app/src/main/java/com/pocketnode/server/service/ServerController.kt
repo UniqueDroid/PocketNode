@@ -177,26 +177,35 @@ class ServerController(
      * Runs in the controller's own scope: if the caller is cancelled, the start still ends
      * cleanly and no half-started server is left behind.
      */
-    suspend fun start() = scope.async { startLocked() }.await()
+    suspend fun start() = scope.async { lifecycle.withLock { startUnlocked() } }.await()
 
     /** Stops the server and unloads the model. Runs in the controller's scope like [start]. */
-    suspend fun stop() = scope.async { stopLocked() }.await()
+    suspend fun stop() = scope.async { lifecycle.withLock { stopUnlocked() } }.await()
 
     /** Publishes [ServerStatus.Starting] instead of [ServerStatus.Stopped] in between, so observers see no real stop. */
     suspend fun restart() = scope.async {
-        stopLocked(ServerStatus.Starting)
-        startLocked()
+        // One critical section for both halves: a stop() arriving meanwhile queues behind the restart and wins,
+        // instead of running between the halves and being undone by the start.
+        lifecycle.withLock {
+            stopUnlocked(ServerStatus.Starting)
+            startUnlocked()
+        }
     }.await()
 
     /** For the UI: restart independent of the lifecycle of the activity or the ViewModel. */
     fun restartInBackground(): Job = scope.launch { restart() }
 
-    private suspend fun startLocked() = lifecycle.withLock {
-        if (server != null) return@withLock
+    private suspend fun startLocked() = lifecycle.withLock { startUnlocked() }
+
+    /** Call only with [lifecycle] held. */
+    private suspend fun startUnlocked() {
+        if (server != null) return
         if (standaloneOptimization) {
             log.log(ServerLog.Level.WARN, "Server starts only after the running optimization", null)
             mutableStatus.value = ServerStatus.BlockedByOptimization
-            return@withLock
+            // The run may have ended since the check above, with its completion handler seeing a status that was
+            // not yet Blocked: nothing would retry. Re-check under the same lock and carry on if it is over.
+            if (standaloneOptimization) return
         }
         mutableStatus.value = ServerStatus.Starting
         val settings = settingsStore.current()
@@ -258,7 +267,7 @@ class ServerController(
             else FailureCause.Raw(e.message ?: e::class.simpleName.orEmpty())
             log.log(ServerLog.Level.ERROR, "Server could not start: ${cause.logText()}", e)
             mutableStatus.value = ServerStatus.Failed(cause)
-            return@withLock
+            return
         }
         server = newServer
         engine = newEngine
@@ -285,7 +294,8 @@ class ServerController(
         }
     }
 
-    private suspend fun stopLocked(finalStatus: ServerStatus = ServerStatus.Stopped) = lifecycle.withLock {
+    /** Call only with [lifecycle] held. */
+    private suspend fun stopUnlocked(finalStatus: ServerStatus = ServerStatus.Stopped) {
         // An optimization on the server's engine ends with it. It does not count as a user cancel.
         if (!standaloneOptimization) optimization?.cancelAndJoin()
         jobs.forEach { it.cancel() }
@@ -309,11 +319,11 @@ class ServerController(
         val (active, libraries) = lifecycle.withLock { engine?.let { it to engineLibraries } }
             ?: throw IllegalStateException("The server is not running")
         val coordinator = profiles
-        val file = catalog.find(id)
-        if (coordinator != null && file != null) {
-            // In the controller's scope: the attempt log is read, and the start of the run (UNDISPATCHED)
-            // reads files. Neither on the calling (main) thread.
-            val run = scope.async {
+        if (coordinator != null) {
+            // In the controller's scope: the catalog lookup (lists the model folder), the attempt log and the
+            // start of the run (UNDISPATCHED) read files. None of it on the calling (main) thread.
+            val run = scope.async(Dispatchers.IO) {
+                val file = catalog.find(id) ?: return@async null
                 if (!coordinator.shouldAutoOptimize(file)) return@async null
                 launchOptimization { runOptimization(coordinator, active, file, automatic = true, loadWinner = true, libraries = libraries) }
             }.await()
@@ -400,7 +410,10 @@ class ServerController(
 
     /** Cancels the running optimization (user cancel: no further automatic measurement for this model). */
     fun cancelOptimization() {
-        if (optimization?.isActive == true) userCancelledOptimization.set(true)
+        // Under the same lock as the launch: the flag cannot be reset after this cancel by a run that is just starting.
+        synchronized(optimizationLock) {
+            if (optimization?.isActive == true) userCancelledOptimization.set(true)
+        }
         profiles?.cancel()
         optimization?.cancel()
     }
@@ -411,6 +424,8 @@ class ServerController(
      */
     private fun launchOptimization(block: suspend () -> Unit): Job? = synchronized(optimizationLock) {
         if (optimization?.isActive == true) return null
+        // Reset here, before the job exists and can be cancelled, not inside the job where a fast cancel could be wiped.
+        userCancelledOptimization.set(false)
         scope.launch(start = CoroutineStart.UNDISPATCHED) { block() }.also { optimization = it }
     }
 
@@ -423,7 +438,6 @@ class ServerController(
         /** Library state of the backend that is measured with. */
         libraries: String,
     ) {
-        userCancelledOptimization.set(false)
         val result = try {
             coordinator.optimize(coordinator.optimizer(target, { heat.value }, availableMemoryBytes), file, automatic, libraries)
         } catch (e: CancellationException) {
