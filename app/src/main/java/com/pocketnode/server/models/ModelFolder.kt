@@ -23,6 +23,16 @@ fun treeDocumentIdToPath(documentId: String, externalRoot: String): String? {
     return (listOf(base) + segments).joinToString("/")
 }
 
+/** The only provider whose tree ids [treeDocumentIdToPath] understands. */
+const val EXTERNAL_STORAGE_AUTHORITY = "com.android.externalstorage.documents"
+
+/**
+ * Path for a picker result: only the system's external-storage provider is accepted (another provider
+ * could use a look-alike id such as `primary:...`); anything else gives `null`.
+ */
+fun pickedFolderPath(authority: String?, documentId: String?, externalRoot: String): String? =
+    if (authority == EXTERNAL_STORAGE_AUTHORITY && documentId != null) treeDocumentIdToPath(documentId, externalRoot) else null
+
 /** Why the model folder contributes models or not; the Settings screen explains each state. */
 enum class ModelFolderState { NONE, NO_PERMISSION, UNREADABLE, OK }
 

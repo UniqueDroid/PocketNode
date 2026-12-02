@@ -2,7 +2,7 @@ package com.pocketnode.server.ui
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.pocketnode.server.models.treeDocumentIdToPath
+import com.pocketnode.server.models.pickedFolderPath
 import com.pocketnode.server.service.ServerStatus
 import com.pocketnode.server.settings.AcceleratorPreference
 import com.pocketnode.server.settings.Settings
@@ -60,11 +60,11 @@ class SettingsViewModel(
     fun setAuthDisabled(value: Boolean): Job = viewModelScope.launch { store.update { it.copy(authDisabled = value) } }
 
     /**
-     * Saves the folder of a picker result; a document id that is not on the device storage saves nothing and
+     * Saves the folder of a picker result; a provider or document id that is not on the device storage saves nothing and
      * sets [SettingsMessage.FolderNotOnDevice]. No server restart: the catalog reads the folder per call.
      */
-    fun onFolderPicked(documentId: String?, externalRoot: String): Job = viewModelScope.launch {
-        val path = documentId?.let { treeDocumentIdToPath(it, externalRoot) }
+    fun onFolderPicked(authority: String?, documentId: String?, externalRoot: String): Job = viewModelScope.launch {
+        val path = pickedFolderPath(authority, documentId, externalRoot)
         if (path == null) {
             mutableMessage.value = SettingsMessage.FolderNotOnDevice
             return@launch

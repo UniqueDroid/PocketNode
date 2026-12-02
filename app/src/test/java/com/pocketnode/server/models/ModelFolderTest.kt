@@ -57,4 +57,13 @@ class ModelFolderTest {
         assertEquals(ModelFolderState.UNREADABLE, modelFolderState("/x", true) { false })
         assertEquals(ModelFolderState.OK, modelFolderState("/x", true) { it == "/x" })
     }
+
+    @Test
+    fun `picked folder needs the external storage provider`() {
+        assertEquals("/storage/emulated/0/AI", pickedFolderPath(EXTERNAL_STORAGE_AUTHORITY, "primary:AI", root))
+        assertNull(pickedFolderPath("com.example.cloud.documents", "primary:AI", root))
+        assertNull(pickedFolderPath("com.android.providers.downloads.documents", "primary:AI", root))
+        assertNull(pickedFolderPath(null, "primary:AI", root))
+        assertNull(pickedFolderPath(EXTERNAL_STORAGE_AUTHORITY, null, root))
+    }
 }

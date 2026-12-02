@@ -11,6 +11,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.Button
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
@@ -169,9 +172,11 @@ private fun ModelFolderSection(folder: String?, rejected: Boolean, viewModel: Se
     var resumes by remember { mutableIntStateOf(0) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { resumes++ }
     val hasAccess = remember(resumes) { Environment.isExternalStorageManager() }
-    val state = remember(resumes, folder) {
-        modelFolderState(folder, hasAccess) { File(it).let { dir -> dir.isDirectory && dir.canRead() } }
+    // The directory check touches the file system, so it runs off the main thread.
+    val readable by produceState<Boolean?>(null, resumes, folder) {
+        value = folder?.let { withContext(Dispatchers.IO) { File(it).let { dir -> dir.isDirectory && dir.canRead() } } }
     }
+    val state = modelFolderState(folder, hasAccess) { readable ?: true }
     var settingsMissing by remember { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -180,7 +185,7 @@ private fun ModelFolderSection(folder: String?, rejected: Boolean, viewModel: Se
         } catch (_: IllegalArgumentException) {
             null
         }
-        viewModel.onFolderPicked(documentId, Environment.getExternalStorageDirectory().absolutePath)
+        viewModel.onFolderPicked(uri.authority, documentId, Environment.getExternalStorageDirectory().absolutePath)
     }
 
     Text(stringResource(R.string.settings_model_folder), style = MaterialTheme.typography.titleMedium)

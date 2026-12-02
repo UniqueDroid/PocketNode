@@ -78,9 +78,14 @@ class AppContainer(context: Context) {
     init {
         // Never block the main thread on DataStore: the field is filled asynchronously.
         scope.launch {
-            settingsStore.settings.map { it.modelFolder }.distinctUntilChanged().collect { path ->
-                loggedDuplicates.clear()
-                modelFolderState.value = path
+            try {
+                settingsStore.settings.map { it.modelFolder }.distinctUntilChanged().collect { path ->
+                    loggedDuplicates.clear()
+                    modelFolderState.value = path
+                    modelFolderLoaded.complete(Unit)
+                }
+            } finally {
+                // A collector that ends before its first value must not make every later lookup wait.
                 modelFolderLoaded.complete(Unit)
             }
         }
