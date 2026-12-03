@@ -4,6 +4,9 @@ import com.pocketnode.server.engine.ChatMessage
 import com.pocketnode.server.engine.GenerationRequest
 import com.pocketnode.server.engine.Role
 import com.pocketnode.server.engine.Sampling
+import com.pocketnode.server.engine.ToolCall
+import com.pocketnode.server.engine.ToolChoiceSpec
+import com.pocketnode.server.engine.ToolSpec
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -61,7 +64,7 @@ class RequestMapperTest {
 
     @Test
     fun `unknown role is rejected`() =
-        assertBadRequest("""{"messages":[{"role":"tool","content":"x"}]}""", "unsupported_role")
+        assertBadRequest("""{"messages":[{"role":"function","content":"x"}]}""", "unsupported_role")
 
     @Test
     fun `content array of text parts is joined with newlines`() {
@@ -94,11 +97,203 @@ class RequestMapperTest {
         assertEquals(1, map("""{"messages":[$user],"n":1}""").messages.size)
     }
 
+    private val weather = """{"type":"function","function":{"name":"get_weather","description":"Weather","parameters":{"type":"object","properties":{"city":{"type":"string"}}}}}"""
+
     @Test
-    fun `tools are rejected`() = assertBadRequest(
-        """{"messages":[$user],"tools":[{"type":"function","function":{"name":"f"}}]}""",
-        "unsupported_parameter",
+    fun `tools are mapped`() {
+        val result = map(
+            """{"messages":[$user],"tools":[$weather,{"type":"function","function":{"name":"now"}}]}""",
+        )
+        assertEquals(
+            listOf(
+                ToolSpec(
+                    "get_weather",
+                    "Weather",
+                    """{"type":"object","properties":{"city":{"type":"string"}}}""",
+                ),
+                ToolSpec("now", null, null),
+            ),
+            result.tools,
+        )
+        assertEquals(ToolChoiceSpec.Auto, result.toolChoice)
+    }
+
+    @Test
+    fun `tool choice variants are mapped`() {
+        fun choice(value: String) = map("""{"messages":[$user],"tools":[$weather],"tool_choice":$value}""").toolChoice
+        assertEquals(ToolChoiceSpec.Auto, choice("\"auto\""))
+        assertEquals(ToolChoiceSpec.None, choice("\"none\""))
+        assertEquals(ToolChoiceSpec.Required, choice("\"required\""))
+        assertEquals(
+            ToolChoiceSpec.Function("get_weather"),
+            choice("""{"type":"function","function":{"name":"get_weather"}}"""),
+        )
+    }
+
+    @Test
+    fun `assistant tool calls and tool results are mapped`() {
+        val result = map(
+            """{"messages":[$user,
+                {"role":"assistant","content":null,"tool_calls":[
+                  {"id":"call_1","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"Berlin\"}"}}]},
+                {"role":"tool","tool_call_id":"call_1","content":"sunny"}],
+               "tools":[$weather]}""",
+        )
+        assertEquals(
+            listOf(
+                ChatMessage(Role.USER, "Hi"),
+                ChatMessage(
+                    Role.ASSISTANT,
+                    "",
+                    toolCalls = listOf(ToolCall("call_1", "get_weather", """{"city":"Berlin"}""")),
+                ),
+                ChatMessage(Role.TOOL, "sunny", toolCallId = "call_1", toolName = "get_weather"),
+            ),
+            result.messages,
+        )
+    }
+
+    @Test
+    fun `tool message with null or missing content becomes empty text`() {
+        for (content in listOf(""","content":null""", "")) {
+            val result = map(
+                """{"messages":[$user,
+                    {"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"{}"}}]},
+                    {"role":"tool","tool_call_id":"c"$content}]}""",
+            )
+            assertEquals(ChatMessage(Role.TOOL, "", toolCallId = "c", toolName = "f"), result.messages.last())
+        }
+    }
+
+    @Test
+    fun `history tool call without id is rejected`() {
+        for (id in listOf("", ",\"id\":null", ",\"id\":\"\"")) {
+            assertBadRequest(
+                """{"messages":[$user,
+                    {"role":"assistant","tool_calls":[{"type":"function"$id,"function":{"name":"f","arguments":"{}"}}]},
+                    {"role":"user","content":"x"}]}""",
+                "invalid_tool_call",
+            )
+        }
+    }
+
+    @Test
+    fun `last message may be a tool result`() {
+        val result = map(
+            """{"messages":[$user,
+                {"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"{}"}}]},
+                {"role":"tool","tool_call_id":"c","content":"x"}]}""",
+        )
+        assertEquals(Role.TOOL, result.messages.last().role)
+    }
+
+    @Test
+    fun `unknown tool call id is rejected`() = assertBadRequest(
+        """{"messages":[$user,{"role":"tool","tool_call_id":"nope","content":"x"}]}""",
+        "invalid_tool_call_id",
     )
+
+    @Test
+    fun `tool call id of a later assistant message is rejected`() = assertBadRequest(
+        """{"messages":[$user,{"role":"tool","tool_call_id":"c","content":"x"},
+            {"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"{}"}}]}]}""",
+        "invalid_tool_call_id",
+    )
+
+    @Test
+    fun `invalid tool name is rejected`() {
+        assertBadRequest("""{"messages":[$user],"tools":[{"type":"function","function":{"name":"bad name"}}]}""", "invalid_tool")
+        assertBadRequest("""{"messages":[$user],"tools":[{"type":"function","function":{"name":""}}]}""", "invalid_tool")
+        assertBadRequest(
+            """{"messages":[$user],"tools":[{"type":"function","function":{"name":"${"a".repeat(65)}"}}]}""",
+            "invalid_tool",
+        )
+    }
+
+    @Test
+    fun `non object parameters are rejected`() = assertBadRequest(
+        """{"messages":[$user],"tools":[{"type":"function","function":{"name":"f","parameters":"x"}}]}""",
+        "invalid_tool",
+    )
+
+    @Test
+    fun `tool choice for an unknown function is rejected`() = assertBadRequest(
+        """{"messages":[$user],"tools":[$weather],"tool_choice":{"type":"function","function":{"name":"other"}}}""",
+        "invalid_tool_choice",
+    )
+
+    @Test
+    fun `unknown tool choice string is rejected`() = assertBadRequest(
+        """{"messages":[$user],"tools":[$weather],"tool_choice":"sometimes"}""",
+        "invalid_tool_choice",
+    )
+
+    @Test
+    fun `non function tool type is rejected`() = assertBadRequest(
+        """{"messages":[$user],"tools":[{"type":"retrieval"}]}""",
+        "invalid_tool",
+    )
+
+    @Test
+    fun `parallel tool calls is ignored`() {
+        assertEquals(1, map("""{"messages":[$user],"tools":[$weather],"parallel_tool_calls":false}""").tools.size)
+    }
+
+    @Test
+    fun `tool choice without tools is neutral`() {
+        val result = map("""{"messages":[$user],"tool_choice":"required"}""")
+        assertEquals(GenerationRequest(listOf(ChatMessage(Role.USER, "Hi"))), result)
+    }
+
+    @Test
+    fun `tool choice without tools is not validated`() {
+        val plain = GenerationRequest(listOf(ChatMessage(Role.USER, "Hi")))
+        assertEquals(plain, map("""{"messages":[$user],"tool_choice":"sometimes"}"""))
+        assertEquals(plain, map("""{"messages":[$user],"tool_choice":{"type":"function","function":{"name":"unknown"}}}"""))
+        assertEquals(plain, map("""{"messages":[$user],"tool_choice":{"type":"retrieval"}}"""))
+        assertEquals(plain, map("""{"messages":[$user],"tools":[],"tool_choice":42}"""))
+    }
+
+    @Test
+    fun `tool call arguments string must be valid JSON`() = assertBadRequest(
+        """{"messages":[$user,
+            {"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"{\"city\": Berl"}}]},
+            {"role":"tool","tool_call_id":"c","content":"x"}]}""",
+        "invalid_tool_call",
+    )
+
+    @Test
+    fun `tool call arguments that are a bare word are rejected`() = assertBadRequest(
+        """{"messages":[$user,
+            {"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"sunny"}}]},
+            {"role":"tool","tool_call_id":"c","content":"x"}]}""",
+        "invalid_tool_call",
+    )
+
+    @Test
+    fun `tool call arguments that are not a JSON object are rejected`() {
+        fun request(arguments: String) = """{"messages":[$user,
+            {"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":$arguments}}]},
+            {"role":"tool","tool_call_id":"c","content":"x"}]}"""
+        assertBadRequest(request("\"[1,2]\""), "invalid_tool_call")
+        assertBadRequest(request("\"42\""), "invalid_tool_call")
+        assertBadRequest(request("\"\\\"text\\\"\""), "invalid_tool_call")
+        assertBadRequest(request("[1,2]"), "invalid_tool_call")
+        assertBadRequest(request("true"), "invalid_tool_call")
+    }
+
+    @Test
+    fun `tool call arguments as JSON object or blank are accepted`() {
+        fun args(arguments: String) = map(
+            """{"messages":[$user,
+                {"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":$arguments}}]},
+                {"role":"tool","tool_call_id":"c","content":"x"}]}""",
+        ).messages[1].toolCalls.single().argumentsJson
+        assertEquals("""{"a":1}""", args("""{"a":1}"""))
+        assertEquals("""{"a":[1,"ü"]}""", args("\"{\\\"a\\\":[1,\\\"ü\\\"]}\""))
+        assertEquals("{}", args("\"  \""))
+        assertEquals("{}", args("null"))
+    }
 
     @Test
     fun `empty tools array is accepted`() {

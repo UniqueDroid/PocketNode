@@ -378,4 +378,61 @@ class ModuleTest {
             }
         }
     }
+
+    private val weatherTools = """"tools":[{"type":"function","function":{"name":"get_weather"}}]"""
+
+    @Test
+    fun `use tool get_weather returns tool_calls`() = ApiFixture().run {
+        val body = """{"model":"m1","messages":[{"role":"user","content":"use tool get_weather"}],$weatherTools}"""
+        val response = client.post("/v1/chat/completions") { chat(body) }
+        assertEquals(200, response.status.value)
+        val text = response.bodyAsText()
+        assertTrue(""""content":null""" in text, text)
+        val choice = response.json().getValue("choices").jsonArray.single().jsonObject
+        assertEquals("tool_calls", choice.getValue("finish_reason").jsonPrimitive.content)
+        val call = choice.getValue("message").jsonObject.getValue("tool_calls").jsonArray.single().jsonObject
+        assertEquals("function", call.getValue("type").jsonPrimitive.content)
+        assertTrue(Regex("call_[A-Za-z0-9]{24}").matches(call.getValue("id").jsonPrimitive.content))
+        val function = call.getValue("function").jsonObject
+        assertEquals("get_weather", function.getValue("name").jsonPrimitive.content)
+        assertEquals("{}", function.getValue("arguments").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `follow-up with a tool message answers with the tool result`() = ApiFixture().run {
+        val body = """{"model":"m1","messages":[
+            {"role":"user","content":"use tool get_weather"},
+            {"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"get_weather","arguments":"{}"}}]},
+            {"role":"tool","tool_call_id":"call_1","content":"sunny"}],$weatherTools}"""
+        val choice = client.post("/v1/chat/completions") { chat(body) }.json()
+            .getValue("choices").jsonArray.single().jsonObject
+        assertEquals("stop", choice.getValue("finish_reason").jsonPrimitive.content)
+        val message = choice.getValue("message").jsonObject
+        assertEquals("Tool result: sunny", message.getValue("content").jsonPrimitive.content)
+        assertNull(message["tool_calls"])
+    }
+
+    @Test
+    fun `follow-up with a tool message streams the tool result`() = ApiFixture().run {
+        val body = """{"model":"m1","stream":true,"messages":[
+            {"role":"user","content":"use tool get_weather"},
+            {"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"get_weather","arguments":"{}"}}]},
+            {"role":"tool","tool_call_id":"call_1","content":"sunny"}],$weatherTools}"""
+        val text = client.post("/v1/chat/completions") { chat(body) }.bodyAsText()
+        assertTrue("Tool result: sunny" in text.replace("\"}", "").replace("\"content\":\"", ""), text)
+        assertTrue(""""finish_reason":"stop"""" in text)
+    }
+
+    @Test
+    fun `response without tools is unchanged`() = ApiFixture().run {
+        val text = client.post("/v1/chat/completions") { chat() }.bodyAsText()
+            .replace(Regex("\"id\":\"chatcmpl-[^\"]+\""), "\"id\":\"ID\"")
+            .replace(Regex("\"created\":\\d+"), "\"created\":0")
+        assertEquals(
+            """{"id":"ID","object":"chat.completion","created":0,"model":"m1","choices":[{"index":0,""" +
+                """"message":{"role":"assistant","content":"Hello from PocketNode."},"finish_reason":"stop"}],""" +
+                """"usage":{"prompt_tokens":1,"completion_tokens":4,"total_tokens":5}}""",
+            text,
+        )
+    }
 }

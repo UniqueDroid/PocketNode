@@ -387,4 +387,41 @@ class DiagnosisViewModelTest {
         vm.removeNpu()
         assertEquals(2, lists)
     }
+
+    @Test
+    fun `tool switch is remembered and uses the tool variant`() {
+        val remembered = MemoryDiagnosisPrefs()
+        val withTool = mutableListOf<String>()
+        fun vm() = DiagnosisViewModel(
+            ask = { asked += it; answer() },
+            askWithTool = { withTool += it; answer() },
+            log = ServerLog { _, _, _ -> },
+            prefs = remembered,
+            io = io,
+        )
+        val first = vm()
+        assertFalse(first.testChat.value.useTool)
+        first.setUseTool(true)
+        assertTrue(vm().testChat.value.useTool)
+        first.ask("Hi")
+        assertEquals(listOf("Hi"), withTool)
+        assertTrue(asked.isEmpty())
+    }
+
+    @Test
+    fun `tool events show above the answer state and reset on the next send`() {
+        answer = {
+            flowOf(
+                TestChatEvent.ToolCalled("get_current_time"), TestChatEvent.Text("x"),
+                TestChatEvent.ToolLoopStopped, TestChatEvent.Finished(metrics),
+            )
+        }
+        val vm = viewModel().apply { ask("Hi") }
+        assertEquals(listOf("get_current_time"), vm.testChat.value.toolsCalled)
+        assertTrue(vm.testChat.value.toolLoopStopped)
+        answer = { flowOf(TestChatEvent.Finished(metrics)) }
+        vm.send()
+        assertTrue(vm.testChat.value.toolsCalled.isEmpty())
+        assertFalse(vm.testChat.value.toolLoopStopped)
+    }
 }

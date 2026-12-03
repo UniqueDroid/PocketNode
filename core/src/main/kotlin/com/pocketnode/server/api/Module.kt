@@ -4,6 +4,7 @@ import com.pocketnode.server.engine.EngineManager
 import com.pocketnode.server.engine.FinishReason
 import com.pocketnode.server.engine.GenerationEvent
 import com.pocketnode.server.engine.ModelCatalog
+import com.pocketnode.server.engine.ToolCall
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
@@ -144,11 +145,13 @@ fun Application.pocketNodeModule(deps: ApiDeps) {
 
                 val text = StringBuilder()
                 var model = modelId ?: "unknown"
+                val toolCalls = mutableListOf<ToolCall>()
                 var done: GenerationEvent.Done? = null
                 events.collect { event ->
                     when (event) {
                         is GenerationEvent.Started -> model = event.model.id
                         is GenerationEvent.Token -> text.append(event.text)
+                        is GenerationEvent.ToolCalls -> toolCalls += event.calls
                         is GenerationEvent.Done -> done = event
                     }
                 }
@@ -158,7 +161,7 @@ fun Application.pocketNodeModule(deps: ApiDeps) {
                     model = model,
                     choices = listOf(
                         Choice(
-                            message = AssistantMessage(content = text.toString()),
+                            message = AssistantMessage(content = text.toString(), toolCalls = toolCalls.map { it.toDto() }),
                             finishReason = (done?.reason ?: FinishReason.STOP).wireName(),
                         ),
                     ),

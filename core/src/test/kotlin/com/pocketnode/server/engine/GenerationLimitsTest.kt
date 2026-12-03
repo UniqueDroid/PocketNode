@@ -81,4 +81,17 @@ class GenerationLimitsTest {
         val events = upstream.withLimits(maxTokens = 2, stop = listOf("zzz")).toList()
         assertEquals(listOf(started, Token("a"), Token("b"), Done(FinishReason.LENGTH, null)), events)
     }
+
+    @Test
+    fun `held possible stop prefix is flushed before ToolCalls in order`() = runTest {
+        val calls = GenerationEvent.ToolCalls(listOf(ToolCall("call_1", "f", "{}")))
+        val upstream = flow {
+            emit(Token("a"))
+            emit(Token("X"))
+            emit(calls)
+            emit(Done(FinishReason.TOOL_CALLS, usage))
+        }
+        val events = upstream.withLimits(maxTokens = null, stop = listOf("XYZ")).toList()
+        assertEquals(listOf(Token("a"), Token("X"), calls, Done(FinishReason.TOOL_CALLS, usage)), events)
+    }
 }

@@ -26,6 +26,12 @@ import kotlin.test.assertTrue
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.net.ServerSocket
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -57,10 +63,42 @@ class TestChatClientTest {
         return controller to port
     }
 
-    private fun client(override: (Settings) -> Settings = { it }) = TestChatClient({ override(store.current()) })
+    private val fixedClock = java.time.Clock.fixed(java.time.Instant.parse("2026-12-03T10:15:30Z"), java.time.ZoneOffset.ofHours(1))
+
+    private fun client(override: (Settings) -> Settings = { it }) =
+        TestChatClient({ override(store.current()) }, clock = fixedClock)
+
+    /** Records request bodies and answers each with the next canned SSE payload. */
+    private fun scripted(vararg responses: String): Pair<com.sun.net.httpserver.HttpServer, MutableList<String>> {
+        val bodies = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val http = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        val next = java.util.concurrent.atomic.AtomicInteger()
+        http.createContext("/") { ex ->
+            bodies += ex.requestBody.readBytes().decodeToString()
+            val payload = responses[minOf(next.getAndIncrement(), responses.size - 1)].toByteArray()
+            ex.responseHeaders.add("Content-Type", "text/event-stream")
+            ex.sendResponseHeaders(200, payload.size.toLong())
+            ex.responseBody.use { it.write(payload) }
+        }
+        http.start()
+        scriptedServers += http
+        store2port = http.address.port
+        return http to bodies
+    }
+
+    private val scriptedServers = mutableListOf<com.sun.net.httpserver.HttpServer>()
+    private var store2port = 0
+
+    private fun sse(vararg chunks: String) = chunks.joinToString("") { "data: $it\n\n" } + "data: [DONE]\n\n"
+
+    private fun toolCallChunk(args: String) =
+        """{"model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_abc","type":"function","function":{"name":"get_current_time","arguments":${kotlinx.serialization.json.JsonPrimitive(args)}}}]}}]}"""
+
+    private fun textChunk(text: String) = """{"model":"m","choices":[{"index":0,"delta":{"content":"$text"}}]}"""
 
     @AfterTest
     fun tearDown() = runBlocking {
+        scriptedServers.forEach { it.stop(0) }
         controllers.forEach { it.stop() }
         scope.coroutineContext[Job]!!.cancelAndJoin()
     }
@@ -108,8 +146,10 @@ class TestChatClientTest {
 
     @Test
     fun `auth disabled sends no key`() = runBlocking {
-        server()
+        // Before the start: the running server picks up settings changes asynchronously, so changing the switch
+        // after the start raced with the request (it could still demand the key and answer 401).
         store.update { it.copy(authDisabled = true) }
+        server()
         val events = client { it.copy(apiKey = "falsch") }.ask("Hi").toList()
         assertEquals(200, assertIs<TestChatEvent.Finished>(events.last()).metrics.httpStatus)
     }
@@ -173,5 +213,136 @@ class TestChatClientTest {
         val failed = assertIs<TestChatEvent.Failed>(client().ask("Hi").toList().last())
         assertEquals("invalid_response", failed.code)
         socket.close()
+    }
+
+    @Test
+    fun `tool switch sends the sample tool`() = runBlocking<Unit> {
+        val (_, bodies) = scripted(sse(textChunk("ok")))
+        store.update { it.copy(port = store2port) }
+        client().ask("Hi", useTool = true).toList()
+        val request = Json.parseToJsonElement(bodies.first()).jsonObject
+        val function = request["tools"]!!.jsonArray.single().jsonObject["function"]!!.jsonObject
+        assertEquals("get_current_time", function["name"]!!.jsonPrimitive.content)
+        assertEquals("Returns the current date and time of the device", function["description"]!!.jsonPrimitive.content)
+        assertEquals("""{"type":"object","properties":{}}""", function["parameters"].toString())
+        assertEquals(2048, request["max_tokens"]!!.jsonPrimitive.int)
+    }
+
+    @Test
+    fun `without the switch no tools are sent`() = runBlocking<Unit> {
+        val (_, bodies) = scripted(sse(textChunk("ok")))
+        store.update { it.copy(port = store2port) }
+        client().ask("Hi").toList()
+        assertTrue("tools" !in bodies.first(), bodies.first())
+    }
+
+    @Test
+    fun `tool call is answered locally and the final answer is shown`() = runBlocking<Unit> {
+        // Arguments split over two chunks must be concatenated.
+        val first = sse(
+            toolCallChunk("{\"a\""),
+            """{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":":1}"}}]}}]}""",
+            """{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}""",
+        )
+        val (_, bodies) = scripted(first, sse(textChunk("It is late.")))
+        store.update { it.copy(port = store2port) }
+        val events = client().ask("What time is it?", useTool = true).toList()
+        assertEquals(listOf("get_current_time"), events.filterIsInstance<TestChatEvent.ToolCalled>().map { it.name })
+        assertEquals("It is late.", events.filterIsInstance<TestChatEvent.Text>().joinToString("") { it.delta })
+        assertIs<TestChatEvent.Finished>(events.last())
+        assertEquals(2, bodies.size)
+        val messages = Json.parseToJsonElement(bodies[1]).jsonObject["messages"]!!.jsonArray.map { it.jsonObject }
+        assertEquals(listOf("user", "assistant", "tool"), messages.map { it["role"]!!.jsonPrimitive.content })
+        assertEquals(JsonNull, messages[1]["content"])
+        val call = messages[1]["tool_calls"]!!.jsonArray.single().jsonObject
+        assertEquals("call_abc", call["id"]!!.jsonPrimitive.content)
+        assertEquals("""{"a":1}""", call["function"]!!.jsonObject["arguments"]!!.jsonPrimitive.content)
+        assertEquals("call_abc", messages[2]["tool_call_id"]!!.jsonPrimitive.content)
+        val result = Json.parseToJsonElement(messages[2]["content"]!!.jsonPrimitive.content).jsonObject
+        assertEquals("2026-12-03T11:15:30+01:00", result["time"]!!.jsonPrimitive.content)
+        assertEquals("+01:00", result["timezone"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `model without tool call just answers`() = runBlocking<Unit> {
+        val (_, bodies) = scripted(sse(textChunk("Plain answer")))
+        store.update { it.copy(port = store2port) }
+        val events = client().ask("Hi", useTool = true).toList()
+        assertEquals(1, bodies.size)
+        assertTrue(events.none { it is TestChatEvent.ToolCalled })
+        assertEquals("Plain answer", events.filterIsInstance<TestChatEvent.Text>().joinToString("") { it.delta })
+    }
+
+    @Test
+    fun `unknown tool is answered with an error and the conversation continues once`() = runBlocking<Unit> {
+        val unknown = toolCallChunk("{}").replace("get_current_time", "launch_rocket")
+        val (_, bodies) = scripted(sse(unknown), sse(textChunk("Sorry.")))
+        store.update { it.copy(port = store2port) }
+        val events = client().ask("Hi", useTool = true).toList()
+        assertEquals(2, bodies.size)
+        val tool = Json.parseToJsonElement(bodies[1]).jsonObject["messages"]!!.jsonArray.last().jsonObject
+        assertEquals("""{"error":"unknown tool"}""", tool["content"]!!.jsonPrimitive.content)
+        assertEquals("Sorry.", events.filterIsInstance<TestChatEvent.Text>().joinToString("") { it.delta })
+    }
+
+    @Test
+    fun `a second tool call stops after one round trip`() = runBlocking<Unit> {
+        val (_, bodies) = scripted(sse(toolCallChunk("{}")), sse(toolCallChunk("{}")))
+        store.update { it.copy(port = store2port) }
+        val events = client().ask("Hi", useTool = true).toList()
+        assertEquals(2, bodies.size)
+        assertTrue(TestChatEvent.ToolLoopStopped in events)
+        assertIs<TestChatEvent.Finished>(events.last())
+    }
+
+    @Test
+    fun `stop between the rounds does not send the second request`() = runBlocking<Unit> {
+        val (_, bodies) = scripted(sse(toolCallChunk("{}")), sse(textChunk("never asked")))
+        store.update { it.copy(port = store2port) }
+        lateinit var job: Job
+        // The local tool run happens exactly between round 1 and round 2.
+        val stopping = object : java.time.Clock() {
+            override fun getZone() = fixedClock.zone
+            override fun withZone(zone: java.time.ZoneId) = this
+            override fun instant(): java.time.Instant {
+                job.cancel()
+                Thread.sleep(300)
+                return fixedClock.instant()
+            }
+        }
+        val events = java.util.Collections.synchronizedList(mutableListOf<TestChatEvent>())
+        job = launch(Dispatchers.Default) {
+            TestChatClient({ store.current() }, clock = stopping).ask("Hi", useTool = true).collect { events += it }
+        }
+        job.join()
+        Thread.sleep(300)
+        assertEquals(1, bodies.size)
+        assertTrue(events.none { it is TestChatEvent.Finished })
+    }
+
+    @Test
+    fun `tokens per second after a tool round trip with a silent first round uses the second round only`() = runBlocking<Unit> {
+        fun usage(n: Int) = """{"model":"m","choices":[],"usage":{"completion_tokens":$n}}"""
+        val (_, _) = scripted(sse(toolCallChunk("{}"), usage(5)), sse(textChunk("Late."), usage(10)))
+        store.update { it.copy(port = store2port) }
+        // start, first token of round 2, end
+        val times = java.util.concurrent.atomic.AtomicInteger()
+        val ticks = longArrayOf(0, 1_000_000_000, 3_000_000_000)
+        val timed = TestChatClient({ store.current() }, nanoTime = { ticks[minOf(times.getAndIncrement(), 2)] }, clock = fixedClock)
+        val finished = timed.ask("Hi", useTool = true).toList().last() as TestChatEvent.Finished
+        assertEquals(10, finished.metrics.completionTokens)
+        assertEquals(5.0, finished.metrics.tokensPerSecond!!, 0.001)
+        assertEquals(1000L, finished.metrics.firstTokenMs)
+    }
+
+    @Test
+    fun `round trip against the real server with the fake backend`() = runBlocking<Unit> {
+        server()
+        val events = client().ask("please use tool get_current_time", useTool = true).toList()
+        assertEquals(listOf("get_current_time"), events.filterIsInstance<TestChatEvent.ToolCalled>().map { it.name })
+        val text = events.filterIsInstance<TestChatEvent.Text>().joinToString("") { it.delta }
+        assertTrue(text.startsWith("Tool result: "), text)
+        assertTrue("2026-12-03T11:15:30+01:00" in text, text)
+        assertIs<TestChatEvent.Finished>(events.last())
     }
 }

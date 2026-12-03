@@ -42,6 +42,12 @@ data class TestChatUiState(
     val running: Boolean = false,
     val metrics: TestChatMetrics? = null,
     val error: TestChatEvent.Failed? = null,
+    /** The "Test tool" switch: the request carries the sample tool. */
+    val useTool: Boolean = false,
+    /** Names of the tools the model called (and the app answered locally) during this answer. */
+    val toolsCalled: List<String> = emptyList(),
+    /** The answer after the tool result called a tool again; the round trip was stopped. */
+    val toolLoopStopped: Boolean = false,
 )
 
 /** State without a profile and without an optimization. */
@@ -76,11 +82,15 @@ interface DiagnosisPrefs {
      * `""` = without libraries, `null` = nothing recorded yet.
      */
     var recordedFingerprint: String?
+
+    /** The "Test tool" switch of the test chat. */
+    var testToolEnabled: Boolean
 }
 
 class MemoryDiagnosisPrefs : DiagnosisPrefs {
     override var npuWarningAccepted = false
     override var recordedFingerprint: String? = null
+    override var testToolEnabled = false
 }
 
 /** Whether [candidate] is the chosen setting [choice] (for the CPU the thread count counts too). */
@@ -94,6 +104,8 @@ fun isWinner(candidate: CandidateResult, choice: EngineChoice?): Boolean =
  */
 class DiagnosisViewModel(
     private val ask: (String) -> Flow<TestChatEvent>,
+    /** Like [ask], but with the sample tool; defaults to [ask]. */
+    private val askWithTool: (String) -> Flow<TestChatEvent> = ask,
     private val log: ServerLog,
     profile: StateFlow<ProfileStatus> = MutableStateFlow(noProfileStatus()),
     serverStatus: StateFlow<ServerStatus> = MutableStateFlow(ServerStatus.Stopped),
@@ -107,7 +119,7 @@ class DiagnosisViewModel(
     private val prefs: DiagnosisPrefs = MemoryDiagnosisPrefs(),
     private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
-    private val mutableTestChat = MutableStateFlow(TestChatUiState())
+    private val mutableTestChat = MutableStateFlow(TestChatUiState(useTool = prefs.testToolEnabled))
     val testChat: StateFlow<TestChatUiState> = mutableTestChat.asStateFlow()
     private var job: Job? = null
 
@@ -241,17 +253,27 @@ class DiagnosisViewModel(
 
     fun setPrompt(text: String) = mutableTestChat.update { it.copy(prompt = text) }
 
+    fun setUseTool(enabled: Boolean) {
+        prefs.testToolEnabled = enabled
+        mutableTestChat.update { it.copy(useTool = enabled) }
+    }
+
     fun send() {
         val prompt = mutableTestChat.value.prompt.trim()
         if (prompt.isEmpty() || mutableTestChat.value.running) return
-        mutableTestChat.update { it.copy(answer = "", metrics = null, error = null, running = true) }
+        val withTool = mutableTestChat.value.useTool
+        mutableTestChat.update {
+            it.copy(answer = "", metrics = null, error = null, running = true, toolsCalled = emptyList(), toolLoopStopped = false)
+        }
         // LAZY: set `job` first, then start. Otherwise an immediately finished job cannot recognize itself.
         val next = viewModelScope.launch(start = CoroutineStart.LAZY) {
             val self = coroutineContext[Job]
             try {
-                ask(prompt).collect { event ->
+                (if (withTool) askWithTool(prompt) else ask(prompt)).collect { event ->
                     when (event) {
                         is TestChatEvent.Text -> mutableTestChat.update { it.copy(answer = it.answer + event.delta) }
+                        is TestChatEvent.ToolCalled -> mutableTestChat.update { it.copy(toolsCalled = it.toolsCalled + event.name) }
+                        TestChatEvent.ToolLoopStopped -> mutableTestChat.update { it.copy(toolLoopStopped = true) }
                         is TestChatEvent.Finished -> {
                             mutableTestChat.update { it.copy(metrics = event.metrics) }
                             log.log(ServerLog.Level.INFO, describe(event.metrics), null)

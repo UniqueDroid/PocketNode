@@ -85,6 +85,15 @@ suspend fun ApplicationCall.respondChatStream(
                     when (event) {
                         is GenerationEvent.Started -> Unit
                         is GenerationEvent.Token -> send(chunk(Delta(content = event.text)))
+                        is GenerationEvent.ToolCalls -> send(
+                            chunk(
+                                Delta(
+                                    toolCalls = event.calls.mapIndexed { index, call ->
+                                        DeltaToolCall(index, call.id, function = FunctionCallDto(call.name, call.argumentsJson))
+                                    },
+                                ),
+                            ),
+                        )
                         is GenerationEvent.Done -> {
                             send(chunk(Delta(), event.reason.wireName()))
                             val usage = event.usage

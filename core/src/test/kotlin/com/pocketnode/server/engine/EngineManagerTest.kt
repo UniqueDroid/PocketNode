@@ -271,6 +271,64 @@ class EngineManagerTest {
     }
 
     @Test
+    fun `loading state carries the required bytes and clears after load, failure and cancel`() = runTest {
+        val expected = com.pocketnode.server.hardware.requiredMemoryBytes(catalog.find("m1")!!, 3.0)
+        val backend = FakeBackend(loadDelayMs = 100, failLoadFor = setOf("m2"))
+        val manager = EngineManager(backend, catalog, choiceFor = { EngineChoice(Accelerator.GPU, 4, 3.0) })
+        assertNull(manager.state.value.loadingRequiredBytes)
+
+        // success
+        val ok = launch { manager.load("m1") }
+        runCurrent()
+        assertEquals("m1", manager.state.value.loading)
+        assertEquals(expected, manager.state.value.loadingRequiredBytes)
+        ok.join()
+        assertNull(manager.state.value.loading)
+        assertNull(manager.state.value.loadingRequiredBytes)
+
+        // failure
+        val failing = launch { runCatching { manager.load("m2") } }
+        runCurrent()
+        assertEquals("m2", manager.state.value.loading)
+        assertNotNull(manager.state.value.loadingRequiredBytes)
+        failing.join()
+        assertNull(manager.state.value.loading)
+        assertNull(manager.state.value.loadingRequiredBytes)
+
+        // cancel
+        val cancelled = launch { manager.load("m1") }
+        runCurrent()
+        assertNotNull(manager.state.value.loadingRequiredBytes)
+        cancelled.cancelAndJoin()
+        assertNull(manager.state.value.loading)
+        assertNull(manager.state.value.loadingRequiredBytes)
+    }
+
+    @Test
+    fun `load start RSS is captured once when the load begins and cleared afterwards`() = runTest {
+        var rss = 1_000L
+        var reads = 0
+        val manager = EngineManager(FakeBackend(loadDelayMs = 100), catalog, processMemoryBytes = { reads++; rss })
+        val job = launch { manager.load("m1") }
+        runCurrent()
+        rss = 9_000L
+        advanceTimeBy(50)
+        assertEquals(1_000L, manager.state.value.loadStartRssBytes)
+        assertEquals(1, reads)
+        job.join()
+        assertNull(manager.state.value.loadStartRssBytes)
+    }
+
+    @Test
+    fun `loading required bytes stay cleared after exclusive work`() = runTest {
+        val manager = EngineManager(FakeBackend(loadDelayMs = 50), catalog)
+        manager.exclusive { engine -> engine.load(catalog.find("m1")!!, Accelerator.GPU, 4) }
+        assertNull(manager.state.value.loading)
+        assertNull(manager.state.value.loadingRequiredBytes)
+        assertFalse(manager.state.value.optimizing)
+    }
+
+    @Test
     fun `lastTokensPerSecond is set after a generation`() = runTest {
         val manager = EngineManager(
             FakeBackend(tokenDelayMs = 10),
@@ -289,6 +347,21 @@ class EngineManagerTest {
         val manager = EngineManager(backend, catalog, nanoTime = { testScheduler.currentTime * 1_000_000 })
         manager.generate(null, request).text()
         manager.generate(null, request.copy(maxTokens = 1)).text()
+        assertEquals(100.0, manager.state.value.lastTokensPerSecond!!, 0.001)
+    }
+
+    @Test
+    fun `tool-only answer passes ToolCalls through and keeps lastTokensPerSecond`() = runTest {
+        val backend = FakeBackend(tokenDelayMs = 10)
+        val manager = EngineManager(backend, catalog, nanoTime = { testScheduler.currentTime * 1_000_000 })
+        manager.generate(null, request).text()
+        val toolRequest = GenerationRequest(
+            listOf(ChatMessage(Role.USER, "use tool f")),
+            tools = listOf(ToolSpec("f", null, null)),
+        )
+        val events = manager.generate(null, toolRequest).toList()
+        assertEquals(1, events.count { it is GenerationEvent.ToolCalls })
+        assertEquals("f", events.filterIsInstance<GenerationEvent.ToolCalls>().single().calls.single().name)
         assertEquals(100.0, manager.state.value.lastTokensPerSecond!!, 0.001)
     }
 

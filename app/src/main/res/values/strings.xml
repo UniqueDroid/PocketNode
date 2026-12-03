@@ -150,6 +150,9 @@
     <string name="diag_test_prompt">Question</string>
     <string name="diag_test_send">Send</string>
     <string name="diag_test_stop">Stop</string>
+    <string name="diag_test_tool">Test tool</string>
+    <string name="diag_test_tool_called" formatted="true">Tool called: %1$s</string>
+    <string name="diag_test_tool_again">The model called a tool again – stopped.</string>
     <string name="diag_test_metrics" formatted="true">HTTP %1$d · model %2$s · first token %3$s ms · total %4$.1f s · %5$s tokens · %6$s tokens/s</string>
     <string name="diag_test_not_running">Server is not running. Start it on the overview.</string>
     <string name="diag_test_error">HTTP %1$s · %2$s: %3$s</string>
@@ -236,4 +239,6 @@
     <string name="settings_model_folder_remove">Remove</string>
     <string name="settings_model_folder_not_on_device">This folder is not on the device\'s storage. Choose a folder on the internal storage or an SD card.</string>
     <string name="settings_model_folder_no_settings">The system settings for All files access could not be opened.</string>
+    <string name="load_progress" formatted="true">RAM %1$.1f / %2$.1f GB</string>
+    <string name="load_progress_unknown" formatted="true">RAM %1$.1f GB</string>
 </resources>

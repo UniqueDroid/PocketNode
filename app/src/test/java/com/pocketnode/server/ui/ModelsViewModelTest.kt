@@ -29,6 +29,12 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlin.coroutines.EmptyCoroutineContext
+import com.pocketnode.server.hardware.LoadProgress
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -82,6 +88,31 @@ class ModelsViewModelTest {
             modelRows(files, engine),
         )
         assertEquals(listOf(false), modelRows(listOf(ModelFile("a", "/a", 1)), null).map { it.loaded })
+    }
+
+    @Test
+    fun `load progress shares the engine baseline, rises, and clears with the load`() = runTest {
+        var rss = 2_000L
+        val vm = ModelsViewModel(
+            catalog = DirectoryModelCatalog(dir), importer = ModelImporter(dir), status = status,
+            loadModel = {}, io = Dispatchers.Unconfined, readRss = { rss }, sampleContext = EmptyCoroutineContext,
+        )
+        status.value = ServerStatus.Running(8080, EngineState(loading = "b", loadingRequiredBytes = null, loadStartRssBytes = 1_000L))
+        // collector starts mid-load: baseline stays the engine's, not "now"
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.loadProgress.collect {} }
+        runCurrent()
+        assertEquals(LoadProgress(1_000, null), vm.loadProgress.value)
+        assertNull(vm.loadProgress.value?.fraction)
+        status.value = ServerStatus.Running(8080, EngineState(loading = "b", loadingRequiredBytes = 4_000L, loadStartRssBytes = 1_000L))
+        runCurrent()
+        assertEquals(0.25f, vm.loadProgress.value?.fraction)
+        rss = 3_000L
+        advanceTimeBy(250); runCurrent()
+        assertEquals(0.5f, vm.loadProgress.value?.fraction)
+        // failure or cancel: all load fields are cleared together
+        status.value = ServerStatus.Running(8080, EngineState())
+        runCurrent()
+        assertNull(vm.loadProgress.value)
     }
 
     @Test

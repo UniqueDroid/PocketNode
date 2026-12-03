@@ -49,6 +49,7 @@ import com.pocketnode.server.container
 @Composable
 fun ModelsScreen(viewModel: ModelsViewModel, modifier: Modifier = Modifier) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val loadProgress by viewModel.loadProgress.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var confirmDelete by remember { mutableStateOf<String?>(null) }
     var showDownload by remember { mutableStateOf(false) }
@@ -121,6 +122,7 @@ fun ModelsScreen(viewModel: ModelsViewModel, modifier: Modifier = Modifier) {
                                 else -> ""
                             } + if (row.fromFolder) " · " + stringResource(R.string.models_from_folder) else ""
                             Text(detail, style = MaterialTheme.typography.bodySmall)
+                            if (row.loading) loadProgress?.let { LoadProgressBar(it, Modifier.padding(top = 4.dp)) }
                         }
                         if (!row.loaded && !row.loading) {
                             TextButton(onClick = { viewModel.load(row.id) }) { Text(stringResource(R.string.models_load)) }

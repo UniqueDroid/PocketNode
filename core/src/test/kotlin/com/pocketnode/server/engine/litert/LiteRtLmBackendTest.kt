@@ -12,6 +12,9 @@ import com.pocketnode.server.engine.GenerationRequest
 import com.pocketnode.server.engine.LoadedModel
 import com.pocketnode.server.engine.ModelFile
 import com.pocketnode.server.engine.Role
+import com.pocketnode.server.engine.ToolCall
+import com.pocketnode.server.engine.ToolChoiceSpec
+import com.pocketnode.server.engine.ToolSpec
 import com.pocketnode.server.engine.Usage
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
@@ -33,10 +36,19 @@ private class FakeRuntime(
     val chunks: List<String> = listOf("Hal", "lo"),
     val usage: Pair<Int, Int>? = 7 to 2,
     val endless: Boolean = false,
+    /** Returned after the text chunks when the plan offers tools. */
+    val toolCalls: List<ToolCall> = emptyList(),
+    /** How many generations with tools throw [ToolsRejectedException]. */
+    val rejectTools: Int = 0,
+    /** Whether the rejection comes after the text chunks (true) or before any output (false). */
+    val rejectAfterText: Boolean = false,
+    /** Return [toolCalls] even when the plan offers no tools (an engine/model that calls anyway). */
+    val callsWithoutTools: Boolean = false,
 ) : LiteRtRuntime {
     val opened = CopyOnWriteArrayList<Pair<String, Accelerator>>()
     val npuDirs = CopyOnWriteArrayList<String?>()
     val sessions = CopyOnWriteArrayList<FakeSession>()
+    val logs = CopyOnWriteArrayList<ServerLog>()
 
     override fun open(
         modelPath: String,
@@ -45,8 +57,10 @@ private class FakeRuntime(
         cacheDir: String?,
         maxTokens: Int?,
         npuLibraryDir: String?,
+        log: ServerLog,
     ): LiteRtSession {
         opened += modelPath to accelerator
+        logs += log
         npuDirs += npuLibraryDir
         if (accelerator in failOn) throw IllegalStateException("$accelerator intentionally broken")
         return FakeSession(this).also { sessions += it }
@@ -59,10 +73,26 @@ private class FakeSession(private val runtime: FakeRuntime) : LiteRtSession {
     val plans = CopyOnWriteArrayList<ConversationPlan>()
     override val contextTokens = 1280
 
-    override fun generate(plan: ConversationPlan, onDone: (Int?, Int?) -> Unit): Flow<String> = flow {
+    var rejected = 0
+
+    override fun generate(plan: ConversationPlan, onDone: (Int?, Int?) -> Unit): Flow<SessionOutput> = flow {
         plans += plan
+        val reject = plan.tools.isNotEmpty() && rejected < runtime.rejectTools
+        if (reject && !runtime.rejectAfterText) {
+            rejected++
+            throw ToolsRejectedException("Failed to parse tool calls: boom", IllegalStateException("native"))
+        }
         try {
-            runtime.chunks.forEach { emit(it) }
+            runtime.chunks.forEach { emit(SessionOutput.Text(it)) }
+            if (reject) {
+                // Calls the engine returned before failing still come through.
+                if (runtime.toolCalls.isNotEmpty()) emit(SessionOutput.ToolCalls(runtime.toolCalls))
+                rejected++
+                throw ToolsRejectedException("Failed to parse tool calls: late", IllegalStateException("native late"))
+            }
+            if ((plan.tools.isNotEmpty() || runtime.callsWithoutTools) && runtime.toolCalls.isNotEmpty()) {
+                emit(SessionOutput.ToolCalls(runtime.toolCalls))
+            }
             if (runtime.endless) awaitCancellation()
             onDone(runtime.usage?.first, runtime.usage?.second)
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -222,7 +252,7 @@ class LiteRtLmBackendTest {
         backend.load(model, Accelerator.GPU, 4)
         val events = backend.generate(request).toList()
         assertEquals(listOf(Token("Hal"), Token("lo"), Done(FinishReason.STOP, Usage(7, 2))), events)
-        assertEquals("Hi", runtime.sessions.single().plans.single().lastUserText)
+        assertEquals(LastMessage.User("Hi"), runtime.sessions.single().plans.single().last)
     }
 
     @Test
@@ -263,5 +293,152 @@ class LiteRtLmBackendTest {
         backend.load(model, Accelerator.GPU, 4)
         val bad = GenerationRequest(listOf(ChatMessage(Role.USER, "Hi"), ChatMessage(Role.ASSISTANT, "Hello")))
         assertFailsWith<IllegalArgumentException> { backend.generate(bad).toList<GenerationEvent>() }
+    }
+
+    // --- Tool calling ---
+
+    private val toolRequest = request.copy(tools = listOf(ToolSpec("get_weather", null, null)))
+    private val call = ToolCall("call_abc", "get_weather", """{"city":"Berlin"}""")
+
+    @Test
+    fun `tool calls are emitted before Done with TOOL_CALLS`() = runTest {
+        val runtime = FakeRuntime(chunks = emptyList(), toolCalls = listOf(call))
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        val events = backend.generate(toolRequest).toList()
+        assertEquals(listOf(GenerationEvent.ToolCalls(listOf(call)), Done(FinishReason.TOOL_CALLS, Usage(7, 2))), events)
+        val plan = runtime.sessions.single().plans.single()
+        assertEquals(toolRequest.tools, plan.tools)
+        assertEquals(ToolChoiceSpec.Auto, plan.toolChoice)
+    }
+
+    @Test
+    fun `text before tool calls is kept`() = runTest {
+        val runtime = FakeRuntime(toolCalls = listOf(call))
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        val events = backend.generate(toolRequest).toList()
+        assertEquals(
+            listOf(Token("Hal"), Token("lo"), GenerationEvent.ToolCalls(listOf(call)), Done(FinishReason.TOOL_CALLS, Usage(7, 2))),
+            events,
+        )
+    }
+
+    @Test
+    fun `tool choice none offers no tools and answers as text`() = runTest {
+        val runtime = FakeRuntime(toolCalls = listOf(call))
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        val events = backend.generate(toolRequest.copy(toolChoice = ToolChoiceSpec.None)).toList()
+        assertEquals(listOf(Token("Hal"), Token("lo"), Done(FinishReason.STOP, Usage(7, 2))), events)
+        assertEquals(emptyList(), runtime.sessions.single().plans.single().tools)
+    }
+
+    @Test
+    fun `request without tools sends no tools and no tool choice`() = runTest {
+        val runtime = FakeRuntime()
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        backend.generate(request.copy(toolChoice = ToolChoiceSpec.Required)).toList()
+        val plan = runtime.sessions.single().plans.single()
+        assertEquals(emptyList(), plan.tools)
+        assertEquals(null, plan.toolChoice)
+    }
+
+    @Test
+    fun `engine rejecting tools retries once without tools and warns`() = runTest {
+        val runtime = FakeRuntime(rejectTools = 1)
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        logs.clear()
+        val events = backend.generate(toolRequest.copy(toolChoice = ToolChoiceSpec.Required)).toList()
+        assertEquals(listOf(Token("Hal"), Token("lo"), Done(FinishReason.STOP, Usage(7, 2))), events)
+        val plans = runtime.sessions.single().plans
+        assertEquals(2, plans.size)
+        assertEquals(toolRequest.tools, plans[0].tools)
+        assertEquals(emptyList(), plans[1].tools)
+        assertEquals(null, plans[1].toolChoice)
+        assertEquals(plans[0].last, plans[1].last)
+        assertEquals(plans[0].history, plans[1].history)
+        val warning = logs.single { it.first == ServerLog.Level.WARN }.second
+        assertTrue("'gemma'" in warning, warning)
+        assertTrue("Failed to parse tool calls: boom" in warning, warning)
+        assertEquals(1, logs.count { it.first == ServerLog.Level.WARN })
+    }
+
+    @Test
+    fun `tool rejection after text was streamed ends with the text and warns`() = runTest {
+        val runtime = FakeRuntime(rejectTools = 1, rejectAfterText = true)
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        logs.clear()
+        val events = backend.generate(toolRequest.copy(maxTokens = 1)).toList()
+        // No retry (the text already went out) and no error: the answer ends with what was streamed.
+        assertEquals(listOf(Token("Hal"), Token("lo"), Done(FinishReason.STOP, null)), events)
+        assertEquals(1, runtime.sessions.single().plans.size)
+        val warning = logs.single { it.first == ServerLog.Level.WARN }.second
+        assertTrue("'gemma'" in warning, warning)
+        assertTrue("Failed to parse tool calls: late" in warning, warning)
+    }
+
+    @Test
+    fun `tool calls before a late engine failure are still returned`() = runTest {
+        val runtime = FakeRuntime(rejectTools = 1, rejectAfterText = true, toolCalls = listOf(call))
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        logs.clear()
+        val events = backend.generate(toolRequest).toList()
+        assertEquals(
+            listOf(Token("Hal"), Token("lo"), GenerationEvent.ToolCalls(listOf(call)), Done(FinishReason.TOOL_CALLS, null)),
+            events,
+        )
+        assertEquals(1, logs.count { it.first == ServerLog.Level.WARN })
+    }
+
+    @Test
+    fun `retry without tools uses a fresh seed`() = runTest {
+        val runtime = FakeRuntime(rejectTools = 1)
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        backend.generate(toolRequest).toList()
+        val plans = runtime.sessions.single().plans
+        assertEquals(2, plans.size)
+        assertTrue(plans[0].sampler.seed != plans[1].sampler.seed, "seeds: ${plans.map { it.sampler.seed }}")
+        assertEquals(plans[0].sampler.copy(seed = plans[1].sampler.seed), plans[1].sampler)
+    }
+
+    @Test
+    fun `tool calls without offered tools are dropped with a warning`() = runTest {
+        val runtime = FakeRuntime(toolCalls = listOf(call, call.copy(id = "call_def")), callsWithoutTools = true)
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        logs.clear()
+        val events = backend.generate(toolRequest.copy(toolChoice = ToolChoiceSpec.None)).toList()
+        assertEquals(listOf(Token("Hal"), Token("lo"), Done(FinishReason.STOP, Usage(7, 2))), events)
+        val warning = logs.single { it.first == ServerLog.Level.WARN }.second
+        assertTrue("'gemma'" in warning && "2 tool call" in warning, warning)
+    }
+
+    @Test
+    fun `history tool call arguments that are not an object are logged`() = runTest {
+        val runtime = FakeRuntime()
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        logs.clear()
+        val history = listOf(
+            ChatMessage(Role.USER, "Hi"),
+            ChatMessage(Role.ASSISTANT, "", toolCalls = listOf(ToolCall("c", "get_weather", "[1]"))),
+            ChatMessage(Role.TOOL, "x", toolCallId = "c", toolName = "get_weather"),
+        )
+        backend.generate(toolRequest.copy(messages = history)).toList()
+        val warning = logs.single { it.first == ServerLog.Level.WARN }.second
+        assertTrue("get_weather" in warning, warning)
+    }
+
+    @Test
+    fun `backend passes its log to the runtime`() = runTest {
+        val runtime = FakeRuntime()
+        backend(runtime, StandardTestDispatcher(testScheduler)).load(model, Accelerator.GPU, 4)
+        assertTrue(runtime.logs.single() === log)
     }
 }
