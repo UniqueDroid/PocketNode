@@ -29,6 +29,9 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -82,6 +85,25 @@ class ModelsViewModelTest {
             modelRows(files, engine),
         )
         assertEquals(listOf(false), modelRows(listOf(ModelFile("a", "/a", 1)), null).map { it.loaded })
+    }
+
+    @Test
+    fun `load progress is exposed while a model loads and null otherwise`() = runBlocking<Unit> {
+        val vm = ModelsViewModel(
+            catalog = DirectoryModelCatalog(dir), importer = ModelImporter(dir), status = status,
+            loadModel = {}, io = Dispatchers.Unconfined, readRss = { 2_000L },
+        )
+        val job = kotlinx.coroutines.GlobalScope.launch(Dispatchers.Unconfined) { vm.loadProgress.collect {} }
+        assertNull(vm.loadProgress.value)
+        status.value = ServerStatus.Running(8080, EngineState(loading = "b", loadingRequiredBytes = null))
+        assertEquals(com.pocketnode.server.hardware.LoadProgress(0, null), vm.loadProgress.value)
+        assertNull(vm.loadProgress.value?.fraction)
+        status.value = ServerStatus.Running(8080, EngineState(loading = "b", loadingRequiredBytes = 100L))
+        assertEquals(com.pocketnode.server.hardware.LoadProgress(0, 100), vm.loadProgress.value)
+        // failure or cancel: loading and required bytes are cleared together
+        status.value = ServerStatus.Running(8080, EngineState())
+        assertNull(vm.loadProgress.value)
+        job.cancel()
     }
 
     @Test

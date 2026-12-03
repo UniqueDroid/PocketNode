@@ -40,6 +40,8 @@ data class EngineState(
     val loaded: LoadedModel? = null,
     /** Model ID while a load is in progress. */
     val loading: String? = null,
+    /** Memory estimate (bytes) of the model in [loading], set and cleared together with it. Basis of the load progress bar. */
+    val loadingRequiredBytes: Long? = null,
     val running: Boolean = false,
     val waiting: Int = 0,
     /** Last failed load, as a typed error so a UI can localize it. */
@@ -173,7 +175,7 @@ class EngineManager(
             withContext(NonCancellable) {
                 // The block may have loaded models the state does not know about.
                 runCatching { backend.unload() }
-                mutableState.update { it.copy(loaded = null, loading = null) }
+                mutableState.update { it.copy(loaded = null, loading = null, loadingRequiredBytes = null) }
                 exclusiveCalls.decrementAndGet()
                 refreshOptimizing()
                 engineLock.unlock()
@@ -257,27 +259,27 @@ class EngineManager(
         checkMemory(file, choice)
         try {
             if (mutableState.value.loaded != null) backend.unload()
-            mutableState.update { it.copy(loaded = null, loading = file.id) }
+            mutableState.update { it.copy(loaded = null, loading = file.id, loadingRequiredBytes = requiredFor(file, choice)) }
             val requested = choice?.accelerator ?: config.preferred
             val model = backend.load(
                 file,
                 requested,
                 choice?.cpuThreads ?: config.cpuThreads,
             )
-            mutableState.update { it.copy(loaded = model, loading = null, lastError = null, requestedAccelerator = requested) }
+            mutableState.update { it.copy(loaded = model, loading = null, loadingRequiredBytes = null, lastError = null, requestedAccelerator = requested) }
             lastGoodModel = model.id
             loadedRequiredBytes = requiredFor(file, choice)
             return model
         } catch (e: CancellationException) {
             // A cancelled load can leave a half-loaded model behind.
             withContext(NonCancellable) { runCatching { backend.unload() } }
-            mutableState.update { it.copy(loaded = null, loading = null) }
+            mutableState.update { it.copy(loaded = null, loading = null, loadingRequiredBytes = null) }
             throw e
         } catch (e: Throwable) {
             runCatching { backend.unload() }
             val error = EngineException.ModelLoadFailed(file.id, e)
             mutableState.update {
-                it.copy(loaded = null, loading = null, lastError = error.toEngineError())
+                it.copy(loaded = null, loading = null, loadingRequiredBytes = null, lastError = error.toEngineError())
             }
             throw error
         }

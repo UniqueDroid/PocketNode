@@ -21,6 +21,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -185,6 +186,25 @@ class OverviewViewModelTest {
         startServer = {},
         stopServer = {},
     )
+
+    @Test
+    fun `load progress is exposed while loading and null otherwise`() = runBlocking<Unit> {
+        val status = MutableStateFlow<ServerStatus>(ServerStatus.Running(8080, EngineState()))
+        var rss = 1_000L
+        val vm = OverviewViewModel(
+            status = status, settings = MutableStateFlow(settings), snapshot = { device },
+            startServer = {}, stopServer = {}, readRss = { rss },
+        )
+        val job = kotlinx.coroutines.GlobalScope.launch(Dispatchers.Unconfined) { vm.loadProgress.collect {} }
+        assertNull(vm.loadProgress.value)
+        status.value = ServerStatus.Running(8080, EngineState(loading = "gemma", loadingRequiredBytes = 400L))
+        assertEquals(com.pocketnode.server.hardware.LoadProgress(0, 400), vm.loadProgress.value)
+        status.value = ServerStatus.Running(8080, EngineState(loaded = LoadedModel("gemma", Accelerator.GPU, 1)))
+        assertNull(vm.loadProgress.value)
+        status.value = ServerStatus.Stopped
+        assertNull(vm.loadProgress.value)
+        job.cancel()
+    }
 
     @Test
     fun `charge hint reaches the overview state`() = runBlocking<Unit> {

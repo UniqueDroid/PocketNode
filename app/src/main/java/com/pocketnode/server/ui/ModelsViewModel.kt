@@ -25,6 +25,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.SharingStarted
+import com.pocketnode.server.hardware.LoadProgress
+import com.pocketnode.server.hardware.loadProgressFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
@@ -76,9 +81,17 @@ class ModelsViewModel(
     private val cancelDownload: (String) -> Unit = {},
     /** Emits when the model folder setting changes; the list is reloaded then. */
     private val modelFolder: Flow<String?> = emptyFlow(),
+    /** Process RSS in bytes; `null` when unreadable. Sampled only while a model loads and the UI collects [loadProgress]. */
+    readRss: () -> Long? = { null },
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(ModelsUiState())
     val state: StateFlow<ModelsUiState> = mutableState.asStateFlow()
+
+    /** RAM progress of the running model load (shown under the loading row); `null` when nothing loads. */
+    val loadProgress: StateFlow<LoadProgress?> = loadProgressFlow(
+        status.map { (it as? ServerStatus.Running)?.engine.let { e -> e?.loading to e?.loadingRequiredBytes } },
+        readRss,
+    ).stateIn(viewModelScope, SharingStarted.WhileSubscribed(0), null)
 
     init {
         viewModelScope.launch { status.collect { reload() } }

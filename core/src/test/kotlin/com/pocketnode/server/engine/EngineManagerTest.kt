@@ -271,6 +271,49 @@ class EngineManagerTest {
     }
 
     @Test
+    fun `loading state carries the required bytes and clears after load, failure and cancel`() = runTest {
+        val expected = com.pocketnode.server.hardware.requiredMemoryBytes(catalog.find("m1")!!, 3.0)
+        val backend = FakeBackend(loadDelayMs = 100, failLoadFor = setOf("m2"))
+        val manager = EngineManager(backend, catalog, choiceFor = { EngineChoice(Accelerator.GPU, 4, 3.0) })
+        assertNull(manager.state.value.loadingRequiredBytes)
+
+        // success
+        val ok = launch { manager.load("m1") }
+        runCurrent()
+        assertEquals("m1", manager.state.value.loading)
+        assertEquals(expected, manager.state.value.loadingRequiredBytes)
+        ok.join()
+        assertNull(manager.state.value.loading)
+        assertNull(manager.state.value.loadingRequiredBytes)
+
+        // failure
+        val failing = launch { runCatching { manager.load("m2") } }
+        runCurrent()
+        assertEquals("m2", manager.state.value.loading)
+        assertNotNull(manager.state.value.loadingRequiredBytes)
+        failing.join()
+        assertNull(manager.state.value.loading)
+        assertNull(manager.state.value.loadingRequiredBytes)
+
+        // cancel
+        val cancelled = launch { manager.load("m1") }
+        runCurrent()
+        assertNotNull(manager.state.value.loadingRequiredBytes)
+        cancelled.cancelAndJoin()
+        assertNull(manager.state.value.loading)
+        assertNull(manager.state.value.loadingRequiredBytes)
+    }
+
+    @Test
+    fun `loading required bytes stay cleared after exclusive work`() = runTest {
+        val manager = EngineManager(FakeBackend(loadDelayMs = 50), catalog)
+        manager.exclusive { engine -> engine.load(catalog.find("m1")!!, Accelerator.GPU, 4) }
+        assertNull(manager.state.value.loading)
+        assertNull(manager.state.value.loadingRequiredBytes)
+        assertFalse(manager.state.value.optimizing)
+    }
+
+    @Test
     fun `lastTokensPerSecond is set after a generation`() = runTest {
         val manager = EngineManager(
             FakeBackend(tokenDelayMs = 10),

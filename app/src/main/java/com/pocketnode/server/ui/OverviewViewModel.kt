@@ -5,6 +5,9 @@ import androidx.lifecycle.viewModelScope
 import com.pocketnode.server.engine.Accelerator
 import com.pocketnode.server.engine.EngineError
 import com.pocketnode.server.hardware.ChargeState
+import com.pocketnode.server.hardware.LoadProgress
+import com.pocketnode.server.hardware.loadProgressFlow
+import kotlinx.coroutines.flow.map
 import com.pocketnode.server.hardware.DeviceSnapshot
 import com.pocketnode.server.hardware.chargeHintVisible
 import com.pocketnode.server.hardware.ThermalAction
@@ -146,6 +149,8 @@ class OverviewViewModel(
     charge: StateFlow<ChargeState> = MutableStateFlow(ChargeState(charging = false, levelPercent = null, limited = null)),
     chargeHintDismissed: () -> Boolean = { false },
     private val saveChargeHintDismissed: () -> Unit = {},
+    /** Process RSS in bytes; `null` when unreadable. Sampled only while a model loads and the UI collects [loadProgress]. */
+    readRss: () -> Long? = { null },
     private val startServer: suspend () -> Unit,
     private val stopServer: suspend () -> Unit,
 ) : ViewModel() {
@@ -170,6 +175,12 @@ class OverviewViewModel(
             values[6] as Boolean,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    /** RAM progress of the running model load; `null` when nothing loads. Samples only while collected. */
+    val loadProgress: StateFlow<LoadProgress?> = loadProgressFlow(
+        status.map { (it as? ServerStatus.Running)?.engine.let { e -> e?.loading to e?.loadingRequiredBytes } },
+        readRss,
+    ).stateIn(viewModelScope, SharingStarted.WhileSubscribed(0), null)
 
     /** Hides the charge-limit hint permanently (until app data is cleared). */
     fun dismissChargeHint() {

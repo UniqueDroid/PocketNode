@@ -239,4 +239,6 @@
     <string name="settings_model_folder_remove">Remove</string>
     <string name="settings_model_folder_not_on_device">This folder is not on the device\'s storage. Choose a folder on the internal storage or an SD card.</string>
     <string name="settings_model_folder_no_settings">The system settings for All files access could not be opened.</string>
+    <string name="load_progress" formatted="true">RAM %1$.1f / %2$.1f GB</string>
+    <string name="load_progress_unknown" formatted="true">RAM %1$.1f GB</string>
 </resources>

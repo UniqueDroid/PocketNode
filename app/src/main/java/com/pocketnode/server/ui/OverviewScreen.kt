@@ -57,6 +57,7 @@ import com.pocketnode.server.service.ServerStatus
 @Composable
 fun OverviewScreen(viewModel: OverviewViewModel, modifier: Modifier = Modifier, onOpenServerMode: () -> Unit = {}) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val loadProgress by viewModel.loadProgress.collectAsStateWithLifecycle()
     val current = state ?: return
     var showKey by remember { mutableStateOf(false) }
 
@@ -147,6 +148,7 @@ fun OverviewScreen(viewModel: OverviewViewModel, modifier: Modifier = Modifier, 
                     else -> stringResource(R.string.overview_no_model)
                 }
                 Text(model)
+                if (current.loading != null) loadProgress?.let { LoadProgressBar(it) }
                 current.tokensPerSecond?.let { Text(stringResource(R.string.overview_speed, it, current.queue)) }
                     ?: Text(stringResource(R.string.overview_queue, current.queue))
                 Text(stringResource(R.string.overview_ram, current.ramAvailableMb / 1024.0, current.ramTotalMb / 1024.0))

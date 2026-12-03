@@ -34,6 +34,7 @@ import com.pocketnode.server.LocalNetworkAccess
 import com.pocketnode.server.diagnosis.TestChatClient
 import com.pocketnode.server.profile.NpuLibraryStore
 import com.pocketnode.server.hardware.BatteryExemption
+import com.pocketnode.server.hardware.readOwnRssBytes
 import com.pocketnode.server.R
 import com.pocketnode.server.container
 import com.pocketnode.server.service.PocketNodeService
@@ -101,6 +102,7 @@ class MainActivity : ComponentActivity() {
                     BatteryExemption.askOnce(appContext)
                 },
                 stopServer = { PocketNodeService.stop(appContext) },
+                readRss = ::readOwnRssBytes,
             )
             DiagnosisViewModel::class.java -> TestChatClient({ app.settingsStore.current() }).let { testChat -> DiagnosisViewModel(
                 ask = { testChat.ask(it) },
@@ -128,6 +130,7 @@ class MainActivity : ComponentActivity() {
                 dismissDownload = { app.downloader.dismiss(it) },
                 cancelDownload = { app.downloader.cancel(it) },
                 modelFolder = app.modelFolder,
+                readRss = ::readOwnRssBytes,
             )
             SettingsViewModel::class.java -> SettingsViewModel(
                 store = app.settingsStore,

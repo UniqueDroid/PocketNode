@@ -237,4 +237,6 @@
     <string name="settings_model_folder_remove">Entfernen</string>
     <string name="settings_model_folder_not_on_device">Dieser Ordner liegt nicht auf dem Gerätespeicher. Wähle einen Ordner im internen Speicher oder auf einer SD-Karte.</string>
     <string name="settings_model_folder_no_settings">Die Systemeinstellung für den Zugriff auf alle Dateien konnte nicht geöffnet werden.</string>
+    <string name="load_progress" formatted="true">RAM %1$.1f / %2$.1f GB</string>
+    <string name="load_progress_unknown" formatted="true">RAM %1$.1f GB</string>
 </resources>
