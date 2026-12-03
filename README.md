@@ -13,9 +13,9 @@ Reference device: Pixel 7 Pro (Tensor G2, Mali-G710, 12 GB RAM).
 
 ## Status
 
-**Stage 6: model folder and polish (models read in place from a folder on the device storage, fixes from the device test).**
+**Stage 7: tool calling and load progress (OpenAI tool calls for Open WebUI's Native mode, RAM progress bar while a model loads).**
 
-GPU inference on the Pixel 7 Pro works (about 10–12 tokens/s with `gemma-4-E2B-it`). The remaining device checks are in [docs/geraetetest-stufe-2.md](docs/geraetetest-stufe-2.md), [docs/geraetetest-stufe-3.md](docs/geraetetest-stufe-3.md), [docs/geraetetest-stufe-4.md](docs/geraetetest-stufe-4.md), [docs/geraetetest-stufe-5.md](docs/geraetetest-stufe-5.md) and [docs/geraetetest-stufe-6.md](docs/geraetetest-stufe-6.md).
+GPU inference on the Pixel 7 Pro works (about 10–12 tokens/s with `gemma-4-E2B-it`). The remaining device checks are in [docs/geraetetest-stufe-2.md](docs/geraetetest-stufe-2.md), [docs/geraetetest-stufe-3.md](docs/geraetetest-stufe-3.md), [docs/geraetetest-stufe-4.md](docs/geraetetest-stufe-4.md), [docs/geraetetest-stufe-5.md](docs/geraetetest-stufe-5.md), [docs/geraetetest-stufe-6.md](docs/geraetetest-stufe-6.md) and [docs/geraetetest-stufe-7.md](docs/geraetetest-stufe-7.md).
 
 | Stage | Content | State |
 |---|---|---|
@@ -25,9 +25,10 @@ GPU inference on the Pixel 7 Pro works (about 10–12 tokens/s with `gemma-4-E2B
 | 4 Device profiles | Device profiles, engine optimization (GPU / CPU threads / NPU), export, NPU libraries | done, device test open |
 | 5 Server operation | Server mode screen, heat limits with battery temperature, CPU variant with all cores, charge-limit hint | done, device test open |
 | 6 Model folder and polish | Model folder on the device storage, reload after a failed optimization, token count for `too_few_tokens`, larger server-mode text, test chat 2048 tokens, notification offers "Start" when stopped | done, device test open |
-| 7 Performance | Use the hardware more | open |
-| 8 Web admin | Web admin with several API keys | open |
-| 9 Embeddings | `/v1/embeddings`, only if the NPU probe succeeds | open |
+| 7 Tool calling and load progress | `tools` / `tool_choice` / `tool_calls` in the chat API, test chat tool switch, RAM progress bar while a model loads | done, device test open |
+| 8 Performance | Use the hardware more, including an evaluation of LiteRT-LM speculative decoding | open |
+| 9 Web admin | Web admin with several API keys | open |
+| 10 Embeddings | `/v1/embeddings`, evaluate the LiteRT-LM embedding engine | open |
 
 Design and plans:
 
@@ -38,6 +39,7 @@ Design and plans:
 - [Design for stage 4: device profiles](docs/superpowers/specs/2026-11-30-pocketnode-geraeteprofile-design.md)
 - [Design for stage 5: dedicated server operation](docs/superpowers/specs/2026-12-01-pocketnode-server-betrieb-design.md)
 - [Design for stage 6: model folder and polish](docs/superpowers/specs/2026-12-02-pocketnode-model-folder-design.md)
+- [Design for stage 7: tool calling and load progress](docs/superpowers/specs/2026-12-03-pocketnode-tool-calling-design.md)
 
 ## Modules
 
@@ -191,9 +193,32 @@ POCKETNODE_TEST_MODEL=~/pocketnode-models/granite-350m.litertlm ./gradlew :core:
 | `GET /v1/models` | Bearer | All installed models |
 | `POST /v1/chat/completions` | Bearer | JSON response, or an SSE stream with `"stream": true` |
 
-Supported request fields: `model`, `messages` (roles `system`/`developer`, `user`, `assistant`; text only; the last message must be from `user`), `stream`, `max_tokens`, `max_completion_tokens`, `temperature`, `top_p`, `top_k`, `stop`, `stream_options.include_usage`. Unknown fields are ignored.
+Supported request fields: `model`, `messages` (roles `system`/`developer`, `user`, `assistant`, `tool`; text only; the last message must be from `user` or `tool`), `stream`, `max_tokens`, `max_completion_tokens`, `temperature`, `top_p`, `top_k`, `stop`, `stream_options.include_usage`, `tools`, `tool_choice`, `parallel_tool_calls`. Unknown fields are ignored.
 
 One generation runs at a time, up to four more wait in a queue. A request for another installed model switches the model. When a streaming client disconnects, the generation stops.
+
+### Tool calling
+
+`tools` (type `function`: `name`, `description`, `parameters` as a JSON schema object) and `tool_choice` (`auto`, `none`, `required`, or `{"type":"function","function":{"name":"…"}}`) are accepted. `parallel_tool_calls` is accepted and ignored. PocketNode never executes tools and never goes online: the model decides, PocketNode returns the calls, the client runs them and sends the results back.
+
+- **Calls:** when the model calls tools, the answer has `message.tool_calls` (`id` of the form `call_` plus 24 letters and digits, `type` `function`, `function.name`, `function.arguments` as a JSON string holding an object) and `finish_reason` `tool_calls`. `content` is `null` unless the model wrote text before the calls. With `"stream": true` the calls come in one chunk with `delta.tool_calls` (each with `index`), followed by a chunk with `finish_reason` `tool_calls`.
+- **Results:** send the assistant message with its `tool_calls` (content may be `null`) and one `tool` message per call (`tool_call_id`, `content`). Consecutive tool messages are handled as one set of results. A `tool_call_id` must match a call in an earlier assistant message.
+- **`tool_choice`:** `none` sends no tools to the model, so it answers in text. A named function must be listed in `tools`.
+- **Models without tool support:** if the model cannot do tools, the request is answered as text, with one WARN line in the log naming the model, and no error. If a tool call breaks after text was already streamed, the answer ends gracefully with a WARN. Some small models (for example `granite-350m`) write tool calls as plain text instead; that is the model's behaviour, not a PocketNode error.
+
+```bash
+curl -s http://<IP>:8080/v1/chat/completions \
+  -H "Authorization: Bearer <API-KEY>" -H 'Content-Type: application/json' \
+  -d '{"model":"<model-id>","messages":[{"role":"user","content":"What is the weather in Berlin?"}],
+       "tools":[{"type":"function","function":{"name":"get_weather","description":"Current weather for a city",
+       "parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}}]}'
+```
+
+**Open WebUI:** the default function-calling mode "Native" now works with tool-capable models (for example Gemma 4 E2B/E4B and Qwen3 4B Instruct), including web search. Open WebUI runs the search and sends the result back; PocketNode itself stays offline. The "Legacy" mode (Open WebUI injects the results into the prompt) still works too.
+
+**Test chat:** in the Diagnosis tab the switch "Test tool" offers the model one sample tool, `get_current_time`. If the model calls it, the app answers with the device time (one round trip at most) and shows "Tool called: get_current_time" above the final answer.
+
+**Load progress:** while a model loads, the Models screen (row of that model) and the overview show a bar with "RAM 2.1 / 4.9 GB": the growth of the app's memory since the load started against the expected requirement. It is not shown for the candidate loads of an engine optimization.
 
 ### Errors
 
@@ -202,6 +227,7 @@ All errors use the OpenAI format `{"error": {"message", "type", "code"}}`.
 | Status | `code` | Meaning |
 |---|---|---|
 | 400 | `invalid_json`, `messages_required`, `last_message_must_be_user`, `unsupported_role`, `unsupported_content`, `unsupported_parameter`, `invalid_max_tokens`, `invalid_stop`, `invalid_sampling`, `model_not_loaded`, `context_length_exceeded` | Invalid request |
+| 400 | `invalid_tool`, `invalid_tool_choice`, `invalid_tool_call_id`, `invalid_tool_call` | Invalid `tools` entry (type, name, `parameters`), unknown function in `tool_choice`, `tool` message without a matching call, or tool-call `arguments` that are not a JSON object |
 | 401 | `invalid_api_key` | API key missing or wrong |
 | 404 | `model_not_found`, `not_found` | Model not installed, or unknown endpoint |
 | 405 | `method_not_allowed` | Wrong HTTP method |

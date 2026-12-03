@@ -292,9 +292,10 @@ Four screens, texts in German and English **[Proposal]**:
 | 4 Device profiles | Bundled and measured profiles, engine optimization, export, NPU libraries (see [design](2026-11-30-pocketnode-geraeteprofile-design.md)) | Best setting per device |
 | 5 Server operation | Server mode with the screen on, heat limits for continuous operation, more CPU variants, charge-limit hint (see [design](2026-12-01-pocketnode-server-betrieb-design.md)) | Full performance on a dedicated server phone |
 | 6 Model folder and polish | Model folder on the device storage, fixes from the device test (see [design](2026-12-02-pocketnode-model-folder-design.md)) | Large models without a second copy |
-| 7 Performance | Use the hardware more | Higher throughput |
-| 8 Web admin | Web admin with several API keys | Manage the server from a browser |
-| 9 depending on result | `/v1/embeddings` | Side tasks on the NPU |
+| 7 Tool calling and load progress | `tools` / `tool_choice` / `tool_calls`, test chat tool switch, RAM progress bar while loading (see [design](2026-12-03-pocketnode-tool-calling-design.md)) | Open WebUI Native mode and web search work |
+| 8 Performance | Use the hardware more, including an evaluation of LiteRT-LM speculative decoding | Higher throughput |
+| 9 Web admin | Web admin with several API keys | Manage the server from a browser |
+| 10 depending on result | `/v1/embeddings`, evaluate the LiteRT-LM embedding engine | Embeddings, side tasks on the NPU |
 
 Stage 4 builds on the engine (stage 2) and the thermal and memory checks (stage 3).
 
