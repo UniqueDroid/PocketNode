@@ -22,6 +22,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlin.coroutines.EmptyCoroutineContext
+import com.pocketnode.server.hardware.LoadProgress
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -188,22 +193,28 @@ class OverviewViewModelTest {
     )
 
     @Test
-    fun `load progress is exposed while loading and null otherwise`() = runBlocking<Unit> {
+    fun `load progress rises with RSS growth and is null otherwise`() = runTest {
         val status = MutableStateFlow<ServerStatus>(ServerStatus.Running(8080, EngineState()))
         var rss = 1_000L
         val vm = OverviewViewModel(
             status = status, settings = MutableStateFlow(settings), snapshot = { device },
-            startServer = {}, stopServer = {}, readRss = { rss },
+            startServer = {}, stopServer = {}, readRss = { rss }, sampleContext = EmptyCoroutineContext,
         )
-        val job = kotlinx.coroutines.GlobalScope.launch(Dispatchers.Unconfined) { vm.loadProgress.collect {} }
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.loadProgress.collect {} }
+        runCurrent()
         assertNull(vm.loadProgress.value)
-        status.value = ServerStatus.Running(8080, EngineState(loading = "gemma", loadingRequiredBytes = 400L))
-        assertEquals(com.pocketnode.server.hardware.LoadProgress(0, 400), vm.loadProgress.value)
+        status.value = ServerStatus.Running(8080, EngineState(loading = "gemma", loadingRequiredBytes = 400L, loadStartRssBytes = 1_000L))
+        runCurrent()
+        assertEquals(LoadProgress(0, 400), vm.loadProgress.value)
+        rss = 1_200L
+        advanceTimeBy(250); runCurrent()
+        assertEquals(0.5f, vm.loadProgress.value?.fraction)
         status.value = ServerStatus.Running(8080, EngineState(loaded = LoadedModel("gemma", Accelerator.GPU, 1)))
+        runCurrent()
         assertNull(vm.loadProgress.value)
         status.value = ServerStatus.Stopped
+        runCurrent()
         assertNull(vm.loadProgress.value)
-        job.cancel()
     }
 
     @Test

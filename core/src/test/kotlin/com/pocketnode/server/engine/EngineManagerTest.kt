@@ -305,6 +305,21 @@ class EngineManagerTest {
     }
 
     @Test
+    fun `load start RSS is captured once when the load begins and cleared afterwards`() = runTest {
+        var rss = 1_000L
+        var reads = 0
+        val manager = EngineManager(FakeBackend(loadDelayMs = 100), catalog, processMemoryBytes = { reads++; rss })
+        val job = launch { manager.load("m1") }
+        runCurrent()
+        rss = 9_000L
+        advanceTimeBy(50)
+        assertEquals(1_000L, manager.state.value.loadStartRssBytes)
+        assertEquals(1, reads)
+        job.join()
+        assertNull(manager.state.value.loadStartRssBytes)
+    }
+
+    @Test
     fun `loading required bytes stay cleared after exclusive work`() = runTest {
         val manager = EngineManager(FakeBackend(loadDelayMs = 50), catalog)
         manager.exclusive { engine -> engine.load(catalog.find("m1")!!, Accelerator.GPU, 4) }

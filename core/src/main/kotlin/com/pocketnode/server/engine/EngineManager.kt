@@ -42,6 +42,8 @@ data class EngineState(
     val loading: String? = null,
     /** Memory estimate (bytes) of the model in [loading], set and cleared together with it. Basis of the load progress bar. */
     val loadingRequiredBytes: Long? = null,
+    /** Process memory (RSS, bytes) sampled once when [loading] began, set and cleared together with it. `null` if unknown. */
+    val loadStartRssBytes: Long? = null,
     val running: Boolean = false,
     val waiting: Int = 0,
     /** Last failed load, as a typed error so a UI can localize it. */
@@ -76,6 +78,8 @@ class EngineManager(
      * [EngineConfig.cpuThreads] and the memory factor [DEFAULT_MEMORY_FACTOR].
      */
     private val choiceFor: (ModelFile) -> EngineChoice? = { null },
+    /** Current process memory in bytes, read once per load start (a tiny read, no I/O worth a thread switch); `null` if unknown. */
+    private val processMemoryBytes: () -> Long? = { null },
 ) {
     private val mutableState = MutableStateFlow(EngineState())
     val state: StateFlow<EngineState> = mutableState.asStateFlow()
@@ -175,7 +179,7 @@ class EngineManager(
             withContext(NonCancellable) {
                 // The block may have loaded models the state does not know about.
                 runCatching { backend.unload() }
-                mutableState.update { it.copy(loaded = null, loading = null, loadingRequiredBytes = null) }
+                mutableState.update { it.copy(loaded = null, loading = null, loadingRequiredBytes = null, loadStartRssBytes = null) }
                 exclusiveCalls.decrementAndGet()
                 refreshOptimizing()
                 engineLock.unlock()
@@ -259,27 +263,29 @@ class EngineManager(
         checkMemory(file, choice)
         try {
             if (mutableState.value.loaded != null) backend.unload()
-            mutableState.update { it.copy(loaded = null, loading = file.id, loadingRequiredBytes = requiredFor(file, choice)) }
+            val required = requiredFor(file, choice)
+            val startRss = runCatching(processMemoryBytes).getOrNull()
+            mutableState.update { it.copy(loaded = null, loading = file.id, loadingRequiredBytes = required, loadStartRssBytes = startRss) }
             val requested = choice?.accelerator ?: config.preferred
             val model = backend.load(
                 file,
                 requested,
                 choice?.cpuThreads ?: config.cpuThreads,
             )
-            mutableState.update { it.copy(loaded = model, loading = null, loadingRequiredBytes = null, lastError = null, requestedAccelerator = requested) }
+            mutableState.update { it.copy(loaded = model, loading = null, loadingRequiredBytes = null, loadStartRssBytes = null, lastError = null, requestedAccelerator = requested) }
             lastGoodModel = model.id
-            loadedRequiredBytes = requiredFor(file, choice)
+            loadedRequiredBytes = required
             return model
         } catch (e: CancellationException) {
             // A cancelled load can leave a half-loaded model behind.
             withContext(NonCancellable) { runCatching { backend.unload() } }
-            mutableState.update { it.copy(loaded = null, loading = null, loadingRequiredBytes = null) }
+            mutableState.update { it.copy(loaded = null, loading = null, loadingRequiredBytes = null, loadStartRssBytes = null) }
             throw e
         } catch (e: Throwable) {
             runCatching { backend.unload() }
             val error = EngineException.ModelLoadFailed(file.id, e)
             mutableState.update {
-                it.copy(loaded = null, loading = null, loadingRequiredBytes = null, lastError = error.toEngineError())
+                it.copy(loaded = null, loading = null, loadingRequiredBytes = null, loadStartRssBytes = null, lastError = error.toEngineError())
             }
             throw error
         }

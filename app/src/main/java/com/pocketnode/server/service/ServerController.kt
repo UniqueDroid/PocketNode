@@ -1,5 +1,6 @@
 package com.pocketnode.server.service
 
+import com.pocketnode.server.hardware.readOwnRssBytes
 import com.pocketnode.server.api.ApiDeps
 import com.pocketnode.server.api.PocketNodeServer
 import com.pocketnode.server.api.ServerLog
@@ -226,6 +227,7 @@ class ServerController(
             },
             availableMemoryBytes = availableMemoryBytes,
             choiceFor = { file -> profiles?.choiceFor(file, settings.accelerator) },
+            processMemoryBytes = ::readOwnRssBytes,
         )
         // Key and auth switch are read fresh on every request: a new key applies immediately.
         val current = java.util.concurrent.atomic.AtomicReference(settings)

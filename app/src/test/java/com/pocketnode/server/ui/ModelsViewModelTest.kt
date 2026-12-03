@@ -30,8 +30,11 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlin.coroutines.EmptyCoroutineContext
+import com.pocketnode.server.hardware.LoadProgress
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -88,22 +91,28 @@ class ModelsViewModelTest {
     }
 
     @Test
-    fun `load progress is exposed while a model loads and null otherwise`() = runBlocking<Unit> {
+    fun `load progress shares the engine baseline, rises, and clears with the load`() = runTest {
+        var rss = 2_000L
         val vm = ModelsViewModel(
             catalog = DirectoryModelCatalog(dir), importer = ModelImporter(dir), status = status,
-            loadModel = {}, io = Dispatchers.Unconfined, readRss = { 2_000L },
+            loadModel = {}, io = Dispatchers.Unconfined, readRss = { rss }, sampleContext = EmptyCoroutineContext,
         )
-        val job = kotlinx.coroutines.GlobalScope.launch(Dispatchers.Unconfined) { vm.loadProgress.collect {} }
-        assertNull(vm.loadProgress.value)
-        status.value = ServerStatus.Running(8080, EngineState(loading = "b", loadingRequiredBytes = null))
-        assertEquals(com.pocketnode.server.hardware.LoadProgress(0, null), vm.loadProgress.value)
+        status.value = ServerStatus.Running(8080, EngineState(loading = "b", loadingRequiredBytes = null, loadStartRssBytes = 1_000L))
+        // collector starts mid-load: baseline stays the engine's, not "now"
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.loadProgress.collect {} }
+        runCurrent()
+        assertEquals(LoadProgress(1_000, null), vm.loadProgress.value)
         assertNull(vm.loadProgress.value?.fraction)
-        status.value = ServerStatus.Running(8080, EngineState(loading = "b", loadingRequiredBytes = 100L))
-        assertEquals(com.pocketnode.server.hardware.LoadProgress(0, 100), vm.loadProgress.value)
-        // failure or cancel: loading and required bytes are cleared together
+        status.value = ServerStatus.Running(8080, EngineState(loading = "b", loadingRequiredBytes = 4_000L, loadStartRssBytes = 1_000L))
+        runCurrent()
+        assertEquals(0.25f, vm.loadProgress.value?.fraction)
+        rss = 3_000L
+        advanceTimeBy(250); runCurrent()
+        assertEquals(0.5f, vm.loadProgress.value?.fraction)
+        // failure or cancel: all load fields are cleared together
         status.value = ServerStatus.Running(8080, EngineState())
+        runCurrent()
         assertNull(vm.loadProgress.value)
-        job.cancel()
     }
 
     @Test

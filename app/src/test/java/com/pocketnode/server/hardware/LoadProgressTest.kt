@@ -8,6 +8,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -39,17 +40,17 @@ class LoadProgressTest {
     }
 
     @Test
-    fun `flow reports growth since the baseline every interval and null when not loading`() = runTest {
+    fun `flow reports growth since the engine baseline every interval and null when not loading`() = runTest {
         var rss = 1_000L
-        val source = MutableStateFlow<Pair<String?, Long?>>(null to null)
+        val source = MutableStateFlow<LoadStart?>(null)
         val seen = mutableListOf<LoadProgress?>()
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
-            loadProgressFlow(source, { rss }, 250).toList(seen)
+            loadProgressFlow(source, { rss }, 250, EmptyCoroutineContext).toList(seen)
         }
         runCurrent()
         assertEquals(listOf<LoadProgress?>(null), seen)
 
-        source.value = "m1" to 400L
+        source.value = LoadStart("m1", 400L, 1_000L)
         runCurrent()
         assertEquals(LoadProgress(0, 400), seen.last())
         rss = 1_100L
@@ -57,7 +58,7 @@ class LoadProgressTest {
         assertEquals(LoadProgress(100, 400), seen.last())
 
         // finished: bar goes away immediately, no further sampling
-        source.value = null to null
+        source.value = null
         runCurrent()
         assertNull(seen.last())
         val count = seen.size
@@ -65,33 +66,40 @@ class LoadProgressTest {
         advanceTimeBy(1_000); runCurrent()
         assertEquals(count, seen.size)
 
-        // loading again resets the baseline
-        source.value = "m1" to 400L
-        runCurrent()
-        assertEquals(LoadProgress(0, 400), seen.last())
-        // a different model resets it too
-        rss = 5_300L
-        advanceTimeBy(250); runCurrent()
-        assertEquals(LoadProgress(300, 400), seen.last())
-        source.value = "m2" to 800L
+        // a new load brings its own baseline
+        source.value = LoadStart("m2", 800L, 5_000L)
         runCurrent()
         assertEquals(LoadProgress(0, 800), seen.last())
     }
 
     @Test
-    fun `flow never reports negative use and tolerates an unreadable rss`() = runTest {
-        var rss: Long? = 1_000L
-        val source = MutableStateFlow<Pair<String?, Long?>>("m1" to null)
-        val seen = mutableListOf<LoadProgress?>()
+    fun `a collector that starts mid load keeps the original baseline`() = runTest {
+        val rss = 3_000L
+        val source = MutableStateFlow<LoadStart?>(LoadStart("m1", 4_000L, 1_000L))
+        val late = mutableListOf<LoadProgress?>()
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
-            loadProgressFlow(source, { rss }, 250).toList(seen)
+            loadProgressFlow(source, { rss }, 250, EmptyCoroutineContext).toList(late)
         }
         runCurrent()
-        rss = 900L
-        advanceTimeBy(250); runCurrent()
+        assertEquals(LoadProgress(2_000, 4_000), late.last())
+        assertEquals(0.5f, late.last()?.fraction)
+    }
+
+    @Test
+    fun `flow never reports negative use and tolerates an unreadable rss`() = runTest {
+        var rss: Long? = 900L
+        val source = MutableStateFlow<LoadStart?>(LoadStart("m1", null, 1_000L))
+        val seen = mutableListOf<LoadProgress?>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            loadProgressFlow(source, { rss }, 250, EmptyCoroutineContext).toList(seen)
+        }
+        runCurrent()
         assertEquals(LoadProgress(0, null), seen.last())
         rss = null
         advanceTimeBy(250); runCurrent()
         assertEquals(LoadProgress(0, null), seen.last())
+        source.value = LoadStart("m1", 100L, null)
+        runCurrent()
+        assertEquals(LoadProgress(0, 100), seen.last())
     }
 }

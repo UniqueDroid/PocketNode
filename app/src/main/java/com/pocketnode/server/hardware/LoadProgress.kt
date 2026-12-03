@@ -1,6 +1,10 @@
 package com.pocketnode.server.hardware
 
+import com.pocketnode.server.engine.EngineState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flowOn
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flow
@@ -33,25 +37,33 @@ fun parseVmRssBytes(status: String): Long? {
 fun readOwnRssBytes(): Long? =
     runCatching { parseVmRssBytes(File("/proc/self/status").readText()) }.getOrNull()
 
+/** What the engine knows about a running load: model id, memory estimate and the RSS captured when the load began. */
+data class LoadStart(val id: String, val requiredBytes: Long?, val startRssBytes: Long?)
+
 /**
- * Turns the engine's `(loading model id, required bytes)` into a progress value, sampled every [intervalMs] only while
- * a model loads and only as long as the result is collected. `null` when nothing loads.
- * The baseline is the RSS when the id first appears; a different id or loading→idle→loading starts over.
+ * Turns the engine's load state into a progress value, sampled every [intervalMs] only while a model loads and only as
+ * long as the result is collected. `null` when nothing loads. The baseline comes from the engine ([LoadStart.startRssBytes],
+ * captured once when the load began), so every collector sees the same value however late it subscribes.
+ * RSS reads run on [context] (IO by default).
  */
 fun loadProgressFlow(
-    loading: Flow<Pair<String?, Long?>>,
+    loading: Flow<LoadStart?>,
     readRss: () -> Long?,
     intervalMs: Long = LOAD_PROGRESS_INTERVAL_MS,
-): Flow<LoadProgress?> = loading.distinctUntilChanged().transformLatest { (id, required) ->
-    if (id == null) {
+    context: CoroutineContext = Dispatchers.IO,
+): Flow<LoadProgress?> = loading.distinctUntilChanged().transformLatest { start ->
+    if (start == null) {
         emit(null)
         return@transformLatest
     }
-    val baseline = readRss()
     while (true) {
         val rss = readRss()
-        val used = if (rss != null && baseline != null) maxOf(0L, rss - baseline) else 0L
-        emit(LoadProgress(used, required))
+        val base = start.startRssBytes
+        val used = if (rss != null && base != null) maxOf(0L, rss - base) else 0L
+        emit(LoadProgress(used, start.requiredBytes))
         delay(intervalMs)
     }
-}
+}.flowOn(context)
+
+/** The load part of an engine state, or `null` when nothing loads. */
+fun EngineState.loadStart(): LoadStart? = loading?.let { LoadStart(it, loadingRequiredBytes, loadStartRssBytes) }

@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.SharingStarted
 import com.pocketnode.server.hardware.LoadProgress
 import com.pocketnode.server.hardware.loadProgressFlow
+import com.pocketnode.server.hardware.loadStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
@@ -83,15 +84,18 @@ class ModelsViewModel(
     private val modelFolder: Flow<String?> = emptyFlow(),
     /** Process RSS in bytes; `null` when unreadable. Sampled only while a model loads and the UI collects [loadProgress]. */
     readRss: () -> Long? = { null },
+    /** Context for the RSS reads; tests pass `EmptyCoroutineContext`. */
+    sampleContext: kotlin.coroutines.CoroutineContext = Dispatchers.IO,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(ModelsUiState())
     val state: StateFlow<ModelsUiState> = mutableState.asStateFlow()
 
     /** RAM progress of the running model load (shown under the loading row); `null` when nothing loads. */
     val loadProgress: StateFlow<LoadProgress?> = loadProgressFlow(
-        status.map { (it as? ServerStatus.Running)?.engine.let { e -> e?.loading to e?.loadingRequiredBytes } },
+        status.map { (it as? ServerStatus.Running)?.engine?.loadStart() },
         readRss,
-    ).stateIn(viewModelScope, SharingStarted.WhileSubscribed(0), null)
+        context = sampleContext,
+    ).stateIn(viewModelScope, SharingStarted.WhileSubscribed(0, 0), null)
 
     init {
         viewModelScope.launch { status.collect { reload() } }
