@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -17,6 +18,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -24,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -115,10 +118,20 @@ private fun TestChatCard(viewModel: DiagnosisViewModel) {
                 enabled = !state.running,
                 modifier = Modifier.fillMaxWidth(),
             )
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.diag_test_tool), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                Switch(checked = state.useTool, onCheckedChange = viewModel::setUseTool, enabled = !state.running)
+            }
             if (state.running) {
                 OutlinedButton(onClick = viewModel::stop) { Text(stringResource(R.string.diag_test_stop)) }
             } else {
                 Button(onClick = viewModel::send, enabled = state.prompt.isNotBlank()) { Text(stringResource(R.string.diag_test_send)) }
+            }
+            state.toolsCalled.forEach {
+                Text(stringResource(R.string.diag_test_tool_called, it), style = MaterialTheme.typography.bodySmall)
+            }
+            if (state.toolLoopStopped) {
+                Text(stringResource(R.string.diag_test_tool_again), style = MaterialTheme.typography.bodySmall)
             }
             if (state.answer.isNotEmpty()) {
                 SelectionContainer { Text(state.answer, style = MaterialTheme.typography.bodyMedium) }

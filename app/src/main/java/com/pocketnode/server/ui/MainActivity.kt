@@ -102,8 +102,9 @@ class MainActivity : ComponentActivity() {
                 },
                 stopServer = { PocketNodeService.stop(appContext) },
             )
-            DiagnosisViewModel::class.java -> DiagnosisViewModel(
-                ask = TestChatClient({ app.settingsStore.current() })::ask,
+            DiagnosisViewModel::class.java -> TestChatClient({ app.settingsStore.current() }).let { testChat -> DiagnosisViewModel(
+                ask = { testChat.ask(it) },
+                askWithTool = { testChat.ask(it, useTool = true) },
                 log = app.eventLog,
                 profile = app.profiles.status,
                 serverStatus = app.controller.status,
@@ -115,7 +116,7 @@ class MainActivity : ComponentActivity() {
                 removeAllNpu = { app.npuLibraries.removeAll() },
                 npuFingerprint = { NpuLibraryStore.fingerprintOf(it) },
                 prefs = app.diagnosisPrefs,
-            )
+            ) }
             ModelsViewModel::class.java -> ModelsViewModel(
                 catalog = app.catalog,
                 importer = app.importer,

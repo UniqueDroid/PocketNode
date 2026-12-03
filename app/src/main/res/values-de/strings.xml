@@ -148,6 +148,9 @@
     <string name="diag_test_prompt">Frage</string>
     <string name="diag_test_send">Senden</string>
     <string name="diag_test_stop">Stopp</string>
+    <string name="diag_test_tool">Werkzeug testen</string>
+    <string name="diag_test_tool_called" formatted="true">Werkzeug aufgerufen: %1$s</string>
+    <string name="diag_test_tool_again">Das Modell hat erneut ein Werkzeug aufgerufen – abgebrochen.</string>
     <string name="diag_test_metrics" formatted="true">HTTP %1$d · Modell %2$s · erstes Token %3$s ms · gesamt %4$.1f s · %5$s Token · %6$s Token/s</string>
     <string name="diag_test_not_running">Der Server läuft nicht. Starte ihn in der Übersicht.</string>
     <string name="diag_test_error">HTTP %1$s · %2$s: %3$s</string>
