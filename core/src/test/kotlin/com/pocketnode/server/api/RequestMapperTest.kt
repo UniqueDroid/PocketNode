@@ -222,6 +222,44 @@ class RequestMapperTest {
     }
 
     @Test
+    fun `tool choice without tools is not validated`() {
+        val plain = GenerationRequest(listOf(ChatMessage(Role.USER, "Hi")))
+        assertEquals(plain, map("""{"messages":[$user],"tool_choice":"sometimes"}"""))
+        assertEquals(plain, map("""{"messages":[$user],"tool_choice":{"type":"function","function":{"name":"unknown"}}}"""))
+        assertEquals(plain, map("""{"messages":[$user],"tool_choice":{"type":"retrieval"}}"""))
+        assertEquals(plain, map("""{"messages":[$user],"tools":[],"tool_choice":42}"""))
+    }
+
+    @Test
+    fun `tool call arguments string must be valid JSON`() = assertBadRequest(
+        """{"messages":[$user,
+            {"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"{\"city\": Berl"}}]},
+            {"role":"tool","tool_call_id":"c","content":"x"}]}""",
+        "invalid_tool_call",
+    )
+
+    @Test
+    fun `tool call arguments that are a bare word are rejected`() = assertBadRequest(
+        """{"messages":[$user,
+            {"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"sunny"}}]},
+            {"role":"tool","tool_call_id":"c","content":"x"}]}""",
+        "invalid_tool_call",
+    )
+
+    @Test
+    fun `tool call arguments as JSON value or blank are accepted`() {
+        fun args(arguments: String) = map(
+            """{"messages":[$user,
+                {"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":$arguments}}]},
+                {"role":"tool","tool_call_id":"c","content":"x"}]}""",
+        ).messages[1].toolCalls.single().argumentsJson
+        assertEquals("""{"a":1}""", args("""{"a":1}"""))
+        assertEquals("""{"a":[1,"ü"]}""", args("\"{\\\"a\\\":[1,\\\"ü\\\"]}\""))
+        assertEquals("{}", args("\"  \""))
+        assertEquals("{}", args("null"))
+    }
+
+    @Test
     fun `empty tools array is accepted`() {
         assertEquals(1, map("""{"messages":[$user],"tools":[]}""").messages.size)
     }

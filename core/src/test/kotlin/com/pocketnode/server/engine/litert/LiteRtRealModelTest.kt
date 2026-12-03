@@ -10,6 +10,11 @@ import com.pocketnode.server.engine.GenerationRequest
 import com.pocketnode.server.engine.ModelFile
 import com.pocketnode.server.engine.Role
 import com.pocketnode.server.engine.Sampling
+import com.pocketnode.server.engine.ToolCall
+import com.pocketnode.server.engine.ToolChoiceSpec
+import com.pocketnode.server.engine.ToolSpec
+import com.pocketnode.server.engine.parseStrictJsonOrNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
@@ -30,12 +35,17 @@ import kotlin.test.assertFailsWith
 class LiteRtRealModelTest {
     private val path: String? = System.getenv("POCKETNODE_TEST_MODEL")
     private lateinit var backend: LiteRtLmBackend
+    private val logLines = java.util.concurrent.CopyOnWriteArrayList<String>()
+    private val recordingLog = ServerLog { level, message, error ->
+        logLines += "$level $message"
+        ServerLog.Stderr.log(level, message, error)
+    }
     private var contextTokens = 0
 
     @BeforeAll
     fun loadModel() {
         assumeTrue(path != null && File(path).isFile, "POCKETNODE_TEST_MODEL not set")
-        backend = LiteRtLmBackend(cacheDir = System.getProperty("java.io.tmpdir"), log = ServerLog.Stderr)
+        backend = LiteRtLmBackend(cacheDir = System.getProperty("java.io.tmpdir"), log = recordingLog)
         runBlocking {
             val loaded = backend.load(ModelFile("test", path!!, File(path).length()), Accelerator.CPU, 4)
             assertEquals(Accelerator.CPU, loaded.accelerator)
@@ -128,6 +138,78 @@ class LiteRtRealModelTest {
         println("Usage: ${done.usage}")
         val usage = done.usage
         assertTrue(usage != null && usage.promptTokens > 0 && usage.completionTokens > 0, "usage = $usage")
+    }
+
+    private val weatherTool = ToolSpec(
+        "get_weather",
+        "Returns the current weather for a city",
+        """{"type":"object","properties":{"city":{"type":"string","description":"City name"}},"required":["city"]}""",
+    )
+    private val weatherQuestion = ChatMessage(Role.USER, "What is the weather in Berlin right now? Use the get_weather tool.")
+
+    @Test
+    fun `real model answers a tool request with tool calls or text`() = runBlocking {
+        logLines.clear()
+        val events = backend.generate(
+            GenerationRequest(listOf(weatherQuestion), maxTokens = 128, tools = listOf(weatherTool)),
+        ).toList()
+        val calls = events.filterIsInstance<GenerationEvent.ToolCalls>().flatMap { it.calls }
+        val done = events.last() as GenerationEvent.Done
+        println("Tool request: text='${events.text()}' calls=$calls reason=${done.reason} warnings=${logLines.filter { it.startsWith("WARN") }}")
+        if (calls.isNotEmpty()) {
+            assertEquals(FinishReason.TOOL_CALLS, done.reason)
+            calls.forEach { call ->
+                assertTrue(call.id.matches(Regex("call_[A-Za-z0-9]{24}")), call.id)
+                assertTrue(parseStrictJsonOrNull(call.argumentsJson) is JsonObject, call.argumentsJson)
+            }
+        } else {
+            assertTrue(events.text().isNotBlank())
+        }
+    }
+
+    @Test
+    fun `real model continues after a tool result`() = runBlocking {
+        val events = backend.generate(
+            GenerationRequest(
+                listOf(
+                    weatherQuestion,
+                    ChatMessage(Role.ASSISTANT, "", toolCalls = listOf(ToolCall("call_1", "get_weather", """{"city":"Berlin"}"""))),
+                    ChatMessage(
+                        Role.TOOL,
+                        """{"city":"Berlin","temperature_c":21,"sky":"sunny"}""",
+                        toolCallId = "call_1",
+                        toolName = "get_weather",
+                    ),
+                ),
+                maxTokens = 64,
+                tools = listOf(weatherTool),
+            ),
+        ).toList()
+        println("After tool result: '${events.text()}' last=${events.last()}")
+        assertTrue(events.last() is GenerationEvent.Done)
+        assertTrue(events.text().isNotBlank() || events.any { it is GenerationEvent.ToolCalls })
+    }
+
+    @Test
+    fun `real model with required tool choice does not fail`() = runBlocking {
+        logLines.clear()
+        val events = backend.generate(
+            GenerationRequest(listOf(weatherQuestion), maxTokens = 200, tools = listOf(weatherTool), toolChoice = ToolChoiceSpec.Required),
+        ).toList()
+        println("Required: text='${events.text()}' last=${events.last()} warnings=${logLines.filter { it.startsWith("WARN") }}")
+        assertTrue(events.last() is GenerationEvent.Done)
+        assertTrue(events.text().isNotBlank() || events.any { it is GenerationEvent.ToolCalls })
+        assertTrue(logLines.count { it.startsWith("WARN") } <= 1)
+    }
+
+    @Test
+    fun `real model with tool choice none answers as text`() = runBlocking {
+        val events = backend.generate(
+            GenerationRequest(listOf(weatherQuestion), maxTokens = 64, tools = listOf(weatherTool), toolChoice = ToolChoiceSpec.None),
+        ).toList()
+        println("None: '${events.text()}' last=${events.last()}")
+        assertTrue(events.none { it is GenerationEvent.ToolCalls })
+        assertTrue(events.text().isNotBlank())
     }
 
     @Test

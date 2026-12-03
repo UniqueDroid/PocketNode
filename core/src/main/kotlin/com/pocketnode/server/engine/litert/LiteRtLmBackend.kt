@@ -9,6 +9,7 @@ import com.pocketnode.server.engine.GenerationRequest
 import com.pocketnode.server.engine.InferenceBackend
 import com.pocketnode.server.engine.LoadedModel
 import com.pocketnode.server.engine.ModelFile
+import com.pocketnode.server.engine.ToolCall
 import com.pocketnode.server.engine.Usage
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -41,6 +42,10 @@ class LiteRtLmBackend(
     @Volatile
     private var session: LiteRtSession? = null
 
+    /** Id of the loaded model, for log lines. */
+    @Volatile
+    private var modelId: String? = null
+
     override suspend fun load(model: ModelFile, preferred: Accelerator, cpuThreads: Int, strict: Boolean): LoadedModel =
         withContext(dispatcher) {
             closeSession()
@@ -54,8 +59,9 @@ class LiteRtLmBackend(
             var lastError: Throwable? = null
             for (accelerator in order) {
                 try {
-                    val opened = runtime.open(model.path, accelerator, cpuThreads, cacheDir, maxTokens, npuLibraryDir)
+                    val opened = runtime.open(model.path, accelerator, cpuThreads, cacheDir, maxTokens, npuLibraryDir, log)
                     session = opened
+                    modelId = model.id
                     log.log(ServerLog.Level.INFO, "Model '${model.id}' loaded on $accelerator", null)
                     return@withContext LoadedModel(model.id, accelerator, opened.contextTokens)
                 } catch (e: Throwable) {
@@ -72,19 +78,48 @@ class LiteRtLmBackend(
 
     override fun generate(request: GenerationRequest): Flow<GenerationEvent> = flow {
         val active = session ?: throw IllegalStateException("No model loaded")
-        val plan = request.toConversationPlan()
+        var plan = request.toConversationPlan()
         var usage: Usage? = null
         var chunks = 0
-        active.generate(plan) { prompt, completion ->
-            if (prompt != null && completion != null) usage = Usage(prompt, completion)
-        }.collect {
-            chunks++
-            emit(GenerationEvent.Token(it))
+        var outputs = 0
+        val calls = mutableListOf<ToolCall>()
+        suspend fun run(plan: ConversationPlan) {
+            active.generate(plan) { prompt, completion ->
+                if (prompt != null && completion != null) usage = Usage(prompt, completion)
+            }.collect { output ->
+                outputs++
+                when (output) {
+                    is SessionOutput.Text -> {
+                        chunks++
+                        emit(GenerationEvent.Token(output.text))
+                    }
+                    is SessionOutput.ToolCalls -> calls += output.calls
+                }
+            }
         }
-        val produced = usage?.completionTokens ?: chunks
-        val limit = plan.maxOutputTokens
-        val reason = if (limit != null && produced >= limit) FinishReason.LENGTH else FinishReason.STOP
-        emit(GenerationEvent.Done(reason, usage))
+        try {
+            run(plan)
+        } catch (e: ToolsRejectedException) {
+            // Output already reached the client: a second answer cannot be appended, so the engine's error stands.
+            if (outputs > 0) throw e.cause ?: e
+            log.log(
+                ServerLog.Level.WARN,
+                "Model '${modelId ?: "?"}' rejected the tools (${e.message}); answering without tools",
+                e.cause,
+            )
+            plan = plan.withoutTools()
+            run(plan)
+        }
+        // Calls only count when tools were offered (not for 'none', not in the fallback without tools).
+        if (calls.isNotEmpty() && plan.tools.isNotEmpty()) {
+            emit(GenerationEvent.ToolCalls(calls.toList()))
+            emit(GenerationEvent.Done(FinishReason.TOOL_CALLS, usage))
+        } else {
+            val produced = usage?.completionTokens ?: chunks
+            val limit = plan.maxOutputTokens
+            val reason = if (limit != null && produced >= limit) FinishReason.LENGTH else FinishReason.STOP
+            emit(GenerationEvent.Done(reason, usage))
+        }
     }.flowOn(dispatcher)
 
     override suspend fun unload() = withContext(dispatcher) { closeSession() }
@@ -92,5 +127,6 @@ class LiteRtLmBackend(
     private fun closeSession() {
         session?.let { runCatching { it.close() } }
         session = null
+        modelId = null
     }
 }

@@ -8,6 +8,7 @@ import com.pocketnode.server.engine.ToolCall
 import com.pocketnode.server.engine.ToolChoiceSpec
 import com.pocketnode.server.engine.ToolSpec
 import com.pocketnode.server.engine.newToolCallId
+import com.pocketnode.server.engine.parseStrictJsonOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -25,7 +26,8 @@ fun ChatCompletionRequest.toGenerationRequest(): GenerationRequest {
         throw ApiError.badRequest("unsupported_parameter", "'n' must be 1")
     }
     val toolSpecs = tools.toToolSpecs()
-    val choice = toolChoice.toToolChoice(toolSpecs)
+    // Without tools there is nothing to choose: 'tool_choice' is ignored entirely, as before tool support.
+    val choice = if (toolSpecs.isEmpty()) ToolChoiceSpec.Auto else toolChoice.toToolChoice(toolSpecs)
     val limit = maxCompletionTokens ?: maxTokens
     if (limit != null && limit < 0) {
         throw ApiError.badRequest("invalid_max_tokens", "The token limit must not be negative")
@@ -101,8 +103,7 @@ private fun JsonElement?.toToolChoice(tools: List<ToolSpec>): ToolChoiceSpec {
     if (choice is ToolChoiceSpec.Function && tools.none { it.name == choice.name }) {
         invalid("'tool_choice' names the function '${choice.name}', which is not in 'tools'")
     }
-    // Without tools there is nothing to choose; the request stays a plain chat request.
-    return if (tools.isEmpty()) ToolChoiceSpec.Auto else choice
+    return choice
 }
 
 private fun JsonObject.stringOrNull(key: String): String? =
@@ -140,10 +141,16 @@ private fun List<MessageDto>.toChatMessages(): List<ChatMessage> {
     }
 }
 
-/** Arguments are kept as a JSON string: strings pass through, JSON values are written out, nothing becomes `{}`. */
+/**
+ * Arguments are kept as a JSON string: strings must be valid JSON and pass through, JSON values are written out,
+ * nothing (or a blank string) becomes `{}`.
+ */
 private fun JsonElement?.toArgumentsJson(): String = when {
     this == null || this is JsonNull -> "{}"
-    this is JsonPrimitive && isString -> content.ifBlank { "{}" }
+    this is JsonPrimitive && isString -> content.ifBlank { "{}" }.also { text ->
+        parseStrictJsonOrNull(text)
+            ?: throw ApiError.badRequest("invalid_tool_call", "'arguments' of a tool call must be a valid JSON string")
+    }
     else -> toString()
 }
 
