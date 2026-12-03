@@ -30,6 +30,14 @@ class LoadProgressTest {
     }
 
     @Test
+    fun `label bytes are capped at the requirement like the bar`() {
+        assertEquals(100L, LoadProgress(500, 100).labelUsedBytes)
+        assertEquals(50L, LoadProgress(50, 100).labelUsedBytes)
+        assertEquals(50L, LoadProgress(50, null).labelUsedBytes)
+        assertEquals(500L, LoadProgress(500, 0).labelUsedBytes)
+    }
+
+    @Test
     fun `progress fraction is capped and null without estimate`() {
         assertEquals(0.5f, LoadProgress(50, 100).fraction)
         assertEquals(1f, LoadProgress(500, 100).fraction)

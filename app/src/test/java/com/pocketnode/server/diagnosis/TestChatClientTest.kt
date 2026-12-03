@@ -296,6 +296,46 @@ class TestChatClientTest {
     }
 
     @Test
+    fun `stop between the rounds does not send the second request`() = runBlocking<Unit> {
+        val (_, bodies) = scripted(sse(toolCallChunk("{}")), sse(textChunk("never asked")))
+        store.update { it.copy(port = store2port) }
+        lateinit var job: Job
+        // The local tool run happens exactly between round 1 and round 2.
+        val stopping = object : java.time.Clock() {
+            override fun getZone() = fixedClock.zone
+            override fun withZone(zone: java.time.ZoneId) = this
+            override fun instant(): java.time.Instant {
+                job.cancel()
+                Thread.sleep(300)
+                return fixedClock.instant()
+            }
+        }
+        val events = java.util.Collections.synchronizedList(mutableListOf<TestChatEvent>())
+        job = launch(Dispatchers.Default) {
+            TestChatClient({ store.current() }, clock = stopping).ask("Hi", useTool = true).collect { events += it }
+        }
+        job.join()
+        Thread.sleep(300)
+        assertEquals(1, bodies.size)
+        assertTrue(events.none { it is TestChatEvent.Finished })
+    }
+
+    @Test
+    fun `tokens per second after a tool round trip with a silent first round uses the second round only`() = runBlocking<Unit> {
+        fun usage(n: Int) = """{"model":"m","choices":[],"usage":{"completion_tokens":$n}}"""
+        val (_, _) = scripted(sse(toolCallChunk("{}"), usage(5)), sse(textChunk("Late."), usage(10)))
+        store.update { it.copy(port = store2port) }
+        // start, first token of round 2, end
+        val times = java.util.concurrent.atomic.AtomicInteger()
+        val ticks = longArrayOf(0, 1_000_000_000, 3_000_000_000)
+        val timed = TestChatClient({ store.current() }, nanoTime = { ticks[minOf(times.getAndIncrement(), 2)] }, clock = fixedClock)
+        val finished = timed.ask("Hi", useTool = true).toList().last() as TestChatEvent.Finished
+        assertEquals(10, finished.metrics.completionTokens)
+        assertEquals(5.0, finished.metrics.tokensPerSecond!!, 0.001)
+        assertEquals(1000L, finished.metrics.firstTokenMs)
+    }
+
+    @Test
     fun `round trip against the real server with the fake backend`() = runBlocking<Unit> {
         server()
         val events = client().ask("please use tool get_current_time", useTool = true).toList()

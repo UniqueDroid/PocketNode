@@ -20,7 +20,7 @@ fun LoadProgressBar(progress: LoadProgress, modifier: Modifier = Modifier) {
         val fraction = progress.fraction
         if (fraction != null) LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
         else LinearProgressIndicator(Modifier.fillMaxWidth())
-        val used = progress.usedBytes / GIB
+        val used = progress.labelUsedBytes / GIB
         Text(
             progress.requiredBytes?.takeIf { it > 0 }
                 ?.let { stringResource(R.string.load_progress, used, it / GIB) }

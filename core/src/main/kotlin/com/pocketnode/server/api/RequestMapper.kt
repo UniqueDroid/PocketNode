@@ -7,7 +7,6 @@ import com.pocketnode.server.engine.Sampling
 import com.pocketnode.server.engine.ToolCall
 import com.pocketnode.server.engine.ToolChoiceSpec
 import com.pocketnode.server.engine.ToolSpec
-import com.pocketnode.server.engine.newToolCallId
 import com.pocketnode.server.engine.parseStrictJsonOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -121,7 +120,9 @@ private fun List<MessageDto>.toChatMessages(): List<ChatMessage> {
                     val name = function?.name
                     if (call.type != null && call.type != "function") invalidTool("Only tool calls of type 'function' are supported")
                     if (name == null || !TOOL_NAME.matches(name)) invalidTool("A tool call needs a valid function name")
-                    ToolCall(call.id?.takeIf { it.isNotEmpty() } ?: newToolCallId(), name, function.arguments.toArgumentsJson())
+                    val id = call.id?.takeIf { it.isNotEmpty() }
+                        ?: throw ApiError.badRequest("invalid_tool_call", "A tool call needs an id")
+                    ToolCall(id, name, function.arguments.toArgumentsJson())
                 }
                 calls.forEach { callNames[it.id] = it.name }
                 val text = if (dto.content == null || dto.content is JsonNull) "" else dto.content.toText()
@@ -134,7 +135,7 @@ private fun List<MessageDto>.toChatMessages(): List<ChatMessage> {
                         "invalid_tool_call_id",
                         "'tool_call_id' ${id?.let { "'$it' " } ?: ""}does not match a tool call of an earlier assistant message",
                     )
-                ChatMessage(Role.TOOL, dto.content.toText(), toolCallId = id, toolName = name)
+                ChatMessage(Role.TOOL, if (dto.content == null || dto.content is JsonNull) "" else dto.content.toText(), toolCallId = id, toolName = name)
             }
             else -> ChatMessage(role, dto.content.toText())
         }

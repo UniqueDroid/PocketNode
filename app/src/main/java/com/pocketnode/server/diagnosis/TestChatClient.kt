@@ -100,7 +100,10 @@ class TestChatClient(
                 exchange(current, prompt, useTool, { c ->
                     open.set(c)
                     // The flow may have been cancelled between two requests.
-                    if (closed.get()) c.disconnect()
+                    if (closed.get()) {
+                        c.disconnect()
+                        throw CancellationException("Stopped between two requests")
+                    }
                 }) { send(it) }
             } catch (e: CancellationException) {
                 throw e
@@ -149,8 +152,14 @@ class TestChatClient(
             val second = round(current, messages, useTool, register, emit) ?: return
             if (second.toolCalls.isNotEmpty()) emit(TestChatEvent.ToolLoopStopped)
             round = second
-            tokens = sum(first.tokens, second.tokens)
-            firstToken = first.firstToken ?: second.firstToken
+            if (first.firstToken == null) {
+                // The first round produced no text; its tokens were not generated in the measured time span.
+                tokens = second.tokens
+                firstToken = second.firstToken
+            } else {
+                tokens = sum(first.tokens, second.tokens)
+                firstToken = first.firstToken
+            }
         }
         val end = nanoTime()
         emit(

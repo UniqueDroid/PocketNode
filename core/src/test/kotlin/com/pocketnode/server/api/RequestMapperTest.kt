@@ -154,6 +154,30 @@ class RequestMapperTest {
     }
 
     @Test
+    fun `tool message with null or missing content becomes empty text`() {
+        for (content in listOf(""","content":null""", "")) {
+            val result = map(
+                """{"messages":[$user,
+                    {"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"{}"}}]},
+                    {"role":"tool","tool_call_id":"c"$content}]}""",
+            )
+            assertEquals(ChatMessage(Role.TOOL, "", toolCallId = "c", toolName = "f"), result.messages.last())
+        }
+    }
+
+    @Test
+    fun `history tool call without id is rejected`() {
+        for (id in listOf("", ",\"id\":null", ",\"id\":\"\"")) {
+            assertBadRequest(
+                """{"messages":[$user,
+                    {"role":"assistant","tool_calls":[{"type":"function"$id,"function":{"name":"f","arguments":"{}"}}]},
+                    {"role":"user","content":"x"}]}""",
+                "invalid_tool_call",
+            )
+        }
+    }
+
+    @Test
     fun `last message may be a tool result`() {
         val result = map(
             """{"messages":[$user,

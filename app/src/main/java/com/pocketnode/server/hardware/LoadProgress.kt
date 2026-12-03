@@ -24,6 +24,10 @@ data class LoadProgress(val usedBytes: Long, val requiredBytes: Long?) {
     /** `used / required` capped to 0..1; `null` without a usable estimate (bar stays indeterminate). */
     val fraction: Float?
         get() = requiredBytes?.takeIf { it > 0 }?.let { (usedBytes.toDouble() / it).toFloat().coerceIn(0f, 1f) }
+
+    /** Used bytes for the label: capped at the requirement when it is known, like the bar. */
+    val labelUsedBytes: Long
+        get() = requiredBytes?.takeIf { it > 0 }?.let { minOf(usedBytes, it) } ?: usedBytes
 }
 
 /** Reads `VmRSS` (kB) from the contents of `/proc/self/status` and returns bytes; `null` if missing or garbled. */

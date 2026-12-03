@@ -351,6 +351,21 @@ class EngineManagerTest {
     }
 
     @Test
+    fun `tool-only answer passes ToolCalls through and keeps lastTokensPerSecond`() = runTest {
+        val backend = FakeBackend(tokenDelayMs = 10)
+        val manager = EngineManager(backend, catalog, nanoTime = { testScheduler.currentTime * 1_000_000 })
+        manager.generate(null, request).text()
+        val toolRequest = GenerationRequest(
+            listOf(ChatMessage(Role.USER, "use tool f")),
+            tools = listOf(ToolSpec("f", null, null)),
+        )
+        val events = manager.generate(null, toolRequest).toList()
+        assertEquals(1, events.count { it is GenerationEvent.ToolCalls })
+        assertEquals("f", events.filterIsInstance<GenerationEvent.ToolCalls>().single().calls.single().name)
+        assertEquals(100.0, manager.state.value.lastTokensPerSecond!!, 0.001)
+    }
+
+    @Test
     fun `request without model after a failed load uses the last good model`() = runTest {
         // m1 is first in the catalog and broken. Without the remembered model every request without `model` would end up at m1 again.
         val backend = FakeBackend(failLoadFor = setOf("m1"))
