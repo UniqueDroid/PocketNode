@@ -128,6 +128,7 @@ class EngineManager(
                     when (event) {
                         is GenerationEvent.Token -> if (++tokens == 1) firstTokenAt = nanoTime()
                         is GenerationEvent.Done -> recordSpeed(tokens, nanoTime() - firstTokenAt)
+                        is GenerationEvent.ToolCalls -> Unit
                         is GenerationEvent.Started -> return@collect
                     }
                     emit(event)

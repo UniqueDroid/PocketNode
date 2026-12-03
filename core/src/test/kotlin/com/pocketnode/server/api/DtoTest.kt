@@ -25,6 +25,47 @@ class DtoTest {
     }
 
     @Test
+    fun `tool call response serialises`() {
+        val response = ChatCompletionResponse(
+            id = "chatcmpl-1",
+            created = 10,
+            model = "m1",
+            choices = listOf(
+                Choice(
+                    message = AssistantMessage(
+                        content = null,
+                        toolCalls = listOf(ToolCallDto("call_1", function = FunctionCallDto("get_weather", """{"city":"Berlin"}"""))),
+                    ),
+                    finishReason = "tool_calls",
+                ),
+            ),
+        )
+        assertEquals(
+            """{"id":"chatcmpl-1","object":"chat.completion","created":10,"model":"m1","choices":[{"index":0,""" +
+                """"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function",""" +
+                """"function":{"name":"get_weather","arguments":"{\"city\":\"Berlin\"}"}}]},"finish_reason":"tool_calls"}]}""",
+            ApiJson.encodeToString(response),
+        )
+    }
+
+    @Test
+    fun `message without tool calls omits tool_calls`() {
+        assertEquals(
+            """{"role":"assistant","content":"Hi"}""",
+            ApiJson.encodeToString(AssistantMessage(content = "Hi")),
+        )
+    }
+
+    @Test
+    fun `tool call delta serialises with index`() {
+        val delta = Delta(toolCalls = listOf(DeltaToolCall(0, "call_1", function = FunctionCallDto("f", "{}"))))
+        assertEquals(
+            """{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"f","arguments":"{}"}}]}""",
+            ApiJson.encodeToString(delta),
+        )
+    }
+
+    @Test
     fun `response has fixed object values`() {
         val response = ChatCompletionResponse(
             id = "chatcmpl-1",

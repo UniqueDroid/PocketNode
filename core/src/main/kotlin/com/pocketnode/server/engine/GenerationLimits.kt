@@ -29,6 +29,13 @@ fun Flow<GenerationEvent>.withLimits(maxTokens: Int?, stop: List<String>): Flow<
                         emit(event)
                         true
                     }
+                    is GenerationEvent.ToolCalls -> {
+                        // Text before the call must come first.
+                        if (held.isNotEmpty()) emit(Token(held.toString()))
+                        held.clear()
+                        emit(event)
+                        true
+                    }
                     is Done -> {
                         if (held.isNotEmpty()) emit(Token(held.toString()))
                         emit(event)

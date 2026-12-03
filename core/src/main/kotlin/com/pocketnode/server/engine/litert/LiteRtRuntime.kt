@@ -117,4 +117,6 @@ private fun com.pocketnode.server.engine.ChatMessage.toLiteRt(): Message = when 
     Role.USER -> Message.user(text)
     Role.ASSISTANT -> Message.model(text)
     Role.SYSTEM -> Message.system(text)
+    // Tool messages are mapped properly in the LiteRT tool-calling task; plain requests never contain them.
+    Role.TOOL -> Message.user(text)
 }

@@ -210,7 +210,7 @@ class EngineOptimizer(
                     doneAt = nanoTime()
                     promptTokens = event.usage?.promptTokens
                 }
-                is GenerationEvent.Started -> Unit
+                is GenerationEvent.Started, is GenerationEvent.ToolCalls -> Unit
             }
         }
         if (tokens == 0) return Rates(null, null, 0)

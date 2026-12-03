@@ -72,6 +72,19 @@ class FakeBackend(
         generations.incrementAndGet()
         active.incrementAndGet()
         try {
+            val last = request.messages.lastOrNull()
+            if (last != null && last.role == Role.TOOL) {
+                // Answers the tool result, like a model that has understood the call.
+                emit(GenerationEvent.Token("Tool result: ${last.text}"))
+                emit(GenerationEvent.Done(FinishReason.STOP, Usage(promptTokens(request), 1)))
+                return@flow
+            }
+            val requested = requestedTool(request)
+            if (requested != null) {
+                emit(GenerationEvent.ToolCalls(listOf(ToolCall(newToolCallId(), requested, "{}"))))
+                emit(GenerationEvent.Done(FinishReason.TOOL_CALLS, Usage(promptTokens(request), 0)))
+                return@flow
+            }
             val delayMs = loadedAccelerator?.let(tokenDelayMsFor::get) ?: tokenDelayMs
             val limit = request.maxTokens?.takeIf { enforcesMaxTokens }
             val output = if (limit != null) tokens.take(limit) else tokens
@@ -81,12 +94,22 @@ class FakeBackend(
                 emit(GenerationEvent.Token(token))
             }
             check(failAfterTokens != output.size) { "FakeBackend intentionally aborts after ${output.size} tokens" }
-            val promptTokens = request.messages.sumOf { it.text.split(Regex("\\s+")).count(String::isNotBlank) }
             val reason = if (limit != null && output.size < tokens.size) FinishReason.LENGTH else FinishReason.STOP
-            emit(GenerationEvent.Done(reason, Usage(promptTokens, output.size)))
+            emit(GenerationEvent.Done(reason, Usage(promptTokens(request), output.size)))
         } finally {
             active.decrementAndGet()
         }
+    }
+
+    private fun promptTokens(request: GenerationRequest): Int =
+        request.messages.sumOf { it.text.split(Regex("\\s+")).count(String::isNotBlank) }
+
+    /** `use tool <name>` in the last user text, if tools are on offer, the name is one of them and the choice is not `none`. */
+    private fun requestedTool(request: GenerationRequest): String? {
+        if (request.tools.isEmpty() || request.toolChoice == ToolChoiceSpec.None) return null
+        val last = request.messages.lastOrNull()?.takeIf { it.role == Role.USER } ?: return null
+        val name = USE_TOOL.find(last.text)?.groupValues?.get(1) ?: return null
+        return name.takeIf { n -> request.tools.any { it.name == n } }
     }
 
     override suspend fun unload() {
@@ -94,3 +117,5 @@ class FakeBackend(
         loadedAccelerator = null
     }
 }
+
+private val USE_TOOL = Regex("""use tool ([a-zA-Z0-9_-]+)""")

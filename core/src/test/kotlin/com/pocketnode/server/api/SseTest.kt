@@ -65,6 +65,50 @@ class SseTest {
         assertEquals(JsonObject(emptyMap()), chunks.last().delta())
     }
 
+    private fun toolBody(extra: String = "") =
+        """{"model":"m1","stream":true,"messages":[{"role":"user","content":"use tool get_weather"}],""" +
+            """"tools":[{"type":"function","function":{"name":"get_weather"}}]$extra}"""
+
+    @Test
+    fun `tool calls stream in one chunk with index then finish reason`() = ApiFixture().run {
+        val events = client.post("/v1/chat/completions") { chat(toolBody()) }.events()
+        assertEquals("[DONE]", events.last())
+        val chunks = events.chunks()
+        assertEquals(3, chunks.size)
+        assertEquals("assistant", chunks[0].delta().getValue("role").jsonPrimitive.content)
+        val call = chunks[1].delta().getValue("tool_calls").jsonArray.single().jsonObject
+        assertEquals(0, call.getValue("index").jsonPrimitive.int)
+        assertTrue(Regex("call_[A-Za-z0-9]{24}").matches(call.getValue("id").jsonPrimitive.content))
+        assertEquals("function", call.getValue("type").jsonPrimitive.content)
+        val function = call.getValue("function").jsonObject
+        assertEquals("get_weather", function.getValue("name").jsonPrimitive.content)
+        assertEquals("{}", function.getValue("arguments").jsonPrimitive.content)
+        assertNull(chunks[1].choice()["finish_reason"])
+        assertEquals("tool_calls", chunks[2].choice().getValue("finish_reason").jsonPrimitive.content)
+        assertEquals(JsonObject(emptyMap()), chunks[2].delta())
+    }
+
+    @Test
+    fun `stream without tools is unchanged`() = ApiFixture().run {
+        val events = client.post("/v1/chat/completions") { chat(streamBody()) }.events()
+        val normalised = events.map { it.replace(Regex("\"id\":\"chatcmpl-[^\"]+\""), "\"id\":\"ID\"").replace(Regex("\"created\":\\d+"), "\"created\":0") }
+        fun chunk(delta: String, finish: String? = null) =
+            """{"id":"ID","object":"chat.completion.chunk","created":0,"model":"m1","choices":[{"index":0,"delta":$delta""" +
+                (finish?.let { ""","finish_reason":"$it"""" } ?: "") + "}]}"
+        assertEquals(
+            listOf(
+                chunk("""{"role":"assistant","content":""}"""),
+                chunk("""{"content":"Hello"}"""),
+                chunk("""{"content":" from"}"""),
+                chunk("""{"content":" PocketNode"}"""),
+                chunk("""{"content":"."}"""),
+                chunk("{}", "stop"),
+                "[DONE]",
+            ),
+            normalised,
+        )
+    }
+
     @Test
     fun `stream content concatenates to full text`() = ApiFixture().run {
         val chunks = client.post("/v1/chat/completions") { chat(streamBody()) }.events().chunks()

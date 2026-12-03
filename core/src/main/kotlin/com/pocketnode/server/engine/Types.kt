@@ -1,6 +1,7 @@
 package com.pocketnode.server.engine
 
 import kotlinx.serialization.Serializable
+import kotlin.random.Random
 
 @Serializable
 enum class Accelerator { CPU, GPU, NPU }
@@ -14,9 +15,32 @@ data class ModelFile(val id: String, val path: String, val sizeBytes: Long, val 
 /** Result of a load. [accelerator] is the accelerator actually in use. */
 data class LoadedModel(val id: String, val accelerator: Accelerator, val contextTokens: Int)
 
-enum class Role { SYSTEM, USER, ASSISTANT }
+enum class Role { SYSTEM, USER, ASSISTANT, TOOL }
 
-data class ChatMessage(val role: Role, val text: String)
+/** A function call requested by the model. [argumentsJson] is always a JSON string (an object for well-formed calls). */
+data class ToolCall(val id: String, val name: String, val argumentsJson: String)
+
+/**
+ * One chat message. [toolCalls] is only set on assistant messages that request tool calls.
+ * [toolCallId] and [toolName] are only set on [Role.TOOL] messages (the result of that call).
+ */
+data class ChatMessage(
+    val role: Role,
+    val text: String,
+    val toolCalls: List<ToolCall> = emptyList(),
+    val toolCallId: String? = null,
+    val toolName: String? = null,
+)
+
+/** A function the client offers to the model. [parametersJson] is the JSON schema object as a string. */
+data class ToolSpec(val name: String, val description: String?, val parametersJson: String?)
+
+sealed interface ToolChoiceSpec {
+    data object Auto : ToolChoiceSpec
+    data object None : ToolChoiceSpec
+    data object Required : ToolChoiceSpec
+    data class Function(val name: String) : ToolChoiceSpec
+}
 
 data class Sampling(val temperature: Double? = null, val topP: Double? = null, val topK: Int? = null)
 
@@ -25,9 +49,11 @@ data class GenerationRequest(
     val maxTokens: Int? = null,
     val sampling: Sampling = Sampling(),
     val stop: List<String> = emptyList(),
+    val tools: List<ToolSpec> = emptyList(),
+    val toolChoice: ToolChoiceSpec = ToolChoiceSpec.Auto,
 )
 
-enum class FinishReason { STOP, LENGTH }
+enum class FinishReason { STOP, LENGTH, TOOL_CALLS }
 
 data class Usage(val promptTokens: Int, val completionTokens: Int)
 
@@ -36,5 +62,16 @@ sealed interface GenerationEvent {
     data class Started(val model: LoadedModel) : GenerationEvent
 
     data class Token(val text: String) : GenerationEvent
+
+    /** The model asks for function calls. Emitted before [Done], which then carries [FinishReason.TOOL_CALLS]. */
+    data class ToolCalls(val calls: List<ToolCall>) : GenerationEvent
+
     data class Done(val reason: FinishReason, val usage: Usage?) : GenerationEvent
 }
+
+private const val TOOL_CALL_ID_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+private const val TOOL_CALL_ID_LENGTH = 24
+
+/** `call_` followed by 24 random characters from `[A-Za-z0-9]`. */
+fun newToolCallId(random: Random = Random.Default): String =
+    "call_" + String(CharArray(TOOL_CALL_ID_LENGTH) { TOOL_CALL_ID_ALPHABET[random.nextInt(TOOL_CALL_ID_ALPHABET.length)] })
