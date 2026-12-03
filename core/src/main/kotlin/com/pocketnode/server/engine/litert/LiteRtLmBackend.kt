@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
+import kotlin.random.Random
 
 /**
  * Backend based on Google LiteRT-LM. Tries the requested tier (NPU → GPU → CPU) and falls back to the next one on failure,
@@ -78,11 +79,13 @@ class LiteRtLmBackend(
 
     override fun generate(request: GenerationRequest): Flow<GenerationEvent> = flow {
         val active = session ?: throw IllegalStateException("No model loaded")
-        var plan = request.toConversationPlan()
+        val model = modelId ?: "?"
+        var plan = request.toConversationPlan(onWarning = { log.log(ServerLog.Level.WARN, "Model '$model': $it", null) })
         var usage: Usage? = null
         var chunks = 0
         var outputs = 0
         val calls = mutableListOf<ToolCall>()
+        var brokenOff = false
         suspend fun run(plan: ConversationPlan) {
             active.generate(plan) { prompt, completion ->
                 if (prompt != null && completion != null) usage = Usage(prompt, completion)
@@ -100,26 +103,30 @@ class LiteRtLmBackend(
         try {
             run(plan)
         } catch (e: ToolsRejectedException) {
-            // Output already reached the client: a second answer cannot be appended, so the engine's error stands.
-            if (outputs > 0) throw e.cause ?: e
-            log.log(
-                ServerLog.Level.WARN,
-                "Model '${modelId ?: "?"}' rejected the tools (${e.message}); answering without tools",
-                e.cause,
-            )
-            plan = plan.withoutTools()
-            run(plan)
+            if (outputs > 0) {
+                // Output already reached the client: a second answer cannot be appended. The answer ends with
+                // what was streamed instead of breaking off with an error.
+                log.log(ServerLog.Level.WARN, "Model '$model' failed on the tools (${e.message}); ending the answer with the output so far", e.cause)
+                brokenOff = true
+            } else {
+                log.log(ServerLog.Level.WARN, "Model '$model' rejected the tools (${e.message}); answering without tools", e.cause)
+                plan = plan.withoutTools(seed = Random.nextInt(1, Int.MAX_VALUE))
+                run(plan)
+            }
         }
-        // Calls only count when tools were offered (not for 'none', not in the fallback without tools).
         if (calls.isNotEmpty() && plan.tools.isNotEmpty()) {
             emit(GenerationEvent.ToolCalls(calls.toList()))
             emit(GenerationEvent.Done(FinishReason.TOOL_CALLS, usage))
-        } else {
-            val produced = usage?.completionTokens ?: chunks
-            val limit = plan.maxOutputTokens
-            val reason = if (limit != null && produced >= limit) FinishReason.LENGTH else FinishReason.STOP
-            emit(GenerationEvent.Done(reason, usage))
+            return@flow
         }
+        if (calls.isNotEmpty()) {
+            // No tools were offered ('none' or the fallback), so the calls cannot be answered by the client.
+            log.log(ServerLog.Level.WARN, "Model '$model' returned ${calls.size} tool call(s) although no tools were offered; dropped", null)
+        }
+        val produced = usage?.completionTokens ?: chunks
+        val limit = plan.maxOutputTokens
+        val reason = if (!brokenOff && limit != null && produced >= limit) FinishReason.LENGTH else FinishReason.STOP
+        emit(GenerationEvent.Done(reason, usage))
     }.flowOn(dispatcher)
 
     override suspend fun unload() = withContext(dispatcher) { closeSession() }

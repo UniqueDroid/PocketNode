@@ -41,8 +41,9 @@ data class ConversationPlan(
      */
     val toolChoice: ToolChoiceSpec? = null,
 ) {
-    /** The same conversation without tools, used when the engine rejects them. */
-    fun withoutTools(): ConversationPlan = copy(tools = emptyList(), toolChoice = null)
+    /** The same conversation without tools and with a new [seed], used when the engine rejects the tools. */
+    fun withoutTools(seed: Int): ConversationPlan =
+        copy(tools = emptyList(), toolChoice = null, sampler = sampler.copy(seed = seed))
 }
 
 data class SamplerValues(val topK: Int, val topP: Double, val temperature: Double, val seed: Int)
@@ -51,9 +52,12 @@ data class SamplerValues(val topK: Int, val topP: Double, val temperature: Doubl
 sealed interface LastMessage {
     data class User(val text: String) : LastMessage
 
-    /** The result of the tool call [name]; [content] is the client's raw `content` string. */
-    data class ToolResult(val name: String, val content: String) : LastMessage
+    /** The results of the calls of the last assistant message (several for parallel calls), in client order. */
+    data class ToolResults(val results: List<ClientToolResult>) : LastMessage
 }
+
+/** The result of the tool call [name]; [content] is the client's raw `content` string. */
+data class ClientToolResult(val name: String, val content: String)
 
 /** Describes one LiteRT-LM message without touching LiteRT-LM classes. */
 data class LiteRtMessageSpec(
@@ -61,8 +65,8 @@ data class LiteRtMessageSpec(
     val text: String,
     /** Only on [Kind.MODEL]. */
     val toolCalls: List<LiteRtToolCallSpec> = emptyList(),
-    /** Only on [Kind.TOOL]. */
-    val toolResponse: LiteRtToolResponseSpec? = null,
+    /** Only on [Kind.TOOL]: all results of one run of consecutive tool messages. */
+    val toolResponses: List<LiteRtToolResponseSpec> = emptyList(),
 ) {
     enum class Kind { USER, MODEL, SYSTEM, TOOL }
 }
@@ -81,26 +85,37 @@ private const val DEFAULT_TEMPERATURE = 1.0
  * Throws [IllegalArgumentException] if the last message is neither from the user nor a tool result.
  * Every request gets a new seed, otherwise the same question would always produce the same answer.
  *
- * Several tool results at the end (answers to parallel calls): all but the last go into the history as tool messages,
- * the last one is sent. Every tool result thus stays a message of its own, as in the client's history.
+ * Consecutive tool messages (the answers to one set of parallel calls) become ONE LiteRT tool message with one
+ * response per result, in the history and as the last message. LiteRT-LM's own `Conversation.handleToolCalls` sends
+ * parallel results the same way, so the model's chat template sees them as it was trained to.
+ * [onWarning] receives problems that are repaired instead of rejected (the backend logs them).
  */
-fun GenerationRequest.toConversationPlan(nextSeed: () -> Int = { Random.nextInt(1, Int.MAX_VALUE) }): ConversationPlan {
+fun GenerationRequest.toConversationPlan(
+    onWarning: (String) -> Unit = {},
+    // Last, so that a trailing lambda in tests is the seed source.
+    nextSeed: () -> Int = { Random.nextInt(1, Int.MAX_VALUE) },
+): ConversationPlan {
     val last = messages.lastOrNull()
     require(last != null && (last.role == Role.USER || last.role == Role.TOOL)) {
         "The last message must have the role 'user' or 'tool'"
     }
-    val lastMessage = when (last.role) {
-        Role.TOOL -> LastMessage.ToolResult(
-            requireNotNull(last.toolName) { "A tool message needs the name of the tool it answers" },
-            last.text,
+    // The last message is the trailing run of tool results, or the last user message.
+    val trailingTools = if (last.role == Role.TOOL) messages.takeLastWhile { it.role == Role.TOOL } else emptyList()
+    val lastMessage = if (trailingTools.isEmpty()) {
+        LastMessage.User(last.text)
+    } else {
+        LastMessage.ToolResults(
+            trailingTools.map {
+                ClientToolResult(requireNotNull(it.toolName) { "A tool message needs the name of the tool it answers" }, it.text)
+            },
         )
-        else -> LastMessage.User(last.text)
     }
+    val sentCount = if (trailingTools.isEmpty()) 1 else trailingTools.size
     // LiteRT-LM 0.20.0's ToolChoice.None does not stop the model from calling tools (Gemma 4 E2B still called one),
     // so 'none' offers no tools at all: the model answers as text.
     val offered = if (toolChoice == ToolChoiceSpec.None) emptyList() else tools
     val system = messages.filter { it.role == Role.SYSTEM }.map { it.text }
-    val history = messages.dropLast(1).filter { it.role != Role.SYSTEM }.map { it.toMessageSpec() }
+    val history = messages.dropLast(sentCount).filter { it.role != Role.SYSTEM }.toMessageSpecs(onWarning)
     // Sampling is applied even without client values: LiteRT-LM's defaults use a fixed seed,
     // so the same question would always give the same answer. temperature 1.0 matches the OpenAI default.
     val sampler = SamplerValues(
@@ -120,24 +135,44 @@ fun GenerationRequest.toConversationPlan(nextSeed: () -> Int = { Random.nextInt(
     )
 }
 
-private fun ChatMessage.toMessageSpec(): LiteRtMessageSpec = when (role) {
-    Role.USER -> LiteRtMessageSpec(LiteRtMessageSpec.Kind.USER, text)
-    Role.SYSTEM -> LiteRtMessageSpec(LiteRtMessageSpec.Kind.SYSTEM, text)
-    Role.ASSISTANT -> LiteRtMessageSpec(
-        LiteRtMessageSpec.Kind.MODEL,
-        text,
-        toolCalls = toolCalls.map { LiteRtToolCallSpec(it.name, argumentsToMap(it.argumentsJson)) },
-    )
-    Role.TOOL -> toolResultSpec(toolName.orEmpty(), text)
+/** Maps the history; every run of consecutive tool messages becomes one tool message. */
+private fun List<ChatMessage>.toMessageSpecs(onWarning: (String) -> Unit): List<LiteRtMessageSpec> {
+    val specs = mutableListOf<LiteRtMessageSpec>()
+    val pendingResults = mutableListOf<ClientToolResult>()
+    fun flushResults() {
+        if (pendingResults.isNotEmpty()) specs += toolResultsSpec(pendingResults.toList())
+        pendingResults.clear()
+    }
+    for (message in this) {
+        if (message.role == Role.TOOL) {
+            pendingResults += ClientToolResult(message.toolName.orEmpty(), message.text)
+            continue
+        }
+        flushResults()
+        specs += when (message.role) {
+            Role.USER -> LiteRtMessageSpec(LiteRtMessageSpec.Kind.USER, message.text)
+            Role.SYSTEM -> LiteRtMessageSpec(LiteRtMessageSpec.Kind.SYSTEM, message.text)
+            else -> LiteRtMessageSpec(
+                LiteRtMessageSpec.Kind.MODEL,
+                message.text,
+                toolCalls = message.toolCalls.map { LiteRtToolCallSpec(it.name, argumentsToMap(it, onWarning)) },
+            )
+        }
+    }
+    flushResults()
+    return specs
 }
 
 fun LastMessage.toMessageSpec(): LiteRtMessageSpec = when (this) {
     is LastMessage.User -> LiteRtMessageSpec(LiteRtMessageSpec.Kind.USER, text)
-    is LastMessage.ToolResult -> toolResultSpec(name, content)
+    is LastMessage.ToolResults -> toolResultsSpec(results)
 }
 
-private fun toolResultSpec(name: String, content: String) =
-    LiteRtMessageSpec(LiteRtMessageSpec.Kind.TOOL, "", toolResponse = LiteRtToolResponseSpec(name, toolResponseValue(content)))
+private fun toolResultsSpec(results: List<ClientToolResult>) = LiteRtMessageSpec(
+    LiteRtMessageSpec.Kind.TOOL,
+    "",
+    toolResponses = results.map { LiteRtToolResponseSpec(it.name, toolResponseValue(it.content)) },
+)
 
 /**
  * The tool result as the engine gets it: the parsed JSON value if [content] is JSON, otherwise the string itself.
@@ -148,9 +183,15 @@ fun toolResponseValue(content: String): Any {
     return element.toKotlinValue() ?: content
 }
 
-/** Arguments of a call in the history. Anything but a JSON object (which the API layer never lets through) becomes `{}`. */
-private fun argumentsToMap(json: String): Map<String, Any?> {
-    val element = parseStrictJsonOrNull(json) as? JsonObject ?: return emptyMap()
+/**
+ * Arguments of a call in the history. Anything but a JSON object (which the API layer never lets through)
+ * becomes `{}` and is reported through [onWarning].
+ */
+private fun argumentsToMap(call: ToolCall, onWarning: (String) -> Unit): Map<String, Any?> {
+    val element = parseStrictJsonOrNull(call.argumentsJson) as? JsonObject ?: run {
+        onWarning("Arguments of the tool call '${call.name}' in the history are not a JSON object; sent as {}")
+        return emptyMap()
+    }
     @Suppress("UNCHECKED_CAST")
     return element.toKotlinValue() as Map<String, Any?>
 }

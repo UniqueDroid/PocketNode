@@ -101,8 +101,11 @@ class LiteRtMappingTest {
 
     private val weather = ToolSpec("get_weather", "Weather for a city", """{"type":"object","properties":{"city":{"type":"string"}}}""")
     private fun model(text: String, vararg calls: LiteRtToolCallSpec) = LiteRtMessageSpec(LiteRtMessageSpec.Kind.MODEL, text, calls.toList())
-    private fun toolSpec(name: String, value: Any) =
-        LiteRtMessageSpec(LiteRtMessageSpec.Kind.TOOL, "", toolResponse = LiteRtToolResponseSpec(name, value))
+    private fun toolSpec(vararg responses: Pair<String, Any>) = LiteRtMessageSpec(
+        LiteRtMessageSpec.Kind.TOOL,
+        "",
+        toolResponses = responses.map { (name, value) -> LiteRtToolResponseSpec(name, value) },
+    )
 
     @Test
     fun `plan keeps tools and choice`() {
@@ -141,7 +144,7 @@ class LiteRtMappingTest {
             ),
             plan,
         )
-        assertTrue(plan.history.all { it.toolCalls.isEmpty() && it.toolResponse == null })
+        assertTrue(plan.history.all { it.toolCalls.isEmpty() && it.toolResponses.isEmpty() })
     }
 
     @Test
@@ -172,7 +175,7 @@ class LiteRtMappingTest {
                         mapOf("city" to "Berlin", "days" to listOf(1L, 2L), "opts" to mapOf("metric" to true, "note" to null)),
                     ),
                 ),
-                toolSpec("get_weather", mapOf("temp" to 21.5, "sky" to "sunny")),
+                toolSpec("get_weather" to mapOf("temp" to 21.5, "sky" to "sunny")),
                 model("It is sunny."),
             ),
             plan.history,
@@ -181,15 +184,19 @@ class LiteRtMappingTest {
     }
 
     @Test
-    fun `tool call arguments that are not a JSON object become an empty map`() {
+    fun `tool call arguments that are not a JSON object become an empty map and warn`() {
+        val warnings = mutableListOf<String>()
         fun argsOf(json: String) = GenerationRequest(
             listOf(user("a"), ChatMessage(Role.ASSISTANT, "", toolCalls = listOf(ToolCall("c", "f", json))), user("b")),
             tools = listOf(ToolSpec("f", null, null)),
-        ).toConversationPlan().history[1].toolCalls.single().arguments
+        ).toConversationPlan(onWarning = { warnings += it }).history[1].toolCalls.single().arguments
         assertEquals(emptyMap(), argsOf("[1,2]"))
         assertEquals(emptyMap(), argsOf("not json"))
         assertEquals(emptyMap(), argsOf("null"))
+        assertEquals(3, warnings.size)
+        assertTrue(warnings.all { "'f'" in it }, warnings.toString())
         assertEquals(mapOf("x" to 1L), argsOf("""{"x":1}"""))
+        assertEquals(3, warnings.size)
     }
 
     @Test
@@ -202,7 +209,7 @@ class LiteRtMappingTest {
             ),
             tools = listOf(weather),
         ).toConversationPlan()
-        assertEquals(LastMessage.ToolResult("get_weather", "sunny"), plan.last)
+        assertEquals(LastMessage.ToolResults(listOf(ClientToolResult("get_weather", "sunny"))), plan.last)
         assertEquals(
             listOf(
                 LiteRtMessageSpec(LiteRtMessageSpec.Kind.USER, "Weather?"),
@@ -210,12 +217,12 @@ class LiteRtMappingTest {
             ),
             plan.history,
         )
-        assertEquals(toolSpec("get_weather", "sunny"), plan.last.toMessageSpec())
+        assertEquals(toolSpec("get_weather" to "sunny"), plan.last.toMessageSpec())
         assertEquals(LiteRtMessageSpec(LiteRtMessageSpec.Kind.USER, "Hi"), LastMessage.User("Hi").toMessageSpec())
     }
 
     @Test
-    fun `several trailing tool results send only the last one`() {
+    fun `several trailing tool results are sent as one tool message`() {
         val plan = GenerationRequest(
             listOf(
                 user("Both?"),
@@ -229,8 +236,60 @@ class LiteRtMappingTest {
             ),
             tools = listOf(ToolSpec("first", null, null), ToolSpec("second", null, null)),
         ).toConversationPlan()
-        assertEquals(toolSpec("first", 1L), plan.history.last())
-        assertEquals(LastMessage.ToolResult("second", "2"), plan.last)
+        // Like LiteRT's own Conversation.handleToolCalls: one tool message with all responses of a parallel call.
+        assertEquals(model("", LiteRtToolCallSpec("first", emptyMap()), LiteRtToolCallSpec("second", emptyMap())), plan.history.last())
+        assertEquals(LastMessage.ToolResults(listOf(ClientToolResult("first", "1"), ClientToolResult("second", "2"))), plan.last)
+        assertEquals(toolSpec("first" to 1L, "second" to 2L), plan.last.toMessageSpec())
+    }
+
+    @Test
+    fun `parallel tool results in the history are grouped into one tool message`() {
+        val plan = GenerationRequest(
+            listOf(
+                user("Berlin and Paris?"),
+                ChatMessage(
+                    Role.ASSISTANT,
+                    "",
+                    toolCalls = listOf(
+                        ToolCall("a", "get_weather", """{"city":"Berlin"}"""),
+                        ToolCall("b", "get_weather", """{"city":"Paris"}"""),
+                    ),
+                ),
+                ChatMessage(Role.TOOL, "sunny", toolCallId = "a", toolName = "get_weather"),
+                ChatMessage(Role.TOOL, """{"sky":"rain"}""", toolCallId = "b", toolName = "get_weather"),
+                assistant("Berlin is sunny, Paris is rainy."),
+                user("And Rome?"),
+                ChatMessage(Role.ASSISTANT, "", toolCalls = listOf(ToolCall("c", "get_weather", """{"city":"Rome"}"""))),
+                ChatMessage(Role.TOOL, "hot", toolCallId = "c", toolName = "get_weather"),
+                user("Thanks"),
+            ),
+            tools = listOf(weather),
+        ).toConversationPlan()
+        assertEquals(
+            listOf(
+                LiteRtMessageSpec(LiteRtMessageSpec.Kind.USER, "Berlin and Paris?"),
+                model(
+                    "",
+                    LiteRtToolCallSpec("get_weather", mapOf("city" to "Berlin")),
+                    LiteRtToolCallSpec("get_weather", mapOf("city" to "Paris")),
+                ),
+                toolSpec("get_weather" to "sunny", "get_weather" to mapOf("sky" to "rain")),
+                model("Berlin is sunny, Paris is rainy."),
+                LiteRtMessageSpec(LiteRtMessageSpec.Kind.USER, "And Rome?"),
+                model("", LiteRtToolCallSpec("get_weather", mapOf("city" to "Rome"))),
+                toolSpec("get_weather" to "hot"),
+            ),
+            plan.history,
+        )
+        assertEquals(LastMessage.User("Thanks"), plan.last)
+    }
+
+    @Test
+    fun `fallback plan has no tools and a fresh seed`() {
+        val plan = GenerationRequest(listOf(user("Hi")), tools = listOf(weather), toolChoice = ToolChoiceSpec.Required)
+            .toConversationPlan { 7 }
+        val fallback = plan.withoutTools(seed = 11)
+        assertEquals(plan.copy(tools = emptyList(), toolChoice = null, sampler = plan.sampler.copy(seed = 11)), fallback)
     }
 
     @Test

@@ -142,16 +142,18 @@ private fun List<MessageDto>.toChatMessages(): List<ChatMessage> {
 }
 
 /**
- * Arguments are kept as a JSON string: strings must be valid JSON and pass through, JSON values are written out,
- * nothing (or a blank string) becomes `{}`.
+ * Arguments are kept as a JSON string holding a JSON object (OpenAI semantics): strings must contain one and pass
+ * through, an object given directly is written out, nothing (or a blank string) becomes `{}`. Anything else is a 400.
  */
-private fun JsonElement?.toArgumentsJson(): String = when {
-    this == null || this is JsonNull -> "{}"
-    this is JsonPrimitive && isString -> content.ifBlank { "{}" }.also { text ->
-        parseStrictJsonOrNull(text)
-            ?: throw ApiError.badRequest("invalid_tool_call", "'arguments' of a tool call must be a valid JSON string")
+private fun JsonElement?.toArgumentsJson(): String {
+    fun invalid(): Nothing =
+        throw ApiError.badRequest("invalid_tool_call", "'arguments' of a tool call must be a JSON object encoded as a string")
+    return when {
+        this == null || this is JsonNull -> "{}"
+        this is JsonPrimitive && isString -> content.ifBlank { "{}" }.also { if (parseStrictJsonOrNull(it) !is JsonObject) invalid() }
+        this is JsonObject -> toString()
+        else -> invalid()
     }
-    else -> toString()
 }
 
 private fun String.toRole(): Role = when (this) {

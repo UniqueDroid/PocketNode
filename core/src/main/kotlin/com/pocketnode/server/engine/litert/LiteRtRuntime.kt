@@ -168,8 +168,9 @@ internal fun LiteRtMessageSpec.toLiteRt(): Message = when (kind) {
             )
         }
     LiteRtMessageSpec.Kind.TOOL -> {
-        val response = requireNotNull(toolResponse) { "A tool message needs a tool response" }
-        Message.tool(Contents.of(Content.ToolResponse(response.name, response.value)))
+        require(toolResponses.isNotEmpty()) { "A tool message needs at least one tool response" }
+        // One message with all responses, as LiteRT-LM's own Conversation.handleToolCalls builds it.
+        Message.tool(Contents.of(toolResponses.map { Content.ToolResponse(it.name, it.value) }))
     }
 }
 

@@ -191,6 +191,31 @@ class LiteRtRealModelTest {
     }
 
     @Test
+    fun `real model handles parallel tool calls and grouped results`() = runBlocking {
+        val question = ChatMessage(Role.USER, "What is the weather in Berlin and in Paris right now? Use the get_weather tool for each city.")
+        val first = backend.generate(GenerationRequest(listOf(question), maxTokens = 200, tools = listOf(weatherTool))).toList()
+        val calls = first.filterIsInstance<GenerationEvent.ToolCalls>().flatMap { it.calls }
+        println("Parallel request: text='${first.text()}' calls=$calls")
+        // Follow-up with two results, whether the model asked for both at once or not.
+        val asked = calls.takeIf { it.size >= 2 }?.take(2) ?: listOf(
+            ToolCall("call_a", "get_weather", """{"city":"Berlin"}"""),
+            ToolCall("call_b", "get_weather", """{"city":"Paris"}"""),
+        )
+        val results = listOf("""{"temperature_c":21,"sky":"sunny"}""", """{"temperature_c":12,"sky":"rain"}""")
+        val followUp = backend.generate(
+            GenerationRequest(
+                listOf(question, ChatMessage(Role.ASSISTANT, "", toolCalls = asked)) +
+                    asked.zip(results) { call, result -> ChatMessage(Role.TOOL, result, toolCallId = call.id, toolName = call.name) },
+                maxTokens = 96,
+                tools = listOf(weatherTool),
+            ),
+        ).toList()
+        println("Parallel follow-up: '${followUp.text()}' last=${followUp.last()}")
+        assertTrue(followUp.last() is GenerationEvent.Done)
+        assertTrue(followUp.text().isNotBlank() || followUp.any { it is GenerationEvent.ToolCalls })
+    }
+
+    @Test
     fun `real model with required tool choice does not fail`() = runBlocking {
         logLines.clear()
         val events = backend.generate(

@@ -50,14 +50,20 @@ class LiteRtTranslationTest {
     }
 
     @Test
-    fun `tool message carries the tool response`() {
+    fun `tool message carries all tool responses`() {
         val message = LiteRtMessageSpec(
             LiteRtMessageSpec.Kind.TOOL,
             "",
-            toolResponse = LiteRtToolResponseSpec("get_weather", mapOf("temp" to 21L)),
+            toolResponses = listOf(
+                LiteRtToolResponseSpec("get_weather", mapOf("temp" to 21L)),
+                LiteRtToolResponseSpec("get_time", "12:00"),
+            ),
         ).toLiteRt()
         assertEquals(LtRole.TOOL, message.role)
-        assertEquals(listOf<Content>(Content.ToolResponse("get_weather", mapOf("temp" to 21L))), message.contents.contents)
+        assertEquals(
+            listOf<Content>(Content.ToolResponse("get_weather", mapOf("temp" to 21L)), Content.ToolResponse("get_time", "12:00")),
+            message.contents.contents,
+        )
     }
 
     @Test

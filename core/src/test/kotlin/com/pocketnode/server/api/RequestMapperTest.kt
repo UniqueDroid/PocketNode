@@ -247,7 +247,19 @@ class RequestMapperTest {
     )
 
     @Test
-    fun `tool call arguments as JSON value or blank are accepted`() {
+    fun `tool call arguments that are not a JSON object are rejected`() {
+        fun request(arguments: String) = """{"messages":[$user,
+            {"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":$arguments}}]},
+            {"role":"tool","tool_call_id":"c","content":"x"}]}"""
+        assertBadRequest(request("\"[1,2]\""), "invalid_tool_call")
+        assertBadRequest(request("\"42\""), "invalid_tool_call")
+        assertBadRequest(request("\"\\\"text\\\"\""), "invalid_tool_call")
+        assertBadRequest(request("[1,2]"), "invalid_tool_call")
+        assertBadRequest(request("true"), "invalid_tool_call")
+    }
+
+    @Test
+    fun `tool call arguments as JSON object or blank are accepted`() {
         fun args(arguments: String) = map(
             """{"messages":[$user,
                 {"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":$arguments}}]},
