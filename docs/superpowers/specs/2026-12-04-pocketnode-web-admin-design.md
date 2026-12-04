@@ -1,6 +1,6 @@
 # PocketNode – Stage 9: web admin, several API keys, built-in chat (design)
 
-Date: 2026-12-04 · Status: draft for Jan's review
+Date: 2026-12-04 · Status: approved by Jan ("Ja passt so")
 
 Mockups (Design canvas, PocketNode design system): https://claude.ai/artifact/XFVhpEVACYH2y7DHfkwuXK — layout A (side menu) is the chosen one; artboards *A · Seitenleiste – Übersicht*, *API-Schlüssel*, *Chat*, *Anmeldung*. Layout B is not built.
 
