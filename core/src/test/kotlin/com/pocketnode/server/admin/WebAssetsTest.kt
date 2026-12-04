@@ -1,6 +1,7 @@
 package com.pocketnode.server.admin
 
 import java.io.File
+import java.security.MessageDigest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -168,6 +169,57 @@ class WebAssetsTest {
         assertEquals(emptyList(), problems)
     }
 
+    @Test
+    fun `vendor files match VERSIONS md checksums`() {
+        val vendor = File(root, "vendor")
+        val versions = File(vendor, "VERSIONS.md")
+        assertTrue(versions.isFile, "vendor/VERSIONS.md missing")
+        // Table rows: | file | package@version | file in the npm package | sha256 |
+        val rows = versions.readLines().mapNotNull { VERSION_ROW.matchEntire(it.trim()) }
+            .associate { it.groupValues[1] to Triple(it.groupValues[2], it.groupValues[3], it.groupValues[4]) }
+        val onDisk = vendor.walkTopDown().filter { it.isFile && it != versions }
+            .map { it.relativeTo(vendor).invariantSeparatorsPath }.toSortedSet()
+        assertEquals(onDisk, rows.keys.toSortedSet(), "every vendored file is listed, every listed file exists")
+        for ((path, row) in rows) {
+            assertEquals(row.third, sha256(File(vendor, path).readBytes()), "sha256 of vendor/$path")
+        }
+        assertEquals(PINNED, rows.map { (path, row) -> path.substringBefore('/') to row.first }.toSet(), "pinned versions")
+        for (folder in PINNED.map { it.first }) {
+            assertTrue(File(vendor, "$folder/LICENSE").isFile, "vendor/$folder/LICENSE missing")
+        }
+    }
+
+    @Test
+    fun `chat page imports only local modules`() {
+        val chat = File(root, "js/pages/chat.js")
+        assertTrue(chat.isFile, "js/pages/chat.js missing")
+        val problems = mutableListOf<String>()
+        val seen = mutableSetOf<File>()
+        val queue = ArrayDeque(listOf(chat.canonicalFile))
+        while (queue.isNotEmpty()) {
+            val file = queue.removeFirst()
+            if (!seen.add(file)) continue
+            val code = file.code()
+            // Static and dynamic imports plus `new URL('…', import.meta.url)` (how the pdf.js worker is found).
+            val refs = listOf(JS_IMPORT, JS_DYNAMIC_IMPORT, MODULE_URL).flatMap { p -> p.findAll(code).map { it.groupValues[1] } }
+            for (ref in refs) {
+                if (!ref.startsWith("./") && !ref.startsWith("../")) {
+                    problems += "${file.rel()}: '$ref' is not a local module"
+                    continue
+                }
+                val target = File(file.parentFile, ref).canonicalFile
+                if (!target.path.startsWith(root.path + File.separator) || !target.isFile) {
+                    problems += "${file.rel()}: '$ref' does not exist"
+                } else if (!target.isVendor()) {
+                    // Vendored modules are covered by their checksums; own modules are followed.
+                    queue += target
+                }
+            }
+        }
+        assertTrue(seen.any { it.rel() == MARKDOWN_MODULE }, "chat page does not use $MARKDOWN_MODULE: ${seen.map { it.rel() }}")
+        assertEquals(emptyList(), problems)
+    }
+
     /** Reads `de: { 'key': 'text', … }` and `en: { … }` blocks: one entry per line, single-quoted key and text. */
     private fun parseDictionary(lines: List<String>): Map<String, Map<String, String>> {
         val result = mutableMapOf<String, MutableMap<String, String>>()
@@ -190,6 +242,9 @@ class WebAssetsTest {
         return result
     }
 
+    private fun sha256(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
     private fun placeholders(text: String) = PLACEHOLDER.findAll(text).map { it.value }.toSortedSet()
 
     private companion object {
@@ -206,6 +261,11 @@ class WebAssetsTest {
         val JS_IMPORT = Regex("""\bimport\s+(?:[^'";]*?\s+from\s+)?['"]([^'"]+)['"]""")
         val JS_DYNAMIC_IMPORT = Regex("""\bimport\(\s*['"]([^'"]+)['"]\s*\)""")
         val CSS_URL = Regex("""url\(\s*['"]?([^'")]+)['"]?\s*\)""")
+        val MODULE_URL = Regex("""\bnew\s+URL\(\s*['"]([^'"]+)['"]\s*,\s*import\.meta\.url\s*\)""")
+
+        /** `| file | package@version | file in the npm package | sha256 |` in vendor/VERSIONS.md. */
+        val VERSION_ROW = Regex("""^\|\s*`?([\w./-]+)`?\s*\|\s*`?([\w.-]+@[\w.-]+)`?\s*\|\s*`?([\w./-]+)`?\s*\|\s*`?([0-9a-f]{64})`?\s*\|$""")
+        val PINNED = setOf("marked" to "marked@15.0.12", "dompurify" to "dompurify@3.2.6", "pdfjs" to "pdfjs-dist@4.10.38")
 
         val REMOTE = Regex("""\b(?:https?|wss?)://""", RegexOption.IGNORE_CASE)
         val HTML_SINKS = Regex("""\.(?:inner|outer)HTML\s*\+?=(?!=)|\binsertAdjacentHTML\b|\bdocument\.write(?:ln)?\b|\bcreateContextualFragment\b""")

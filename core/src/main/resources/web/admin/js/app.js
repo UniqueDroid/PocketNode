@@ -1,7 +1,7 @@
 // Entry point: sign-in gate, hash router, polling and the restart overlay.
 import { api, onUnauthorized } from './api.js';
 import { applyStatic, errorText, t } from './i18n.js';
-import { el, pageHeader, toast } from './dom.js';
+import { el, toast } from './dom.js';
 import * as login from './pages/login.js';
 import * as overview from './pages/overview.js';
 import * as models from './pages/models.js';
@@ -9,17 +9,12 @@ import * as keys from './pages/keys.js';
 import * as settings from './pages/settings.js';
 import * as optimize from './pages/optimize.js';
 import * as log from './pages/log.js';
-
-/** Placeholder until the chat page exists. */
-const chat = {
-  title: () => t('nav.chat'),
-  mount(root) {
-    root.append(pageHeader(t('nav.chat')), el('section', { class: 'card' }, el('p', { class: 'muted' }, t('chat.placeholder'))));
-  },
-};
+import * as chat from './pages/chat.js';
 
 const PAGES = { overview, chat, models, keys, settings, optimize, log };
 const POLL_MS = 2000;
+/** A probe of the server that hangs is given up after this, so the boot and restart loops keep going. */
+const PROBE_TIMEOUT_MS = 5000;
 
 const app = {
   signedIn: false,
@@ -55,7 +50,7 @@ async function boot() {
 
   for (;;) {
     try {
-      const state = await api('state', { signInOn401: false });
+      const state = await api('state', { signInOn401: false, signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
       $('boot').hidden = true;
       setVersion(state.version);
       if (state.signed_in) enterApp(state);
@@ -210,7 +205,7 @@ async function waitForRestart(ports = {}) {
 
 async function answers() {
   try {
-    return await api('state', { signInOn401: false });
+    return await api('state', { signInOn401: false, signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
   } catch {
     return null;
   }

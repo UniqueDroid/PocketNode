@@ -13,11 +13,19 @@ import com.pocketnode.server.engine.DirectoryModelCatalog
 import com.pocketnode.server.engine.EngineConfig
 import com.pocketnode.server.engine.EngineManager
 import com.pocketnode.server.engine.FakeBackend
+import com.pocketnode.server.engine.FinishReason
+import com.pocketnode.server.engine.GenerationEvent
+import com.pocketnode.server.engine.GenerationRequest
 import com.pocketnode.server.engine.InMemoryModelCatalog
 import com.pocketnode.server.engine.InferenceBackend
 import com.pocketnode.server.engine.ModelCatalog
 import com.pocketnode.server.engine.ModelFile
+import com.pocketnode.server.engine.Role
+import com.pocketnode.server.engine.Usage
 import com.pocketnode.server.engine.litert.LiteRtLmBackend
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.security.SecureRandom
@@ -30,6 +38,8 @@ private const val FAKE_LOAD_MS = 2_000L
  * Keys live in memory: one is created per run (or taken from `POCKETNODE_API_KEY`) and printed.
  * The web admin runs at `/admin/` with the password from `POCKETNODE_ADMIN_PASSWORD`, else a random one that is printed;
  * its settings live in memory and a port change restarts the server on the new port.
+ * With `POCKETNODE_DEV_ECHO=1` the fake engine answers with the last user message (to try Markdown and HTML in the
+ * web chat) and reports the earlier messages as reused on follow-ups.
  */
 fun main() {
     val port = System.getenv("POCKETNODE_PORT")?.toIntOrNull() ?: 8080
@@ -57,7 +67,8 @@ fun main() {
                 ModelFile("fake-large", "fake-large.litertlm", 2_600L * 1024 * 1024),
             ),
         )
-        backend = FakeBackend(tokenDelayMs = 40, loadDelayMs = FAKE_LOAD_MS)
+        val fake = FakeBackend(tokenDelayMs = 40, loadDelayMs = FAKE_LOAD_MS)
+        backend = if (System.getenv("POCKETNODE_DEV_ECHO") == "1") EchoBackend(fake) else fake
         config = EngineConfig()
     }
     val engine = EngineManager(backend, catalog, config)
@@ -88,6 +99,22 @@ fun main() {
     println("Web admin: http://$host:${server.port}/admin/ (password: $password)")
     Runtime.getRuntime().addShutdownHook(Thread { server.stop() })
     Thread.currentThread().join()
+}
+
+/** Dev only: answers with the last user message in small pieces; on a follow-up the earlier messages count as reused. */
+private class EchoBackend(private val fake: FakeBackend) : InferenceBackend by fake {
+    override fun generate(request: GenerationRequest): Flow<GenerationEvent> = flow {
+        val last = request.messages.lastOrNull { it.role == Role.USER }?.text.orEmpty()
+        val pieces = Regex("""\S+\s*|\s+""").findAll(last).map { it.value }.toList()
+        for (piece in pieces) {
+            delay(40)
+            emit(GenerationEvent.Token(piece))
+        }
+        fun words(text: String) = text.split(Regex("""\s+""")).count(String::isNotBlank)
+        val prompt = request.messages.sumOf { words(it.text) }
+        val reused = if (request.messages.any { it.role == Role.ASSISTANT }) prompt - words(last) else 0
+        emit(GenerationEvent.Done(FinishReason.STOP, Usage(prompt, pieces.size, reused)))
+    }
 }
 
 /** 16 characters from an alphabet without look-alikes. */
