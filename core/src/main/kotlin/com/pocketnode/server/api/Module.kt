@@ -16,22 +16,18 @@ import com.pocketnode.server.engine.ToolCall
 import com.pocketnode.server.engine.Usage
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
-import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.install
 import io.ktor.server.application.createRouteScopedPlugin
 import io.ktor.server.http.HttpRequestLifecycle
-import io.ktor.server.plugins.cors.routing.CORS
 import io.ktor.server.plugins.statuspages.StatusPages
 import io.ktor.server.request.contentLength
 import io.ktor.server.request.header
-import io.ktor.server.request.httpMethod
 import io.ktor.server.request.receiveChannel
 import io.ktor.server.response.header
 import io.ktor.server.response.respondText
-import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.route
@@ -87,8 +83,8 @@ fun Application.pocketNodeModule(deps: ApiDeps) {
             "AdminState must hold the same key store and request log as ApiDeps"
         }
     }
-    // Read once: a change needs a server restart.
-    val cors = deps.corsEnabled()
+    // Read once: a change needs a server restart. Before everything else, so error answers carry CORS headers too.
+    if (deps.corsEnabled()) install(PublicApiCors)
     // If the client disconnects, the call is cancelled: waiting requests give up their place,
     // a running generation stops.
     install(HttpRequestLifecycle) {
@@ -113,13 +109,8 @@ fun Application.pocketNodeModule(deps: ApiDeps) {
         }
     }
     routing {
-        // CORS only for the public API; the web admin never gets CORS headers.
-        route("/health") {
-            if (cors) installCors()
-            get { call.respondHealth(deps) }
-        }
+        get("/health") { call.respondHealth(deps) }
         route("/v1") {
-            if (cors) installCors()
             // Applies to every route in this block. New routes under /v1 are therefore protected automatically.
             install(
                 createRouteScopedPlugin("PocketNodeAuth") {
@@ -164,27 +155,13 @@ private suspend fun ApplicationCall.respondHealth(deps: ApiDeps) {
     )
 }
 
-private fun Route.installCors() {
-    install(CORS) {
-        anyHost()
-        allowHeader(HttpHeaders.Authorization)
-        allowHeader(HttpHeaders.ContentType)
-        allowNonSimpleContentTypes = true
-        allowMethod(HttpMethod.Options)
-    }
-}
-
 internal fun nowSeconds(): Long = System.currentTimeMillis() / 1000
 
 /** The caller that [requireAuth] admitted; set on every `/v1` call. */
 internal val CallerAttribute = AttributeKey<Caller>("PocketNodeCaller")
 
-/**
- * Admits the caller or throws 401. Blocked keys are rejected; a key blocked mid-stream only affects later requests.
- * `OPTIONS` passes: its only route is the CORS preflight answer, which browsers send without credentials.
- */
+/** Admits the caller or throws 401. Blocked keys are rejected; a key blocked mid-stream only affects later requests. */
 private fun ApiDeps.requireAuth(call: ApplicationCall) {
-    if (call.request.httpMethod == HttpMethod.Options) return
     call.attributes.put(CallerAttribute, authenticate(call.request.header(HttpHeaders.Authorization)))
 }
 

@@ -60,6 +60,8 @@ internal fun Route.adminRoutes(deps: ApiDeps, admin: AdminDeps) {
         backend.passwordHash() != null && state.sessions.valid(request.cookies[SESSION_COOKIE, CookieEncoding.RAW])
 
     get("/") { call.respondRedirect("/admin/") }
+    // The page's relative asset URLs only resolve under "/admin/".
+    get("/admin") { call.respondRedirect("/admin/") }
     staticResources("/admin", "web/admin") {
         modify { _, call -> call.response.header(HttpHeaders.CacheControl, "no-cache") }
     }

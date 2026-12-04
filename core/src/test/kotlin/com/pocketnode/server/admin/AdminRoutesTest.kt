@@ -51,7 +51,6 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 private const val PASSWORD = "correct horse"
-private const val ADMIN_HEADER = "X-PocketNode-Admin"
 
 /** The API module with the web admin: [FakeAdminBackend], an [AdminState] sharing the fixture's keys and log. */
 private class AdminFixture(
@@ -269,6 +268,20 @@ class AdminRoutesTest {
             }
             client.post("/admin/api/login") { jsonBody("""{"password":"$PASSWORD"}""") }
                 .assertError(403, "permission_error", "csrf_check_failed")
+            val key = fixture.api.keys.create("Script")
+            client.patch("/admin/api/keys/${key.key.id}") {
+                header(HttpHeaders.Cookie, cookie)
+                jsonBody("""{"blocked":true}""")
+            }.assertError(403, "permission_error", "csrf_check_failed")
+            client.patch("/admin/api/settings") {
+                header(HttpHeaders.Cookie, cookie)
+                jsonBody("""{"port":9090}""")
+            }.assertError(403, "permission_error", "csrf_check_failed")
+            client.delete("/admin/api/keys/${key.key.id}") { header(HttpHeaders.Cookie, cookie) }
+                .assertError(403, "permission_error", "csrf_check_failed")
+            val unchanged = fixture.api.keys.list().single { it.id == key.key.id }
+            assertFalse(unchanged.blocked)
+            assertEquals(8080, fixture.backend.settings.port)
             assertTrue(fixture.backend.events.isEmpty(), fixture.backend.events.toString())
             // Reading needs no header.
             assertEquals(200, client.get("/admin/api/settings") { header(HttpHeaders.Cookie, cookie) }.status.value)
@@ -331,6 +344,16 @@ class AdminRoutesTest {
                 header(HttpHeaders.Origin, origin)
             },
             client.get("/admin/") { header(HttpHeaders.Origin, origin) },
+            client.get("/admin") { header(HttpHeaders.Origin, origin) },
+            client.get("/admin/missing.js") { header(HttpHeaders.Origin, origin) },
+            client.get("/admin/api/nope") { header(HttpHeaders.Origin, origin) },
+            client.get("/admin/api/keys") { header(HttpHeaders.Origin, origin) },
+            client.post("/admin/api/unload") {
+                header(HttpHeaders.Cookie, cookie)
+                header(HttpHeaders.Origin, origin)
+            },
+            client.options("/admin/api/status") { header(HttpHeaders.Origin, origin) },
+            client.get("/") { header(HttpHeaders.Origin, origin) },
             client.options("/admin/api/login") {
                 header(HttpHeaders.Origin, origin)
                 header(HttpHeaders.AccessControlRequestMethod, "POST")
@@ -375,6 +398,8 @@ class AdminRoutesTest {
             )
             // The new key works for /v1.
             assertEquals(200, client.get("/v1/models") { header(HttpHeaders.Authorization, "Bearer $secret") }.status.value)
+            // One counted use of the test key, so the list shows usage.
+            assertEquals(200, client.post("/v1/chat/completions") { chat() }.status.value)
 
             val listText = client.get("/admin/api/keys") { header(HttpHeaders.Cookie, cookie) }.bodyAsText()
             assertFalse(secret in listText, listText)
@@ -383,8 +408,11 @@ class AdminRoutesTest {
             assertFalse(hash in listText, listText)
             val list = ApiJson.parseToJsonElement(listText).jsonArray.map { it.jsonObject }
             assertEquals(listOf("Test key", "Open WebUI"), list.map { it.getValue("name").jsonPrimitive.content })
-            val used = list.first()
-            assertTrue("last_used_at" in used.keys || used.getValue("requests").jsonPrimitive.long == 0L)
+            val (used, unused) = list
+            assertEquals(1L, used.getValue("requests").jsonPrimitive.long)
+            assertTrue("last_used_at" in used.keys, used.toString())
+            assertEquals(0L, unused.getValue("requests").jsonPrimitive.long)
+            assertFalse("last_used_at" in unused.keys, unused.toString())
         }
     }
 
@@ -640,6 +668,10 @@ class AdminRoutesTest {
         val root = noRedirects.get("/")
         assertEquals(302, root.status.value)
         assertEquals("/admin/", root.headers[HttpHeaders.Location])
+        // Without the slash, relative asset URLs of the page would resolve against "/".
+        val bare = noRedirects.get("/admin")
+        assertEquals(302, bare.status.value)
+        assertEquals("/admin/", bare.headers[HttpHeaders.Location])
         for (path in listOf("/admin/", "/admin/index.html")) {
             val page = client.get(path)
             assertEquals(200, page.status.value, path)
