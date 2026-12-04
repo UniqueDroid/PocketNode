@@ -138,13 +138,13 @@ class ApiKeyStore(
         }
         val internal = MessageDigest.isEqual(hash, internalHash.toByteArray(Charsets.UTF_8))
         return found?.let { synchronized(viewLock) { merged(it) } } ?: if (internal) {
-            ApiKey("internal", "App test chat", internalHash, internalSecret.take(7), 0)
+            ApiKey(INTERNAL_ID, "App test chat", internalHash, internalSecret.take(7), 0)
         } else {
             null
         }
     }
 
-    /** Counts one request in memory; cheap and thread-safe. Unknown ids (including "internal") are ignored. */
+    /** Counts one request in memory; cheap and thread-safe. Unknown ids (including [INTERNAL_ID]) are ignored. */
     fun recordUse(id: String) {
         if (keys.none { it.id == id }) return
         val now = clock()
@@ -215,5 +215,10 @@ class ApiKeyStore(
     private fun randomHex(chars: Int): String {
         val bytes = ByteArray((chars + 1) / 2).also(random::nextBytes)
         return bytes.joinToString("") { "%02x".format(it) }.take(chars)
+    }
+
+    companion object {
+        /** Id of the synthetic key [authenticate] returns for [internalSecret]. */
+        const val INTERNAL_ID = "internal"
     }
 }

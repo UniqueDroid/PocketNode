@@ -494,6 +494,31 @@ class ModuleTest {
     }
 
     @Test
+    fun `an unknown key gets the same 401 as a blocked key`() {
+        val fixture = ApiFixture()
+        fixture.run {
+            val blocked = fixture.keys.create("Blocked")
+            fixture.keys.setBlocked(blocked.key.id, true)
+            val unknown = "pn_" + "0".repeat(32)
+            val requests = listOf<suspend (String) -> io.ktor.client.statement.HttpResponse>(
+                { key -> client.get("/v1/models") { auth(key) } },
+                { key -> client.post("/v1/chat/completions") { chat(key = key) } },
+            )
+            for (send in requests) {
+                val a = send(blocked.secret)
+                val b = send(unknown)
+                assertEquals(401, a.status.value)
+                assertEquals(a.status, b.status)
+                assertEquals(a.bodyAsText(), b.bodyAsText())
+                fun headers(r: io.ktor.client.statement.HttpResponse) =
+                    r.headers.entries().filter { it.key != HttpHeaders.Date }.associate { it.key to it.value }
+                assertEquals(headers(a), headers(b))
+                assertEquals("Bearer", a.headers[HttpHeaders.WWWAuthenticate])
+            }
+        }
+    }
+
+    @Test
     fun `v1 with auth disabled accepts no header`() {
         val fixture = ApiFixture(authDisabled = true)
         fixture.run {

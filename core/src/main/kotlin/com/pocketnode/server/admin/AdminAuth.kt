@@ -107,7 +107,8 @@ class SessionStore(
 /**
  * Sign-in throttle. The n-th failure of one IP (n >= 5) locks that IP for 60 s * 2^(n - 5), at most 30 min,
  * counted from that failure; a success forgets the IP. Independently, more than 30 failures within the last
- * 60 s from any IPs lock every IP until the window is down to 30. Thread-safe.
+ * 60 s from any IPs lock every IP until the window is down to 30. An IP whose lock ended more than 30 min ago
+ * is forgotten and starts again from zero. Thread-safe.
  */
 class LoginThrottle(private val clock: () -> Long = System::currentTimeMillis) {
     private class Entry(var failures: Int = 0, var lockedUntil: Long = 0)
@@ -126,6 +127,8 @@ class LoginThrottle(private val clock: () -> Long = System::currentTimeMillis) {
     @Synchronized
     fun failure(ip: String) {
         val now = clock()
+        // Locks that ended more than MAX_LOCK_MS ago are forgotten, so the map does not grow without bound.
+        perIp.values.removeAll { it.failures >= LOCK_AFTER && it.lockedUntil + MAX_LOCK_MS <= now }
         window.addLast(now)
         val entry = perIp.getOrPut(ip) { Entry() }
         if (entry.failures < Int.MAX_VALUE) entry.failures++
@@ -140,6 +143,10 @@ class LoginThrottle(private val clock: () -> Long = System::currentTimeMillis) {
     fun success(ip: String) {
         perIp.remove(ip)
     }
+
+    /** Number of IPs the throttle currently remembers. */
+    @Synchronized
+    internal fun trackedIps(): Int = perIp.size
 
     private fun prune(now: Long) {
         while (window.isNotEmpty() && window.first() <= now - WINDOW_MS) window.removeFirst()

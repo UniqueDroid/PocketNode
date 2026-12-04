@@ -130,12 +130,13 @@ class ApiKeyStoreTest {
         store.create("Laptop")
         val internal = store.authenticate(store.internalSecret)
         assertNotNull(internal)
-        assertEquals("internal", internal.id)
+        assertEquals(ApiKeyStore.INTERNAL_ID, internal.id)
+        assertEquals("internal", ApiKeyStore.INTERNAL_ID)
         assertEquals("App test chat", internal.name)
         assertEquals(1, store.activeCount()) // internal secret is not a counted key
-        assertTrue(store.list().none { it.id == "internal" })
+        assertTrue(store.list().none { it.id == ApiKeyStore.INTERNAL_ID })
         assertFalse(Json.encodeToString(persistence.saved).contains(store.internalSecret))
-        store.recordUse("internal") // ignored, must not fail or create entries
+        store.recordUse(ApiKeyStore.INTERNAL_ID) // ignored, must not fail or create entries
         store.flushUsage()
         assertFalse(Json.encodeToString(persistence.saved).contains("internal"))
         assertNotEquals(store.internalSecret, newStore().internalSecret)

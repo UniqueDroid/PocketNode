@@ -1,10 +1,12 @@
 package com.pocketnode.server.api
 
+import com.pocketnode.server.admin.AdminDeps
 import com.pocketnode.server.admin.ApiKeyStore
 import com.pocketnode.server.admin.Caller
 import com.pocketnode.server.admin.CallerKind
 import com.pocketnode.server.admin.RequestLog
 import com.pocketnode.server.admin.RequestRecord
+import com.pocketnode.server.admin.adminRoutes
 import com.pocketnode.server.engine.EngineManager
 import com.pocketnode.server.engine.FinishReason
 import com.pocketnode.server.engine.GenerationEvent
@@ -25,9 +27,11 @@ import io.ktor.server.plugins.cors.routing.CORS
 import io.ktor.server.plugins.statuspages.StatusPages
 import io.ktor.server.request.contentLength
 import io.ktor.server.request.header
+import io.ktor.server.request.httpMethod
 import io.ktor.server.request.receiveChannel
 import io.ktor.server.response.header
 import io.ktor.server.response.respondText
+import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.route
@@ -67,21 +71,24 @@ class ApiDeps(
     val batteryC: () -> Double? = { null },
     /** Current heat guard action for `/health`: `admit`, `reject_new` or `abort_running`. */
     val heat: () -> String = { "admit" },
+    /**
+     * The web admin (`/`, `/admin/…`, `/admin/api/…`); null leaves it out. Its [AdminDeps.state] must hold the
+     * same [keys] and [requests] as this object.
+     */
+    val admin: AdminDeps? = null,
 )
 
 /** Largest allowed request in bytes. */
 const val MAX_BODY_BYTES: Long = 4L * 1024 * 1024
 
 fun Application.pocketNodeModule(deps: ApiDeps) {
-    if (deps.corsEnabled()) {
-        install(CORS) {
-            anyHost()
-            allowHeader(HttpHeaders.Authorization)
-            allowHeader(HttpHeaders.ContentType)
-            allowNonSimpleContentTypes = true
-            allowMethod(HttpMethod.Options)
+    deps.admin?.state?.let { state ->
+        require(state.requests === deps.requests && (deps.keys == null || deps.keys === state.keys)) {
+            "AdminState must hold the same key store and request log as ApiDeps"
         }
     }
+    // Read once: a change needs a server restart.
+    val cors = deps.corsEnabled()
     // If the client disconnects, the call is cancelled: waiting requests give up their place,
     // a running generation stops.
     install(HttpRequestLifecycle) {
@@ -106,32 +113,13 @@ fun Application.pocketNodeModule(deps: ApiDeps) {
         }
     }
     routing {
-        get("/health") {
-            val state = deps.engine.state.value
-            val status = when {
-                // During a measurement requests are rejected; loaded models belong to the measurement.
-                state.optimizing -> "unavailable"
-                state.loading != null -> "loading"
-                state.loaded != null -> "ok"
-                else -> "no_model"
-            }
-            call.respondJson(
-                ApiJson.encodeToString(
-                    HealthResponse(
-                        status = status,
-                        model = state.loaded?.id ?: state.loading,
-                        accelerator = state.loaded?.accelerator?.name?.lowercase(),
-                        queue = state.waiting,
-                        thermal = deps.thermal(),
-                        batteryC = deps.batteryC(),
-                        heat = deps.heat(),
-                        version = deps.version,
-                        profile = if (state.optimizing) "optimizing" else deps.profile(),
-                    ),
-                ),
-            )
+        // CORS only for the public API; the web admin never gets CORS headers.
+        route("/health") {
+            if (cors) installCors()
+            get { call.respondHealth(deps) }
         }
         route("/v1") {
+            if (cors) installCors()
             // Applies to every route in this block. New routes under /v1 are therefore protected automatically.
             install(
                 createRouteScopedPlugin("PocketNodeAuth") {
@@ -146,6 +134,43 @@ fun Application.pocketNodeModule(deps: ApiDeps) {
                 call.handleChatCompletion(deps, call.attributes[CallerAttribute])
             }
         }
+        deps.admin?.let { adminRoutes(deps, it) }
+    }
+}
+
+private suspend fun ApplicationCall.respondHealth(deps: ApiDeps) {
+    val state = deps.engine.state.value
+    val status = when {
+        // During a measurement requests are rejected; loaded models belong to the measurement.
+        state.optimizing -> "unavailable"
+        state.loading != null -> "loading"
+        state.loaded != null -> "ok"
+        else -> "no_model"
+    }
+    respondJson(
+        ApiJson.encodeToString(
+            HealthResponse(
+                status = status,
+                model = state.loaded?.id ?: state.loading,
+                accelerator = state.loaded?.accelerator?.name?.lowercase(),
+                queue = state.waiting,
+                thermal = deps.thermal(),
+                batteryC = deps.batteryC(),
+                heat = deps.heat(),
+                version = deps.version,
+                profile = if (state.optimizing) "optimizing" else deps.profile(),
+            ),
+        ),
+    )
+}
+
+private fun Route.installCors() {
+    install(CORS) {
+        anyHost()
+        allowHeader(HttpHeaders.Authorization)
+        allowHeader(HttpHeaders.ContentType)
+        allowNonSimpleContentTypes = true
+        allowMethod(HttpMethod.Options)
     }
 }
 
@@ -154,8 +179,12 @@ internal fun nowSeconds(): Long = System.currentTimeMillis() / 1000
 /** The caller that [requireAuth] admitted; set on every `/v1` call. */
 internal val CallerAttribute = AttributeKey<Caller>("PocketNodeCaller")
 
-/** Admits the caller or throws 401. Blocked keys are rejected; a key blocked mid-stream only affects later requests. */
+/**
+ * Admits the caller or throws 401. Blocked keys are rejected; a key blocked mid-stream only affects later requests.
+ * `OPTIONS` passes: its only route is the CORS preflight answer, which browsers send without credentials.
+ */
 private fun ApiDeps.requireAuth(call: ApplicationCall) {
+    if (call.request.httpMethod == HttpMethod.Options) return
     call.attributes.put(CallerAttribute, authenticate(call.request.header(HttpHeaders.Authorization)))
 }
 
@@ -168,11 +197,8 @@ private fun ApiDeps.authenticate(header: String?): Caller {
     }
     if (authDisabled()) return Caller(CallerKind.OPEN, null, null)
     val key = bearerToken(header)?.let(store::authenticate) ?: rejected()
-    return if (key.id == INTERNAL_KEY_ID) Caller(CallerKind.APP_TEST, null, null) else Caller(CallerKind.KEY, key.id, key.name)
+    return if (key.id == ApiKeyStore.INTERNAL_ID) Caller(CallerKind.APP_TEST, null, null) else Caller(CallerKind.KEY, key.id, key.name)
 }
-
-/** Id of the synthetic key [ApiKeyStore.authenticate] returns for [ApiKeyStore.internalSecret]. */
-private const val INTERNAL_KEY_ID = "internal"
 
 /**
  * Answers `POST /v1/chat/completions` for an already admitted [caller] and records one [RequestRecord]
@@ -288,7 +314,7 @@ private suspend fun ApplicationCall.respondChatCompletion(deps: ApiDeps, complet
 }
 
 /** Reads the body as text and aborts with 413 if it exceeds [MAX_BODY_BYTES]. */
-private suspend fun ApplicationCall.readLimitedBody(): String {
+internal suspend fun ApplicationCall.readLimitedBody(): String {
     fun tooLarge(): Nothing = throw ApiError(
         413, "invalid_request_error", "request_too_large", "The request is larger than ${MAX_BODY_BYTES / (1024 * 1024)} MiB",
     )

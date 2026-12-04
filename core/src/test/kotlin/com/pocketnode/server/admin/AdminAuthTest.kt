@@ -181,6 +181,32 @@ class AdminAuthTest {
     }
 
     @Test
+    fun `an ip whose lock ended more than 30 min ago is forgotten`() {
+        var now = 0L
+        val throttle = LoginThrottle(clock = { now })
+        repeat(5) { throttle.failure("1.1.1.1") } // locked until 60 s
+        repeat(4) { throttle.failure("2.2.2.2") } // never locked: kept
+        now = 60_000L + 1_800_000L - 1
+        throttle.failure("3.3.3.3")
+        assertEquals(3, throttle.trackedIps())
+        now += 1
+        throttle.failure("3.3.3.3")
+        assertEquals(2, throttle.trackedIps(), "1.1.1.1 is pruned")
+        throttle.failure("1.1.1.1")
+        assertEquals(0L, throttle.lockedForMs("1.1.1.1"), "its count started again from one")
+    }
+
+    @Test
+    fun `an ip whose lock ended less than 30 min ago keeps its count`() {
+        var now = 0L
+        val throttle = LoginThrottle(clock = { now })
+        repeat(5) { throttle.failure("1.1.1.1") }
+        now = 60_000L + 1_800_000L - 1
+        throttle.failure("1.1.1.1") // 6th
+        assertEquals(120_000L, throttle.lockedForMs("1.1.1.1"))
+    }
+
+    @Test
     fun `more than 30 failures in 60 s from many ips lock everyone until the window passes`() {
         var now = 1_000_000L
         val throttle = LoginThrottle(clock = { now })
