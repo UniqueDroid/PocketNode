@@ -3,6 +3,7 @@ package com.pocketnode.server.profile
 import com.pocketnode.server.engine.Accelerator
 import com.pocketnode.server.engine.ChatMessage
 import com.pocketnode.server.engine.EngineManager
+import com.pocketnode.server.engine.EngineOptions
 import com.pocketnode.server.engine.GenerationEvent
 import com.pocketnode.server.engine.GenerationRequest
 import com.pocketnode.server.engine.InferenceBackend
@@ -67,7 +68,10 @@ private val BENCHMARK_REQUEST = GenerationRequest(
 /** Fallback when the backend reports no input token count: words of the benchmark prompt. */
 private val ESTIMATED_PROMPT_TOKENS = BENCHMARK_PROMPT.split(Regex("\\s+")).count(String::isNotBlank)
 
-/** Progress: candidate [index] (starting at 1) of [total]. */
+/**
+ * Progress: candidate [index] (starting at 1) of [total]. During the candidate pass [total] includes the refinements a
+ * winner could get; once the winner is known it is exact.
+ */
 data class OptimizationProgress(val index: Int, val total: Int, val candidate: Candidate)
 
 /** Outcome of [EngineOptimizer.optimize]. A cancellation by the user is a CancellationException. */
@@ -84,8 +88,10 @@ sealed interface OptimizationResult {
 
 /**
  * Measures every candidate for a model one after another (load, warm-up run, measurement run, unload)
- * and picks the winner with [pickWinner]. Runs entirely inside [EngineManager.exclusive];
- * requests are rejected in the meantime.
+ * and picks the winner with [pickWinner]. Then refines the winner: measured once more with speculative decoding, and
+ * a CPU winner also with YNNPACK on top of what was kept so far. An option is kept only if [optionPaysOff]; an option
+ * the model or device does not support is recorded as [CandidateOutcome.UNAVAILABLE] and changes nothing.
+ * Runs entirely inside [EngineManager.exclusive]; requests are rejected in the meantime.
  */
 class EngineOptimizer(
     private val engine: EngineManager,
@@ -107,6 +113,9 @@ class EngineOptimizer(
     /** Result of a candidate plus memory growth on load, if measured. */
     private class Measured(val result: CandidateResult, val growthBytes: Long?)
 
+    /** Refinement outcome: the measured rows and the options kept on top of the plain winner. */
+    private class Refinement(val rows: List<Measured>, val kept: EngineOptions)
+
     /** Rates of a measurement run; `null` if they could not be determined. */
     private class Rates(val prefillTps: Double?, val decodeTps: Double?, val tokens: Int)
 
@@ -122,25 +131,71 @@ class EngineOptimizer(
     ): OptimizationResult = engine.exclusive { backend ->
         // Use only the backend passed in: the engine's lock is not reentrant.
         val measured = mutableListOf<Measured>()
+        // Speculative decoding for any winner, YNNPACK only for a CPU winner.
+        val planned = candidates.size + 1 + (if (candidates.any { it.accelerator == Accelerator.CPU }) 1 else 0)
         for ((i, candidate) in candidates.withIndex()) {
-            onProgress(OptimizationProgress(i + 1, candidates.size, candidate))
+            onProgress(OptimizationProgress(i + 1, planned, candidate))
             if (!awaitCoolDown()) return@exclusive OptimizationResult.TooWarm(measured.map { it.result } + unavailable)
             measured += measure(backend, model, candidate)
         }
-        val factor = measured.filter { it.result.outcome == CandidateOutcome.OK }
-            .mapNotNull { it.growthBytes }
-            .maxOfOrNull { memoryFactor(it, model.sizeBytes) }
-            ?: DEFAULT_MEMORY_FACTOR
-        val results = measured.map { it.result } + unavailable
+        val plain = pickWinner(measured.map { it.result }, DEFAULT_MEMORY_FACTOR)
+        val refinement = plain?.let { refine(backend, model, it, measured, onProgress) } ?: Refinement(emptyList(), EngineOptions())
+        // Memory share: every successful plain candidate (any of them may be forced in the settings) and the row of the
+        // kept options (they may need more memory, e.g. a drafter). Options that were not kept are never loaded.
+        val counted = measured.filter { it.result.outcome == CandidateOutcome.OK } +
+            refinement.rows.filter { it.result.outcome == CandidateOutcome.OK && refinement.kept.any && it.result.options == refinement.kept }
+        val factor = counted.mapNotNull { it.growthBytes }.maxOfOrNull { memoryFactor(it, model.sizeBytes) } ?: DEFAULT_MEMORY_FACTOR
+        val results = measured.map { it.result } + refinement.rows.map { it.result } + unavailable
         val measurement = ModelMeasurement(
             modelName = File(model.path).name,
             sizeBytes = model.sizeBytes,
             measuredOn = today(),
             litertlmVersion = litertlmVersion,
-            choice = pickWinner(results, factor),
+            choice = plain?.copy(memoryFactor = factor)?.withOptions(refinement.kept),
             candidates = results,
         )
         if (measurement.choice != null) OptimizationResult.Done(measurement) else OptimizationResult.AllFailed(measurement)
+    }
+
+    /**
+     * Measures the [winner] again with engine options: speculative decoding, then (CPU only) YNNPACK on top of what was
+     * kept. Each step is compared with the best so far, starting with the plain winner's row in [measured]. Waits for
+     * the device to cool down before each step like before a candidate; if it does not, the remaining steps are skipped
+     * (not measured is not unavailable) and the options kept so far stay.
+     */
+    private suspend fun refine(
+        backend: InferenceBackend,
+        model: ModelFile,
+        winner: EngineChoice,
+        measured: List<Measured>,
+        onProgress: (OptimizationProgress) -> Unit,
+    ): Refinement {
+        val plainRow = measured.map { it.result }.firstOrNull {
+            it.outcome == CandidateOutcome.OK && it.accelerator == winner.accelerator &&
+                (it.accelerator != Accelerator.CPU || it.cpuThreads == winner.cpuThreads)
+        } ?: return Refinement(emptyList(), EngineOptions())
+        val steps = buildList<(EngineOptions) -> EngineOptions> {
+            add { it.copy(speculativeDecoding = true) }
+            if (winner.accelerator == Accelerator.CPU) add { it.copy(ynnpack = true) }
+        }
+        var best = plainRow
+        var kept = EngineOptions()
+        val rows = mutableListOf<Measured>()
+        for ((i, step) in steps.withIndex()) {
+            val candidate = Candidate(winner.accelerator, winner.cpuThreads, step(kept))
+            onProgress(OptimizationProgress(measured.size + i + 1, measured.size + steps.size, candidate))
+            if (!awaitCoolDown()) break
+            val row = measure(backend, model, candidate).let { m ->
+                // A load or run that fails with the option means the model or device does not support it.
+                if (m.result.outcome == CandidateOutcome.FAILED) Measured(m.result.copy(outcome = CandidateOutcome.UNAVAILABLE), null) else m
+            }
+            rows += row
+            if (optionPaysOff(best, row.result)) {
+                best = row.result
+                kept = candidate.options
+            }
+        }
+        return Refinement(rows, kept)
     }
 
     /**
@@ -168,14 +223,14 @@ class EngineOptimizer(
         val required = requiredMemoryBytes(model)
         if (freeBefore != null && required > freeBefore) {
             val error = CandidateErrors.insufficientMemory(required / MIB, freeBefore / MIB)
-            return Measured(CandidateResult(candidate.accelerator, threads, CandidateOutcome.OUT_OF_MEMORY, error = error), null)
+            return Measured(CandidateResult(candidate.accelerator, threads, CandidateOutcome.OUT_OF_MEMORY, error = error).with(candidate.options), null)
         }
 
         var loadMs: Long? = null
         var growth: Long? = null
         val measured = try {
             val start = nanoTime()
-            backend.load(model, candidate.accelerator, candidate.cpuThreads, strict = true)
+            backend.load(model, candidate.accelerator, candidate.cpuThreads, strict = true, options = candidate.options)
             loadMs = (nanoTime() - start) / NANOS_PER_MS
             val freeAfterLoad = availableMemoryBytes()
             growth = growthOf(freeBefore, freeAfterLoad, null)
@@ -188,7 +243,7 @@ class EngineOptimizer(
                     CandidateResult(
                         candidate.accelerator, threads, CandidateOutcome.OK,
                         loadMs = loadMs, prefillTps = rates.prefillTps, decodeTps = rates.decodeTps, memoryMb = growth.toMb(),
-                    ),
+                    ).with(candidate.options),
                     growth,
                 )
             } else {
@@ -234,7 +289,8 @@ class EngineOptimizer(
     }
 
     private fun failed(candidate: Candidate, threads: Int?, loadMs: Long?, growth: Long?, error: String) = Measured(
-        CandidateResult(candidate.accelerator, threads, CandidateOutcome.FAILED, loadMs = loadMs, memoryMb = growth.toMb(), error = error),
+        CandidateResult(candidate.accelerator, threads, CandidateOutcome.FAILED, loadMs = loadMs, memoryMb = growth.toMb(), error = error)
+            .with(candidate.options),
         null,
     )
 
@@ -279,6 +335,9 @@ class EngineOptimizer(
         }
     }
 }
+
+private fun CandidateResult.with(options: EngineOptions) =
+    copy(speculativeDecoding = options.speculativeDecoding, ynnpack = options.ynnpack)
 
 private fun Long?.toMb(): Long? = this?.let { it.coerceAtLeast(0) / MIB }
 

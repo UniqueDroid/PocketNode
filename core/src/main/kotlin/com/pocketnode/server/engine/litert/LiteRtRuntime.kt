@@ -14,11 +14,14 @@ import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.ModelInfo
 import com.google.ai.edge.litertlm.OpenApiTool
 import com.google.ai.edge.litertlm.SamplerConfig
+import com.google.ai.edge.litertlm.SpeculativeDecodingConfig
+import com.google.ai.edge.litertlm.SpeculativeDecodingMode
 import com.google.ai.edge.litertlm.ToolChoice
 import com.google.ai.edge.litertlm.tool
 import com.pocketnode.server.api.ServerLog
 import com.pocketnode.server.engine.Accelerator
 import com.pocketnode.server.engine.EngineException
+import com.pocketnode.server.engine.EngineOptions
 import com.pocketnode.server.engine.ToolCall
 import com.pocketnode.server.engine.ToolChoiceSpec
 import com.pocketnode.server.engine.ToolSpec
@@ -32,7 +35,7 @@ import com.google.ai.edge.litertlm.ToolCall as LtToolCall
 interface LiteRtRuntime {
     /**
      * Loads the model. Blocks and throws on errors. [npuLibraryDir] is the directory with the vendor's NPU libraries.
-     * [log] receives problems the session notices on its own.
+     * [log] receives problems the session notices on its own. [options] apply to this engine only.
      */
     fun open(
         modelPath: String,
@@ -42,6 +45,7 @@ interface LiteRtRuntime {
         maxTokens: Int?,
         npuLibraryDir: String? = null,
         log: ServerLog = ServerLog.Stderr,
+        options: EngineOptions = EngineOptions(),
     ): LiteRtSession
 }
 
@@ -89,6 +93,7 @@ object RealLiteRtRuntime : LiteRtRuntime {
         maxTokens: Int?,
         npuLibraryDir: String?,
         log: ServerLog,
+        options: EngineOptions,
     ): LiteRtSession {
         // Without this switch the engine reports no token counts (checked with 0.20.0).
         ExperimentalFlags.enableBenchmark = true
@@ -101,10 +106,21 @@ object RealLiteRtRuntime : LiteRtRuntime {
         }
         val modelContext = runCatching { ModelInfo.from(modelPath).use { it.maxContextTokens() } }.getOrDefault(0)
         val engine = Engine(
-            EngineConfig(modelPath = modelPath, backend = backend, maxNumTokens = maxTokens, cacheDir = cacheDir),
+            EngineConfig(
+                modelPath = modelPath,
+                backend = backend,
+                maxNumTokens = maxTokens,
+                cacheDir = cacheDir,
+                // Off means "not set" (library default), exactly as before the option existed.
+                speculativeDecodingConfig = if (options.speculativeDecoding) SpeculativeDecodingConfig(SpeculativeDecodingMode.ON) else null,
+            ),
         )
+        // YNNPACK has no EngineConfig field, only a process-global flag that initialize() reads when it creates the native
+        // engine. It is set just for this creation and restored afterwards, so a later plain load is not affected.
+        // Loads never overlap: the backend runs them on its single-threaded dispatcher.
+        val ynnpack = options.ynnpack && accelerator == Accelerator.CPU
         try {
-            engine.initialize()
+            withFlagSet(YNNPACK_FLAG, ynnpack) { engine.initialize() }
         } catch (e: Throwable) {
             runCatching { engine.close() }
             throw e
@@ -200,6 +216,30 @@ private class RealConversation(
         conversation.close()
     }
 }
+
+/**
+ * A process-global, nullable LiteRT-LM switch such as `ExperimentalFlags.enableYnnpack` (`null` = library default).
+ * Abstracted so the scoping in [withFlagSet] can be tested without the engine.
+ */
+internal class GlobalFlag(val read: () -> Boolean?, val write: (Boolean?) -> Unit)
+
+/**
+ * Runs [block] with [flag] set to `true` if [enabled], and restores the value it had before afterwards, also when
+ * [block] throws. Without [enabled] the flag is not touched.
+ */
+internal fun <T> withFlagSet(flag: GlobalFlag, enabled: Boolean, block: () -> T): T {
+    if (!enabled) return block()
+    val previous = flag.read()
+    flag.write(true)
+    try {
+        return block()
+    } finally {
+        flag.write(previous)
+    }
+}
+
+@OptIn(ExperimentalApi::class)
+private val YNNPACK_FLAG = GlobalFlag(read = { ExperimentalFlags.enableYnnpack }, write = { ExperimentalFlags.enableYnnpack = it })
 
 /** Translates the pure message description into a LiteRT-LM message. */
 internal fun LiteRtMessageSpec.toLiteRt(): Message = when (kind) {

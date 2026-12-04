@@ -3,6 +3,7 @@ package com.pocketnode.server.profile
 import com.pocketnode.server.api.ServerLog
 import com.pocketnode.server.engine.Accelerator
 import com.pocketnode.server.engine.EngineManager
+import com.pocketnode.server.engine.EngineOptions
 import com.pocketnode.server.engine.ModelFile
 import com.pocketnode.server.hardware.DEFAULT_MEMORY_FACTOR
 import com.pocketnode.server.hardware.HeatReading
@@ -128,7 +129,8 @@ class ProfileCoordinator(
     /**
      * Engine setting for [file]. "Automatic" follows the profile (without a profile `null`, i.e. the
      * behaviour without profiles). "GPU" and "CPU" only override the compute unit; threads and
-     * memory share still come from the profile.
+     * memory share still come from the profile. The profile's engine options stay only on the accelerator
+     * they were measured with.
      */
     fun choiceFor(file: ModelFile, preference: AcceleratorPreference): EngineChoice? {
         val choice = active(file).choice
@@ -141,7 +143,7 @@ class ProfileCoordinator(
             accelerator,
             choice?.cpuThreads ?: recommendedThreads(),
             choice?.memoryFactor ?: DEFAULT_MEMORY_FACTOR,
-        )
+        ).withOptions(choice?.takeIf { it.accelerator == accelerator }?.options ?: EngineOptions())
     }
 
     /**

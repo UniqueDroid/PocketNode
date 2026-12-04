@@ -93,10 +93,14 @@ class MemoryDiagnosisPrefs : DiagnosisPrefs {
     override var testToolEnabled = false
 }
 
-/** Whether [candidate] is the chosen setting [choice] (for the CPU the thread count counts too). */
+/**
+ * Whether [candidate] is the chosen setting [choice] (for the CPU the thread count counts too). With engine options
+ * kept, the winner is the refinement row measured with exactly those options, not the plain row.
+ */
 fun isWinner(candidate: CandidateResult, choice: EngineChoice?): Boolean =
     choice != null && candidate.accelerator == choice.accelerator &&
-        (candidate.accelerator != Accelerator.CPU || candidate.cpuThreads == choice.cpuThreads)
+        (candidate.accelerator != Accelerator.CPU || candidate.cpuThreads == choice.cpuThreads) &&
+        candidate.options == choice.options
 
 /**
  * State of the diagnosis: test chat, engine optimization and NPU libraries. Lives in the ViewModel

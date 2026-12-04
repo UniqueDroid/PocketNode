@@ -5,6 +5,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import com.pocketnode.server.R
 import com.pocketnode.server.engine.Accelerator
+import com.pocketnode.server.engine.EngineOptions
 import com.pocketnode.server.profile.CandidateErrors
 import com.pocketnode.server.profile.CandidateOutcome
 import com.pocketnode.server.profile.CandidateResult
@@ -78,14 +79,30 @@ fun candidateErrorText(detail: CandidateErrorDetail): String = when (detail) {
     is CandidateErrorDetail.Raw -> detail.text
 }
 
-/** "GPU", "NPU" or "CPU · threads: 4". */
+/** "GPU", "NPU" or "CPU · threads: 4"; with engine options e.g. "CPU · threads: 4 + speculative decoding + YNNPACK". */
 @Composable
-fun candidateLabel(accelerator: Accelerator, cpuThreads: Int?): String =
-    if (accelerator == Accelerator.CPU && cpuThreads != null) stringResource(R.string.opt_candidate_cpu, cpuThreads)
+fun candidateLabel(accelerator: Accelerator, cpuThreads: Int?, options: EngineOptions = EngineOptions()): String {
+    val base = if (accelerator == Accelerator.CPU && cpuThreads != null) stringResource(R.string.opt_candidate_cpu, cpuThreads)
     else accelerator.name
+    return candidateOptionTexts(options).fold(base) { label, option ->
+        stringResource(R.string.opt_candidate_with_options, label, stringResource(option))
+    }
+}
 
 @Composable
-fun candidateLabel(result: CandidateResult): String = candidateLabel(result.accelerator, result.cpuThreads)
+fun candidateLabel(result: CandidateResult): String = candidateLabel(result.accelerator, result.cpuThreads, result.options)
+
+/** Names of the engine options a candidate was measured with, in a fixed order: speculative decoding, YNNPACK. */
+fun candidateOptionTexts(options: EngineOptions): List<Int> = listOfNotNull(
+    R.string.opt_candidate_speculative.takeIf { options.speculativeDecoding },
+    R.string.opt_candidate_ynnpack.takeIf { options.ynnpack },
+)
+
+/** "Speculative decoding on", "YNNPACK on" for the engine options the winner keeps; empty without options. */
+fun winnerOptionTexts(choice: EngineChoice): List<Int> = listOfNotNull(
+    R.string.opt_winner_speculative_on.takeIf { choice.speculativeDecoding },
+    R.string.opt_winner_ynnpack_on.takeIf { choice.ynnpack },
+)
 
 /** "Winner: CPU, threads: 4, memory factor 0.80". */
 @Composable

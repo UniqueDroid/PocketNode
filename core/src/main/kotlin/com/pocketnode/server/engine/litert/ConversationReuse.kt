@@ -10,10 +10,12 @@ import kotlinx.serialization.json.JsonObject
 /**
  * Everything of a conversation's set-up that must be equal for a kept LiteRT-LM conversation to be reused.
  *
- * Invariant: the model id and the engine options are deliberately not part of the key. A kept conversation belongs to
- * the loaded session, and every change of model or engine options goes through `LiteRtLmBackend.load` (or `unload`),
- * which calls `closeSession` and closes the kept conversation first: model switch, option change, idle unload,
- * optimization (`EngineManager.exclusive`). Any new way to change the model or its options must keep that path.
+ * Invariant: the model id and the engine options (speculative decoding, YNNPACK) are deliberately not part of the key.
+ * A kept conversation belongs to the loaded session, and every change of model or engine options goes through
+ * `LiteRtLmBackend.load` (or `unload`), which calls `closeSession` and closes the kept conversation first: model switch,
+ * option change, idle unload, optimization (`EngineManager.exclusive`). Engine options are only ever passed as
+ * `InferenceBackend.load(…, options)`; nothing changes them on a loaded engine. Any new way to change the model or its
+ * options must keep that path.
  */
 data class ReuseKey(
     val systemInstruction: String?,

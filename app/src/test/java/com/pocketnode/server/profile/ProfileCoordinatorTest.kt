@@ -3,6 +3,7 @@ package com.pocketnode.server.profile
 import com.pocketnode.server.api.ServerLog
 import com.pocketnode.server.engine.Accelerator
 import com.pocketnode.server.engine.EngineManager
+import com.pocketnode.server.engine.EngineOptions
 import com.pocketnode.server.engine.FakeBackend
 import com.pocketnode.server.engine.InMemoryModelCatalog
 import com.pocketnode.server.engine.ModelFile
@@ -168,6 +169,37 @@ class ProfileCoordinatorTest {
         assertEquals(EngineChoice(Accelerator.GPU, 6, 1.5), coordinator.choiceFor(model, AcceleratorPreference.GPU))
         assertEquals(EngineChoice(Accelerator.CPU, 6, 1.5), coordinator.choiceFor(model, AcceleratorPreference.CPU))
         assertEquals(EngineChoice(Accelerator.CPU, 6, 1.5), coordinator.choiceFor(model, AcceleratorPreference.AUTO))
+    }
+
+    @Test
+    fun `a measured choice applies its options, a forced other accelerator drops them`() {
+        val withOptions = EngineChoice(Accelerator.CPU, 6, 1.5, speculativeDecoding = true, ynnpack = true)
+        val measured = ModelMeasurement("gemma.litertlm", 1000, "2026-11-01", "0.20.0", withOptions, emptyList())
+        val profile = bundledProfile(EngineChoice(Accelerator.GPU, 4, 1.2)).copy(
+            tasks = mapOf(TASK_CHAT to TaskProfile(EngineChoice(Accelerator.GPU, 4, 1.2), listOf(measured))),
+        )
+        val coordinator = coordinator(store(listOf(profile)))
+        assertEquals(withOptions, coordinator.choiceFor(model, AcceleratorPreference.AUTO))
+        // Forcing the accelerator the options were measured on keeps them; another one was never measured with them.
+        assertEquals(withOptions, coordinator.choiceFor(model, AcceleratorPreference.CPU))
+        assertEquals(EngineChoice(Accelerator.GPU, 6, 1.5), coordinator.choiceFor(model, AcceleratorPreference.GPU))
+    }
+
+    @Test
+    fun `a profile chosen with speculative decoding is applied on load`() = runBlocking {
+        val coordinator = coordinator()
+        // Real time: plain 20 ms per token, speculative decoding 5 ms (kept), YNNPACK on top 20 ms (not kept).
+        val measuring = FakeBackend(tokenDelayMs = 20, tokenDelayMsWithOptions = { _, o -> if (o.ynnpack) 20L else if (o.speculativeDecoding) 5L else null })
+        val result = coordinator.optimize(coordinator.optimizerFor(engine(measuring)), model, automatic = false)
+        val measurement = assertIs<OptimizationResult.Done>(result).measurement
+        assertEquals(EngineOptions(speculativeDecoding = true), measurement.choice?.options)
+        assertTrue(measurement.candidates.any { it.speculativeDecoding && it.outcome == CandidateOutcome.OK })
+
+        // A fresh coordinator reads the stored profile, as after an app restart.
+        val serving = FakeBackend()
+        val engine = EngineManager(serving, InMemoryModelCatalog(listOf(model)), choiceFor = { coordinator().choiceFor(it, AcceleratorPreference.AUTO) })
+        engine.load(model.id)
+        assertEquals(EngineOptions(speculativeDecoding = true), serving.loadOptions.single())
     }
 
     @Test

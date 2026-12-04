@@ -161,7 +161,7 @@
     <string name="profile_none">Profil: keins</string>
     <string name="profile_optimizing">Profil: Optimierung läuft (%1$d/%2$d)</string>
     <string name="opt_title">Engine-Optimierung</string>
-    <string name="opt_hint">Misst GPU, NPU und CPU-Threads mit dem installierten Modell und wählt die Einstellung, die eine typische Anfrage (1500 Token rein, 300 raus) am schnellsten beantwortet.</string>
+    <string name="opt_hint">Misst GPU, NPU und CPU-Threads mit dem installierten Modell und wählt die Einstellung, die eine typische Anfrage (1500 Token rein, 300 raus) am schnellsten beantwortet. Der Gewinner wird danach mit spekulativem Decoding und auf der CPU mit YNNPACK probiert; eine Option bleibt nur, wenn sie mindestens 5 Prozent schneller ist.</string>
     <string name="opt_running">Kandidat %1$d von %2$d: %3$s</string>
     <string name="opt_start">Optimierung starten</string>
     <string name="opt_export">Profil exportieren</string>
@@ -173,6 +173,9 @@
     <string name="opt_winner_cpu">Gewinner: CPU, Threads: %1$d, Speicherfaktor %2$s</string>
     <string name="opt_winner_other">Gewinner: %1$s, Speicherfaktor %2$s</string>
     <string name="opt_candidate_cpu">CPU · Threads: %1$d</string>
+    <string name="opt_winner_speculative_on">Spekulatives Decoding an</string>
+    <string name="opt_winner_ynnpack_on">YNNPACK an</string>
+    <string name="opt_candidate_speculative">spekulatives Decoding</string>
     <string name="opt_outcome_ok">OK</string>
     <string name="opt_outcome_failed">fehlgeschlagen</string>
     <string name="opt_outcome_oom">zu wenig Speicher</string>

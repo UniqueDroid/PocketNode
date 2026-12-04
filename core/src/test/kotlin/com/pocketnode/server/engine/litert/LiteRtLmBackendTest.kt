@@ -4,6 +4,7 @@ import com.pocketnode.server.api.ServerLog
 import com.pocketnode.server.engine.Accelerator
 import com.pocketnode.server.engine.BackendLoadException
 import com.pocketnode.server.engine.ChatMessage
+import com.pocketnode.server.engine.EngineOptions
 import com.pocketnode.server.engine.FinishReason
 import com.pocketnode.server.engine.GenerationEvent
 import com.pocketnode.server.engine.GenerationEvent.Done
@@ -53,6 +54,7 @@ private class FakeRuntime(
 ) : LiteRtRuntime {
     val opened = CopyOnWriteArrayList<Pair<String, Accelerator>>()
     val npuDirs = CopyOnWriteArrayList<String?>()
+    val openedOptions = CopyOnWriteArrayList<EngineOptions>()
     val sessions = CopyOnWriteArrayList<FakeSession>()
     val logs = CopyOnWriteArrayList<ServerLog>()
 
@@ -67,8 +69,10 @@ private class FakeRuntime(
         maxTokens: Int?,
         npuLibraryDir: String?,
         log: ServerLog,
+        options: EngineOptions,
     ): LiteRtSession {
         opened += modelPath to accelerator
+        openedOptions += options
         logs += log
         npuDirs += npuLibraryDir
         if (accelerator in failOn) throw IllegalStateException("$accelerator intentionally broken")
@@ -187,6 +191,33 @@ class LiteRtLmBackendTest {
         assertEquals(listOf(Accelerator.GPU, Accelerator.CPU), runtime.opened.map { it.second })
         assertEquals(1, logs.count { it.first == ServerLog.Level.WARN })
         assertTrue("GPU" in logs.single { it.first == ServerLog.Level.WARN }.second)
+    }
+
+    @Test
+    fun `load passes the engine options to every tier it tries`() = runTest {
+        val runtime = FakeRuntime(failOn = setOf(Accelerator.GPU))
+        val options = EngineOptions(speculativeDecoding = true)
+        val loaded = backend(runtime, StandardTestDispatcher(testScheduler)).load(model, Accelerator.GPU, 4, options = options)
+        assertEquals(Accelerator.CPU, loaded.accelerator)
+        assertEquals(listOf(options, options), runtime.openedOptions.toList())
+        assertTrue(logs.any { it.first == ServerLog.Level.INFO && "speculative decoding" in it.second }, logs.toString())
+        // A plain load stays plain.
+        backend(runtime, StandardTestDispatcher(testScheduler)).load(model, Accelerator.CPU, 4)
+        assertEquals(EngineOptions(), runtime.openedOptions.last())
+    }
+
+    @Test
+    fun `loading with other engine options drops the kept conversation`() = runTest {
+        val runtime = FakeRuntime()
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.CPU, 4)
+        backend.generate(request).toList()
+        val kept = runtime.sessions.single().conversations.single()
+        assertFalse(kept.closed)
+        backend.load(model, Accelerator.CPU, 4, options = EngineOptions(ynnpack = true))
+        assertTrue(kept.closed)
+        assertTrue(runtime.sessions.first().closed)
+        assertEquals(EngineOptions(ynnpack = true), runtime.openedOptions.last())
     }
 
     @Test

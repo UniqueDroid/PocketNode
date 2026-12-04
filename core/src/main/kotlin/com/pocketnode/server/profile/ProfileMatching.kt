@@ -1,5 +1,7 @@
 package com.pocketnode.server.profile
 
+import com.pocketnode.server.engine.EngineOptions
+
 /** Where the active engine choice comes from. */
 enum class ProfileSource { MEASURED, BUNDLED_DEVICE, BUNDLED_SOC, NONE }
 
@@ -9,7 +11,7 @@ data class ActiveChoice(val choice: EngineChoice?, val source: ProfileSource, va
 /**
  * Picks the engine setting: own measurement before a bundled profile of the same device
  * before a bundled profile with the same SoC. Within a profile the model's measurement
- * (name and size) applies, otherwise the task's device default.
+ * (name and size) applies with its engine options, otherwise the task's device default without options.
  *
  * A local profile of another device (e.g. restored from a backup) does not count,
  * see [isOwnProfile].
@@ -25,7 +27,8 @@ fun chooseProfile(
     fun pick(profile: DeviceProfile): EngineChoice? {
         val taskProfile = profile.tasks[task] ?: return null
         val measured = taskProfile.models.firstOrNull { it.modelName == modelName && it.sizeBytes == sizeBytes }
-        return measured?.choice ?: taskProfile.default
+        // The default is for other models: engine options depend on the model, so it applies without them.
+        return measured?.choice ?: taskProfile.default?.withOptions(EngineOptions())
     }
 
     local?.takeIf { isOwnProfile(it.device, identity) }?.let { p -> pick(p)?.let { return ActiveChoice(it, ProfileSource.MEASURED, p) } }

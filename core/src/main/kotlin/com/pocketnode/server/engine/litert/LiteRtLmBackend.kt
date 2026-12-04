@@ -3,6 +3,7 @@ package com.pocketnode.server.engine.litert
 import com.pocketnode.server.api.ServerLog
 import com.pocketnode.server.engine.Accelerator
 import com.pocketnode.server.engine.BackendLoadException
+import com.pocketnode.server.engine.EngineOptions
 import com.pocketnode.server.engine.FinishReason
 import com.pocketnode.server.engine.GenerationEvent
 import com.pocketnode.server.engine.GenerationRequest
@@ -66,7 +67,11 @@ class LiteRtLmBackend(
     /** A conversation ready to take [message]; [keptTokens] tokens of it were already there (0 for a fresh one). */
     private class Started(val conversation: LiteRtConversation, val message: LiteRtMessageSpec, val keptTokens: Int, val reused: Boolean)
 
-    override suspend fun load(model: ModelFile, preferred: Accelerator, cpuThreads: Int, strict: Boolean): LoadedModel =
+    /**
+     * Closes the loaded engine (and with it the kept conversation) before opening the new one: this is the only place
+     * where [options] reach an engine, so an option change can never meet a conversation of the old engine.
+     */
+    override suspend fun load(model: ModelFile, preferred: Accelerator, cpuThreads: Int, strict: Boolean, options: EngineOptions): LoadedModel =
         withContext(dispatcher) {
             closeSession()
             val order = when {
@@ -79,10 +84,10 @@ class LiteRtLmBackend(
             var lastError: Throwable? = null
             for (accelerator in order) {
                 try {
-                    val opened = runtime.open(model.path, accelerator, cpuThreads, cacheDir, maxTokens, npuLibraryDir, log)
+                    val opened = runtime.open(model.path, accelerator, cpuThreads, cacheDir, maxTokens, npuLibraryDir, log, options)
                     session = opened
                     modelId = model.id
-                    log.log(ServerLog.Level.INFO, "Model '${model.id}' loaded on $accelerator", null)
+                    log.log(ServerLog.Level.INFO, "Model '${model.id}' loaded on $accelerator${optionsText(options)}", null)
                     return@withContext LoadedModel(model.id, accelerator, opened.contextTokens)
                 } catch (e: Throwable) {
                     lastError = e
@@ -273,4 +278,10 @@ class LiteRtLmBackend(
         session = null
         modelId = null
     }
+}
+
+/** " with speculative decoding, YNNPACK" for the load log line, empty without options. */
+private fun optionsText(options: EngineOptions): String {
+    val names = listOfNotNull("speculative decoding".takeIf { options.speculativeDecoding }, "YNNPACK".takeIf { options.ynnpack })
+    return if (names.isEmpty()) "" else " with ${names.joinToString(", ")}"
 }

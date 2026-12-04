@@ -1,6 +1,7 @@
 package com.pocketnode.server.profile
 
 import com.pocketnode.server.engine.Accelerator
+import com.pocketnode.server.engine.EngineOptions
 import kotlinx.serialization.Serializable
 
 /** Current version of the profile format. Other versions are rejected on reading. */
@@ -26,9 +27,24 @@ val PROFILE_CPU_THREADS = 1..16
 const val MIN_MEMORY_FACTOR = 1.0
 const val MAX_MEMORY_FACTOR = 4.0
 
-/** Chosen engine setting: accelerator, CPU threads and memory share. */
+/**
+ * Chosen engine setting: accelerator, CPU threads, memory share and the engine options the optimizer kept.
+ * The option fields are optional in the JSON: profiles without them load with the options off.
+ */
 @Serializable
-data class EngineChoice(val accelerator: Accelerator, val cpuThreads: Int, val memoryFactor: Double)
+data class EngineChoice(
+    val accelerator: Accelerator,
+    val cpuThreads: Int,
+    val memoryFactor: Double,
+    val speculativeDecoding: Boolean = false,
+    val ynnpack: Boolean = false,
+) {
+    /** The options to load the engine with. */
+    val options: EngineOptions get() = EngineOptions(speculativeDecoding, ynnpack)
+
+    /** This choice with the given options. */
+    fun withOptions(options: EngineOptions): EngineChoice = copy(speculativeDecoding = options.speculativeDecoding, ynnpack = options.ynnpack)
+}
 
 @Serializable
 enum class CandidateOutcome { OK, FAILED, OUT_OF_MEMORY, UNAVAILABLE }
@@ -36,6 +52,8 @@ enum class CandidateOutcome { OK, FAILED, OUT_OF_MEMORY, UNAVAILABLE }
 /**
  * Measurement result of a tested candidate. Values that were not measured stay null.
  * [error] is a fixed code from [CandidateErrors] or a sanitized English error text from the engine.
+ * [speculativeDecoding] and [ynnpack] mark a refinement measurement of the winner with these engine options;
+ * plain candidates have both off. An option the model or device does not support is [CandidateOutcome.UNAVAILABLE].
  */
 @Serializable
 data class CandidateResult(
@@ -47,7 +65,12 @@ data class CandidateResult(
     val decodeTps: Double? = null,
     val memoryMb: Long? = null,
     val error: String? = null,
-)
+    val speculativeDecoding: Boolean = false,
+    val ynnpack: Boolean = false,
+) {
+    /** The engine options this candidate was measured with. */
+    val options: EngineOptions get() = EngineOptions(speculativeDecoding, ynnpack)
+}
 
 /**
  * Fixed error codes in [CandidateResult.error]. English and stable: profiles end up in the public repo and

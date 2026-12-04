@@ -163,7 +163,7 @@
     <string name="profile_none">Profile: none</string>
     <string name="profile_optimizing">Profile: optimization running (%1$d/%2$d)</string>
     <string name="opt_title">Engine optimization</string>
-    <string name="opt_hint">Measures GPU, NPU and CPU thread counts with the installed model and picks the setting that answers a typical request (1500 tokens in, 300 out) fastest.</string>
+    <string name="opt_hint">Measures GPU, NPU and CPU thread counts with the installed model and picks the setting that answers a typical request (1500 tokens in, 300 out) fastest. The winner is then tried with speculative decoding and, on the CPU, YNNPACK; an option is kept only if it is at least 5 percent faster.</string>
     <string name="opt_running">Candidate %1$d of %2$d: %3$s</string>
     <string name="opt_start">Start optimization</string>
     <string name="opt_export">Export profile</string>
@@ -175,6 +175,11 @@
     <string name="opt_winner_cpu">Winner: CPU, threads: %1$d, memory factor %2$s</string>
     <string name="opt_winner_other">Winner: %1$s, memory factor %2$s</string>
     <string name="opt_candidate_cpu">CPU · threads: %1$d</string>
+    <string name="opt_winner_speculative_on">Speculative decoding on</string>
+    <string name="opt_winner_ynnpack_on">YNNPACK on</string>
+    <string name="opt_candidate_speculative">speculative decoding</string>
+    <string name="opt_candidate_ynnpack" translatable="false">YNNPACK</string>
+    <string name="opt_candidate_with_options" translatable="false">%1$s + %2$s</string>
     <string name="opt_outcome_ok">OK</string>
     <string name="opt_outcome_failed">failed</string>
     <string name="opt_outcome_oom">not enough memory</string>
