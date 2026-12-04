@@ -91,6 +91,7 @@ fun OptimizationCard(viewModel: DiagnosisViewModel) {
                         Text(options.map { stringResource(it) }.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
                     }
                 }
+                refinementHint(result)?.let { Text(stringResource(it), style = MaterialTheme.typography.bodySmall) }
             }
             OutlinedButton(
                 onClick = { viewModel.exportProfile { shareProfile(context, it) } },

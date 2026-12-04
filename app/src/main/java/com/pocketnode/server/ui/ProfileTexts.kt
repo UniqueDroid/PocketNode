@@ -10,6 +10,7 @@ import com.pocketnode.server.profile.CandidateErrors
 import com.pocketnode.server.profile.CandidateOutcome
 import com.pocketnode.server.profile.CandidateResult
 import com.pocketnode.server.profile.EngineChoice
+import com.pocketnode.server.profile.ModelMeasurement
 import com.pocketnode.server.profile.NpuImportProblem
 import com.pocketnode.server.profile.OptimizationProblem
 import java.util.Locale
@@ -114,3 +115,7 @@ fun winnerText(choice: EngineChoice): String {
 
 /** A result cell: number with unit or "–". */
 fun oneDecimal(value: Double): String = String.format(Locale.getDefault(), "%.1f", value)
+
+/** Hint under the result when the engine options were not tried because the device stayed too warm; else `null`. */
+fun refinementHint(measurement: ModelMeasurement): Int? =
+    R.string.opt_options_not_tested.takeIf { measurement.refinementSkipped }

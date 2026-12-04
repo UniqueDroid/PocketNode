@@ -519,6 +519,8 @@ class EngineOptimizerTest {
         assertEquals(CandidateOutcome.UNAVAILABLE, spec.outcome)
         assertTrue(spec.error!!.startsWith("IllegalStateException: "), spec.error)
         assertNull(spec.decodeTps)
+        assertNull(spec.memoryMb)
+        assertFalse(measurement.refinementSkipped)
         // Serving uses the plain winner.
         assertEquals(EngineChoice(GPU, 4, 1.0), measurement.choice)
 
@@ -528,6 +530,21 @@ class EngineOptimizerTest {
         assertEquals(CandidateOutcome.UNAVAILABLE, second.refinement(CPU, specOn).outcome)
         assertEquals(CandidateOutcome.OK, second.refinement(CPU, ynnOn).outcome)
         assertEquals(EngineChoice(CPU, 4, 1.0, ynnpack = true), second.choice)
+    }
+
+    @Test
+    fun `an option that fails during the run is unavailable without a memory value`() = runTest {
+        val backend = RunFailsWithOptionsBackend(FakeBackend(tokenDelayMsFor = speeds))
+        // Load succeeds, so memory after the load is read; the run then fails.
+        val free = { 16_000 * mib - (if (backend.optionsLoaded) 300 * mib else 0L) }
+        val result = optimizer(engine(backend), free = free).optimize(model, listOf(cpu), emptyList()) {}
+        val measurement = assertIs<OptimizationResult.Done>(result).measurement
+        val spec = measurement.refinement(CPU, specOn)
+        assertEquals(CandidateOutcome.UNAVAILABLE, spec.outcome)
+        assertNotNull(spec.loadMs)
+        // A memory value of an engine that could not run would mislead (and is never used for the memory factor).
+        assertNull(spec.memoryMb)
+        assertEquals(EngineChoice(CPU, 4, 1.0), measurement.choice)
     }
 
     @Test
@@ -553,6 +570,7 @@ class EngineOptimizerTest {
         val measurement = assertIs<OptimizationResult.Done>(result).measurement
         assertEquals(CandidateOutcome.OK, measurement.refinement(CPU, specOn).outcome)
         assertEquals(CandidateOutcome.OK, measurement.refinement(CPU, ynnOn).outcome)
+        assertFalse(measurement.refinementSkipped)
         // CPU 800 ms, polls every 5 s until 30.8 s, then both refinements 800 ms each.
         assertEquals(32_400L, testScheduler.currentTime)
     }
@@ -564,8 +582,9 @@ class EngineOptimizerTest {
         val result = optimizer(engine(backend), heat = heat).optimize(model, listOf(cpu), emptyList()) {}
         val measurement = assertIs<OptimizationResult.Done>(result).measurement
         assertEquals(EngineChoice(CPU, 4, 1.0), measurement.choice)
-        // Not measured is not "unavailable": no refinement rows.
+        // Not measured is not "unavailable": no refinement rows, but the skip is recorded.
         assertEquals(listOf(EngineOptions()), measurement.candidates.map { it.options })
+        assertTrue(measurement.refinementSkipped)
         assertEquals(800L + 120_000L, testScheduler.currentTime)
     }
 
@@ -589,6 +608,23 @@ class EngineOptimizerTest {
                 if (slow && event is GenerationEvent.Token) delay(1_000)
                 emit(event)
             }
+        }
+    }
+
+    /** Loads with any engine option succeed, but generating with them fails (like an engine that breaks at runtime). */
+    private class RunFailsWithOptionsBackend(private val fake: FakeBackend) : InferenceBackend by fake {
+        var optionsLoaded = false
+            private set
+
+        override suspend fun load(model: ModelFile, preferred: Accelerator, cpuThreads: Int, strict: Boolean, options: EngineOptions): LoadedModel =
+            fake.load(model, preferred, cpuThreads, strict, options).also { optionsLoaded = options.any }
+
+        override fun generate(request: GenerationRequest): Flow<GenerationEvent> =
+            if (optionsLoaded) flow { error("drafter broke") } else fake.generate(request)
+
+        override suspend fun unload() {
+            fake.unload()
+            optionsLoaded = false
         }
     }
 

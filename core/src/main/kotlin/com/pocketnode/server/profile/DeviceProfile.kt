@@ -100,7 +100,11 @@ object CandidateErrors {
         "$INSUFFICIENT_MEMORY: $requiredMib MiB required, $freeMib MiB free"
 }
 
-/** Measurement of a model. [modelName] is only a file name, never a path. */
+/**
+ * Measurement of a model. [modelName] is only a file name, never a path. [refinementSkipped]: the engine options were
+ * not (all) tried because the device did not cool down in time; the choice is the winner without them. Optional in the
+ * JSON (default false).
+ */
 @Serializable
 data class ModelMeasurement(
     val modelName: String,
@@ -109,6 +113,7 @@ data class ModelMeasurement(
     val litertlmVersion: String,
     val choice: EngineChoice?,
     val candidates: List<CandidateResult>,
+    val refinementSkipped: Boolean = false,
 )
 
 /** Profile of a task: device default for unknown models plus measurements of individual models. */

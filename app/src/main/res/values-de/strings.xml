@@ -175,6 +175,7 @@
     <string name="opt_candidate_cpu">CPU · Threads: %1$d</string>
     <string name="opt_winner_speculative_on">Spekulatives Decoding an</string>
     <string name="opt_winner_ynnpack_on">YNNPACK an</string>
+    <string name="opt_options_not_tested">Engine-Optionen nicht getestet – Gerät zu warm. Später erneut messen, um sie zu probieren.</string>
     <string name="opt_candidate_speculative">spekulatives Decoding</string>
     <string name="opt_outcome_ok">OK</string>
     <string name="opt_outcome_failed">fehlgeschlagen</string>

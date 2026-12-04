@@ -113,8 +113,11 @@ class EngineOptimizer(
     /** Result of a candidate plus memory growth on load, if measured. */
     private class Measured(val result: CandidateResult, val growthBytes: Long?)
 
-    /** Refinement outcome: the measured rows and the options kept on top of the plain winner. */
-    private class Refinement(val rows: List<Measured>, val kept: EngineOptions)
+    /**
+     * Refinement outcome: the measured rows, the options kept on top of the plain winner, and whether steps were
+     * [skipped] because the device did not cool down.
+     */
+    private class Refinement(val rows: List<Measured>, val kept: EngineOptions, val skipped: Boolean = false)
 
     /** Rates of a measurement run; `null` if they could not be determined. */
     private class Rates(val prefillTps: Double?, val decodeTps: Double?, val tokens: Int)
@@ -153,6 +156,7 @@ class EngineOptimizer(
             litertlmVersion = litertlmVersion,
             choice = plain?.copy(memoryFactor = factor)?.withOptions(refinement.kept),
             candidates = results,
+            refinementSkipped = refinement.skipped,
         )
         if (measurement.choice != null) OptimizationResult.Done(measurement) else OptimizationResult.AllFailed(measurement)
     }
@@ -161,7 +165,7 @@ class EngineOptimizer(
      * Measures the [winner] again with engine options: speculative decoding, then (CPU only) YNNPACK on top of what was
      * kept. Each step is compared with the best so far, starting with the plain winner's row in [measured]. Waits for
      * the device to cool down before each step like before a candidate; if it does not, the remaining steps are skipped
-     * (not measured is not unavailable) and the options kept so far stay.
+     * (not measured is not unavailable, so no rows), the options kept so far stay and [Refinement.skipped] is set.
      */
     private suspend fun refine(
         backend: InferenceBackend,
@@ -184,10 +188,15 @@ class EngineOptimizer(
         for ((i, step) in steps.withIndex()) {
             val candidate = Candidate(winner.accelerator, winner.cpuThreads, step(kept))
             onProgress(OptimizationProgress(measured.size + i + 1, measured.size + steps.size, candidate))
-            if (!awaitCoolDown()) break
+            if (!awaitCoolDown()) return Refinement(rows, kept, skipped = true)
             val row = measure(backend, model, candidate).let { m ->
-                // A load or run that fails with the option means the model or device does not support it.
-                if (m.result.outcome == CandidateOutcome.FAILED) Measured(m.result.copy(outcome = CandidateOutcome.UNAVAILABLE), null) else m
+                // A load or run that fails with the option means the model or device does not support it. The memory of
+                // an engine that could not run says nothing useful, so it is not shown either.
+                if (m.result.outcome == CandidateOutcome.FAILED) {
+                    Measured(m.result.copy(outcome = CandidateOutcome.UNAVAILABLE, memoryMb = null), null)
+                } else {
+                    m
+                }
             }
             rows += row
             if (optionPaysOff(best, row.result)) {

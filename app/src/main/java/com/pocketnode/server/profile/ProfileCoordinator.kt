@@ -130,10 +130,11 @@ class ProfileCoordinator(
      * Engine setting for [file]. "Automatic" follows the profile (without a profile `null`, i.e. the
      * behaviour without profiles). "GPU" and "CPU" only override the compute unit; threads and
      * memory share still come from the profile. The profile's engine options stay only on the accelerator
-     * they were measured with.
+     * they were measured with, and only if they were measured with the running LiteRT-LM version: an option the new
+     * library no longer supports would make every load fail, so they are dropped until the model is measured again.
      */
     fun choiceFor(file: ModelFile, preference: AcceleratorPreference): EngineChoice? {
-        val choice = active(file).choice
+        val choice = current(file, active(file))
         val accelerator = when (preference) {
             AcceleratorPreference.AUTO -> return choice
             AcceleratorPreference.GPU -> Accelerator.GPU
@@ -144,6 +145,31 @@ class ProfileCoordinator(
             choice?.cpuThreads ?: recommendedThreads(),
             choice?.memoryFactor ?: DEFAULT_MEMORY_FACTOR,
         ).withOptions(choice?.takeIf { it.accelerator == accelerator }?.options ?: EngineOptions())
+    }
+
+    /** Models whose outdated options were already reported, so the warning comes once and not on every load. */
+    private val optionsDroppedFor: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /**
+     * The active choice, without engine options if the measurement that chose them ran on another LiteRT-LM version
+     * ([litertlmVersionDiffers]). The measurement's own version counts: a later measurement of another model updates
+     * the profile header but not this model's options.
+     */
+    private fun current(file: ModelFile, active: ActiveChoice): EngineChoice? {
+        val choice = active.choice ?: return null
+        if (!choice.options.any) return choice
+        val measured = active.profile?.tasks?.get(TASK_CHAT)?.models
+            ?.firstOrNull { it.modelName == file.fileName && it.sizeBytes == file.sizeBytes }
+        val version = measured?.litertlmVersion ?: active.profile?.litertlmVersion ?: return choice
+        if (!litertlmVersionDiffers(version, litertlmVersion)) return choice
+        if (optionsDroppedFor.add("${file.fileName}:${file.sizeBytes}:$version")) {
+            log.log(
+                ServerLog.Level.WARN,
+                "Engine options for ${file.id} dropped: measured with LiteRT-LM $version, running $litertlmVersion; measure again to use them",
+                null,
+            )
+        }
+        return choice.withOptions(EngineOptions())
     }
 
     /**
@@ -213,7 +239,15 @@ class ProfileCoordinator(
                         log.log(ServerLog.Level.WARN, "NPU fingerprint not recorded", e)
                     }
                     val choice = result.measurement.choice
-                    log.log(ServerLog.Level.INFO, "Optimization for ${file.id} done: ${choice?.accelerator}, ${choice?.cpuThreads} threads", null)
+                    val options = listOfNotNull(
+                        "speculative decoding".takeIf { choice?.speculativeDecoding == true },
+                        "YNNPACK".takeIf { choice?.ynnpack == true },
+                    )
+                    val optionsText = if (options.isEmpty()) "" else ", ${options.joinToString(", ")}"
+                    log.log(ServerLog.Level.INFO, "Optimization for ${file.id} done: ${choice?.accelerator}, ${choice?.cpuThreads} threads$optionsText", null)
+                    if (result.measurement.refinementSkipped) {
+                        log.log(ServerLog.Level.WARN, "Optimization for ${file.id}: engine options not tried: device too warm", null)
+                    }
                 }
                 is OptimizationResult.AllFailed -> {
                     finish(AttemptOutcome.ALL_FAILED)

@@ -195,11 +195,76 @@ class ProfileCoordinatorTest {
         assertEquals(EngineOptions(speculativeDecoding = true), measurement.choice?.options)
         assertTrue(measurement.candidates.any { it.speculativeDecoding && it.outcome == CandidateOutcome.OK })
 
+        // The completion log names the kept options.
+        assertTrue(
+            logs.any { it.first == ServerLog.Level.INFO && "done:" in it.second && "speculative decoding" in it.second },
+            logs.toString(),
+        )
+
         // A fresh coordinator reads the stored profile, as after an app restart.
         val serving = FakeBackend()
         val engine = EngineManager(serving, InMemoryModelCatalog(listOf(model)), choiceFor = { coordinator().choiceFor(it, AcceleratorPreference.AUTO) })
         engine.load(model.id)
         assertEquals(EngineOptions(speculativeDecoding = true), serving.loadOptions.single())
+    }
+
+    private fun profileWithOptions(profileLitertlm: String, measuredLitertlm: String): Pair<DeviceProfile, EngineChoice> {
+        val withOptions = EngineChoice(Accelerator.CPU, 6, 1.5, speculativeDecoding = true)
+        val measured = ModelMeasurement("gemma.litertlm", 1000, "2026-11-01", measuredLitertlm, withOptions, emptyList())
+        val profile = bundledProfile(EngineChoice(Accelerator.GPU, 4, 1.2), litertlm = profileLitertlm).copy(
+            tasks = mapOf(TASK_CHAT to TaskProfile(EngineChoice(Accelerator.GPU, 4, 1.2), listOf(measured))),
+        )
+        return profile to withOptions
+    }
+
+    @Test
+    fun `options measured with another engine version are dropped until measured again`() = runBlocking {
+        val (outdated, withOptions) = profileWithOptions(profileLitertlm = "0.19.0", measuredLitertlm = "0.19.0")
+        val coordinator = coordinator(store(listOf(outdated)), litertlm = "0.20.0")
+        val plain = withOptions.withOptions(EngineOptions())
+        assertEquals(plain, coordinator.choiceFor(model, AcceleratorPreference.AUTO))
+        assertEquals(plain, coordinator.choiceFor(model, AcceleratorPreference.CPU))
+        // The engine loads without them.
+        val serving = FakeBackend()
+        EngineManager(serving, InMemoryModelCatalog(listOf(model)), choiceFor = { coordinator.choiceFor(it, AcceleratorPreference.AUTO) })
+            .load(model.id)
+        assertEquals(EngineOptions(), serving.loadOptions.single())
+        // Logged once, not on every load.
+        val warnings = logs.filter { it.first == ServerLog.Level.WARN && "options" in it.second }
+        assertEquals(1, warnings.size, logs.toString())
+        assertTrue("0.19.0" in warnings.single().second && "0.20.0" in warnings.single().second, warnings.toString())
+    }
+
+    @Test
+    fun `the measurement's engine version decides, not the profile header`() {
+        // A later measurement of another model updated the header; this model's options still come from 0.19.0.
+        val (profile, withOptions) = profileWithOptions(profileLitertlm = "0.20.0", measuredLitertlm = "0.19.0")
+        val coordinator = coordinator(store(listOf(profile)), litertlm = "0.20.0")
+        assertEquals(withOptions.withOptions(EngineOptions()), coordinator.choiceFor(model, AcceleratorPreference.AUTO))
+    }
+
+    @Test
+    fun `options measured with the running engine version are kept`() {
+        val (current, withOptions) = profileWithOptions(profileLitertlm = "0.20.0", measuredLitertlm = "0.20.0")
+        val coordinator = coordinator(store(listOf(current)), litertlm = "0.20.0")
+        assertEquals(withOptions, coordinator.choiceFor(model, AcceleratorPreference.AUTO))
+        assertTrue(logs.none { it.first == ServerLog.Level.WARN && "options" in it.second }, logs.toString())
+    }
+
+    @Test
+    fun `a refinement skipped because the device is too warm is visible`() = runBlocking {
+        val coordinator = coordinator()
+        val backend = FakeBackend()
+        // Cool for the candidate, too warm afterwards.
+        val heat = { HeatReading(if (backend.loadCalls.isEmpty()) ThermalLevel.NONE else ThermalLevel.SEVERE, null) }
+        val optimizer = EngineOptimizer(engine(backend), heat, { null }, coordinator.litertlmVersion, coordinator.today, thermalPollMs = 1, thermalMaxWaitMs = 1)
+        val result = coordinator.optimize(optimizer, model, automatic = false)
+        val measurement = assertIs<OptimizationResult.Done>(result).measurement
+        assertEquals(EngineChoice(Accelerator.CPU, 4, 1.2), measurement.choice)
+        assertTrue(measurement.refinementSkipped)
+        assertEquals(true, coordinator.status.value.lastResult?.refinementSkipped)
+        assertTrue(store().local()!!.tasks.getValue(TASK_CHAT).models.single().refinementSkipped)
+        assertTrue(logs.any { it.first == ServerLog.Level.WARN && "engine options not tried: device too warm" in it.second }, logs.toString())
     }
 
     @Test

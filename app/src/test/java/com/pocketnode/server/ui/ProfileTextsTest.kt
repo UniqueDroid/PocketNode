@@ -5,6 +5,7 @@ import com.pocketnode.server.engine.Accelerator
 import com.pocketnode.server.engine.EngineOptions
 import com.pocketnode.server.profile.CandidateErrors
 import com.pocketnode.server.profile.EngineChoice
+import com.pocketnode.server.profile.ModelMeasurement
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -64,6 +65,13 @@ class ProfileTextsTest {
             listOf(R.string.opt_winner_speculative_on, R.string.opt_winner_ynnpack_on),
             winnerOptionTexts(EngineChoice(Accelerator.CPU, 4, 1.2, speculativeDecoding = true, ynnpack = true)),
         )
+    }
+
+    @Test
+    fun `a skipped refinement shows a hint`() {
+        val measured = ModelMeasurement("m.litertlm", 1, "2026-12-04", "0.20.0", EngineChoice(Accelerator.CPU, 4, 1.2), emptyList())
+        assertNull(refinementHint(measured))
+        assertEquals(R.string.opt_options_not_tested, refinementHint(measured.copy(refinementSkipped = true)))
     }
 
     @Test

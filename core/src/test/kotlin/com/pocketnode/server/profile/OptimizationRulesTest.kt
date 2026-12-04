@@ -113,6 +113,15 @@ class OptimizationRulesTest {
     }
 
     @Test
+    fun `option exactly 5 percent faster is kept`() {
+        // 1500 / 100 + 300 / 10 = 45 s; 1500 / 80 + 300 / 12.5 = 18.75 + 24 = 42.75 s = 0.95 × 45 s exactly.
+        val plain = measured(CPU, 100.0, 10.0)
+        assertTrue(optionPaysOff(plain, measured(CPU, 80.0, 12.5).copy(speculativeDecoding = true)))
+        // Just above the boundary: 18.75 + 24.19 s.
+        assertFalse(optionPaysOff(plain, measured(CPU, 80.0, 12.4).copy(speculativeDecoding = true)))
+    }
+
+    @Test
     fun `default ignores refinement rows and carries no options`() {
         val models = listOf(
             model(
