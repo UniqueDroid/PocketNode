@@ -13,9 +13,9 @@ Reference device: Pixel 7 Pro (Tensor G2, Mali-G710, 12 GB RAM).
 
 ## Status
 
-**Stage 7: tool calling and load progress (OpenAI tool calls for Open WebUI's Native mode, RAM progress bar while a model loads).**
+**Stage 8: performance (conversation reuse so follow-up messages skip re-reading the history, a more reliable memory measurement, engine options speculative decoding and YNNPACK in the optimization).**
 
-GPU inference on the Pixel 7 Pro works (about 10–12 tokens/s with `gemma-4-E2B-it`). The remaining device checks are in [docs/geraetetest-stufe-2.md](docs/geraetetest-stufe-2.md), [docs/geraetetest-stufe-3.md](docs/geraetetest-stufe-3.md), [docs/geraetetest-stufe-4.md](docs/geraetetest-stufe-4.md), [docs/geraetetest-stufe-5.md](docs/geraetetest-stufe-5.md), [docs/geraetetest-stufe-6.md](docs/geraetetest-stufe-6.md) and [docs/geraetetest-stufe-7.md](docs/geraetetest-stufe-7.md).
+GPU inference on the Pixel 7 Pro works (about 10–12 tokens/s with `gemma-4-E2B-it`). The remaining device checks are in [docs/geraetetest-stufe-2.md](docs/geraetetest-stufe-2.md), [docs/geraetetest-stufe-3.md](docs/geraetetest-stufe-3.md), [docs/geraetetest-stufe-4.md](docs/geraetetest-stufe-4.md), [docs/geraetetest-stufe-5.md](docs/geraetetest-stufe-5.md), [docs/geraetetest-stufe-6.md](docs/geraetetest-stufe-6.md), [docs/geraetetest-stufe-7.md](docs/geraetetest-stufe-7.md) and [docs/geraetetest-stufe-8.md](docs/geraetetest-stufe-8.md).
 
 | Stage | Content | State |
 |---|---|---|
@@ -26,7 +26,7 @@ GPU inference on the Pixel 7 Pro works (about 10–12 tokens/s with `gemma-4-E2B
 | 5 Server operation | Server mode screen, heat limits with battery temperature, CPU variant with all cores, charge-limit hint | done, device test open |
 | 6 Model folder and polish | Model folder on the device storage, reload after a failed optimization, token count for `too_few_tokens`, larger server-mode text, test chat 2048 tokens, notification offers "Start" when stopped | done, device test open |
 | 7 Tool calling and load progress | `tools` / `tool_choice` / `tool_calls` in the chat API, test chat tool switch, RAM progress bar while a model loads | done, device test open |
-| 8 Performance | Use the hardware more, including an evaluation of LiteRT-LM speculative decoding | open |
+| 8 Performance | Conversation reuse (KV cache) across requests, memory measurement fix, optimizer tries speculative decoding and YNNPACK | done, device test open |
 | 9 Web admin | Web admin with several API keys | open |
 | 10 Embeddings | `/v1/embeddings`, evaluate the LiteRT-LM embedding engine | open |
 
@@ -40,6 +40,7 @@ Design and plans:
 - [Design for stage 5: dedicated server operation](docs/superpowers/specs/2026-12-01-pocketnode-server-betrieb-design.md)
 - [Design for stage 6: model folder and polish](docs/superpowers/specs/2026-12-02-pocketnode-model-folder-design.md)
 - [Design for stage 7: tool calling and load progress](docs/superpowers/specs/2026-12-03-pocketnode-tool-calling-design.md)
+- [Design for stage 8: performance](docs/superpowers/specs/2026-12-04-pocketnode-performance-design.md)
 
 ## Modules
 
@@ -119,6 +120,8 @@ The setting **Accelerator** in the settings keeps working: "Automatic" follows t
 - **Automatic:** On a device without any profile, the optimization runs the first time the server starts with a model installed (for the selected or first model), or the first time you tap "Load" on a model in the app. A model loaded implicitly by an API request does not start it. Until it finishes, the API answers `503 optimizing` with `Retry-After: 30`, and `/health` reports `status: unavailable`. Afterwards the winner is loaded. If a run that was started with "load the winner" ends without a winner (the device got too warm, the run was cancelled or every candidate failed), the model is loaded again with its normal profile or default settings instead of leaving the server without a model; if that reload fails, it is only logged.
 - **Retries:** If the device got too warm or the app was killed mid-measurement, the next start tries again, at most 3 attempts in total. After a cancel by the user or when every candidate failed, nothing runs automatically any more; start it by hand. A restart or stop caused by the app itself does not count.
 - **By hand:** Diagnosis, card "Engine optimization": start, cancel, results table. "Export profile" opens the Android share sheet with the JSON file (only with a measured profile). The server may be stopped meanwhile; starting the server then waits and happens by itself once the run ends. With the server stopped, stay in the app while it measures: if the app goes to the background, the run is cancelled without saving anything (without the server's foreground service Android could freeze it mid-measurement).
+- **Engine options (refinement):** after the winner is known, the optimizer measures it once more with **speculative decoding** (only works with a model that ships an MTP drafter; otherwise the row shows "not available") and, if the winner is a CPU candidate, with **YNNPACK**. An option is kept only if the typical request gets at least 5 % faster. The Diagnosis table lists these runs as extra rows (for example "CPU · threads: 8 + speculative decoding") and the result line names the kept options ("Speculative decoding on", "YNNPACK on"). The kept options are stored in the profile and applied whenever the model loads. If an option fails or is unsupported, nothing changes: the model keeps loading with the plain winner. If the device stays too warm for the extra runs, the refinement is skipped and the card says "Engine options not tested – device too warm"; measure again later. If the model was measured with another LiteRT-LM version than the one running, its stored options are not applied (one WARN in the log) until you measure again.
+- **Memory column:** the memory shown per candidate is the growth of the app's memory against a settled reading taken before the load, as the larger of the value after loading and after the measured run. It is never negative (earlier versions could show "0 MB" for CPU candidates).
 - **Re-measure hint:** The card suggests measuring again when the profile was measured with another LiteRT-LM version, or when the NPU libraries changed since the last successful measurement.
 
 The profile contains no serial number, IP address, API key or file paths.
@@ -219,6 +222,16 @@ curl -s http://<IP>:8080/v1/chat/completions \
 **Test chat:** in the Diagnosis tab the switch "Test tool" offers the model one sample tool, `get_current_time`. If the model calls it, the app answers with the device time (one round trip at most) and shows "Tool called: get_current_time" above the final answer.
 
 **Load progress:** while a model loads, the Models screen (row of that model) and the overview show a bar with "RAM 2.1 / 4.9 GB": the growth of the app's memory since the load started against the expected requirement. It is not shown for the candidate loads of an engine optimization.
+
+### Conversation reuse
+
+Chat clients such as Open WebUI re-send the whole history with every message. By default PocketNode keeps the LiteRT-LM conversation of the last request in memory (one conversation at most) and, when the next request continues it, sends only the new message: the history is not read again, so the time to the first token no longer grows with the length of the chat. `usage.prompt_tokens` still counts the full prompt (kept history plus new message).
+
+- **When it applies:** the request must use the same model and engine options, system instruction, tools, sampling settings (`top_k`, `top_p`, `temperature`), seed (only if one was requested explicitly) and output limit, and its history must equal what the model last produced, message by message (same roles; text compared after trimming; tool calls by name and arguments, ids ignored; tool results by name and value). The new last message must be a user message or a group of tool results. Anything else starts a fresh conversation, which is always correct, only slower.
+- **When nothing is kept:** after a cancelled request, an answer cut by `max_tokens` or a stop sequence, or an error, the conversation is discarded, so the next request starts fresh. It is also dropped on model unload (including idle unload), model switch, option change, an engine optimization and when the history plus the new message would not fit into the context.
+- **Setting:** Settings, "Reuse conversation" (default on). Switching it off takes effect for the next request without restarting the server and gives the old behaviour (a fresh conversation per request).
+- **Log:** every request writes one INFO line: `Conversation reused: N history tokens not read again`, or `Conversation started fresh (reason)` with the reason (`first request`, `reuse switched off`, `settings differ`, `history differs`, `context full`, `token count unknown`, `previous request did not finish`). If the engine refuses to continue a kept conversation before any output (seen with `granite-350m`), PocketNode writes a WARN (`conversation reuse refused by the engine … reading the full history again`) and answers from a fresh conversation, so the client sees no error.
+- **Open WebUI:** its background requests (chat title, tags, follow-up suggestions) go through the same model and replace the kept conversation, so the next chat turn then starts fresh. To keep the reuse, select a separate small model as the "Task model" (Admin Settings, Interface) or switch off title, tag and follow-up generation.
 
 ### Errors
 
