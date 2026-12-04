@@ -13,9 +13,9 @@ Reference device: Pixel 7 Pro (Tensor G2, Mali-G710, 12 GB RAM).
 
 ## Status
 
-**Stage 8: performance (conversation reuse so follow-up messages skip re-reading the history, a more reliable memory measurement, engine options speculative decoding and YNNPACK in the optimization).**
+**Stage 9: web admin at `/admin/` (sign in with an admin password), several named API keys, and a built-in chat in the browser.**
 
-GPU inference on the Pixel 7 Pro works (about 10–12 tokens/s with `gemma-4-E2B-it`). The remaining device checks are in [docs/geraetetest-stufe-2.md](docs/geraetetest-stufe-2.md), [docs/geraetetest-stufe-3.md](docs/geraetetest-stufe-3.md), [docs/geraetetest-stufe-4.md](docs/geraetetest-stufe-4.md), [docs/geraetetest-stufe-5.md](docs/geraetetest-stufe-5.md), [docs/geraetetest-stufe-6.md](docs/geraetetest-stufe-6.md), [docs/geraetetest-stufe-7.md](docs/geraetetest-stufe-7.md) and [docs/geraetetest-stufe-8.md](docs/geraetetest-stufe-8.md).
+GPU inference on the Pixel 7 Pro works (about 10–12 tokens/s with `gemma-4-E2B-it`). The remaining device checks are in [docs/geraetetest-stufe-2.md](docs/geraetetest-stufe-2.md), [docs/geraetetest-stufe-3.md](docs/geraetetest-stufe-3.md), [docs/geraetetest-stufe-4.md](docs/geraetetest-stufe-4.md), [docs/geraetetest-stufe-5.md](docs/geraetetest-stufe-5.md), [docs/geraetetest-stufe-6.md](docs/geraetetest-stufe-6.md), [docs/geraetetest-stufe-7.md](docs/geraetetest-stufe-7.md), [docs/geraetetest-stufe-8.md](docs/geraetetest-stufe-8.md) and [docs/geraetetest-stufe-9.md](docs/geraetetest-stufe-9.md).
 
 | Stage | Content | State |
 |---|---|---|
@@ -27,8 +27,10 @@ GPU inference on the Pixel 7 Pro works (about 10–12 tokens/s with `gemma-4-E2B
 | 6 Model folder and polish | Model folder on the device storage, reload after a failed optimization, token count for `too_few_tokens`, larger server-mode text, test chat 2048 tokens, notification offers "Start" when stopped | done, device test open |
 | 7 Tool calling and load progress | `tools` / `tool_choice` / `tool_calls` in the chat API, test chat tool switch, RAM progress bar while a model loads | done, device test open |
 | 8 Performance | Conversation reuse (KV cache) across requests, memory measurement fix, optimizer tries speculative decoding and YNNPACK | done, device test open |
-| 9 Web admin | Web admin with several API keys | open |
-| 10 Embeddings | `/v1/embeddings`, evaluate the LiteRT-LM embedding engine | open |
+| 9 Web admin | Web admin at `/admin/`, several named API keys, built-in chat with text and PDF attachments | done, device test open |
+| 10 Images | Image input (vision) in the API and in the web chat | open |
+| 11 Web search and tools | Web search and tools in the web chat; decides whether PocketNode may go online | open |
+| 12 Embeddings | `/v1/embeddings`, evaluate the LiteRT-LM embedding engine | open |
 
 Design and plans:
 
@@ -41,6 +43,7 @@ Design and plans:
 - [Design for stage 6: model folder and polish](docs/superpowers/specs/2026-12-02-pocketnode-model-folder-design.md)
 - [Design for stage 7: tool calling and load progress](docs/superpowers/specs/2026-12-03-pocketnode-tool-calling-design.md)
 - [Design for stage 8: performance](docs/superpowers/specs/2026-12-04-pocketnode-performance-design.md)
+- [Design for stage 9: web admin, API keys, chat](docs/superpowers/specs/2026-12-04-pocketnode-web-admin-design.md)
 
 ## Modules
 
@@ -57,7 +60,7 @@ Design and plans:
    adb push model.litertlm /sdcard/Android/data/com.pocketnode.server/files/models/
    ```
 3. Allow **Nearby devices** when the app asks. On Android 17 this grants local network access; without it, devices on the same network cannot reach the server (connections time out), while clients from routed networks still work.
-4. Tap **Start server**, then load a model under **Models**. The overview shows the address, the active accelerator (GPU or CPU) and the API key (with QR code).
+4. Tap **Start server**, then load a model under **Models**. The overview shows the address, the active accelerator (GPU or CPU) and how many API keys are active. On a fresh install there is no key yet: the overview shows the card "No API key yet – create one", which opens the dialog that creates the first key (see [Web admin and API keys](#web-admin-and-api-keys)).
 5. Allow unrestricted battery use when the app asks on the first server start (the overview keeps a reminder while it is missing), and keep the phone on a charger with a charge limit (e.g. 80 %).
 
 The debug APK is signed with a fixed key that is checked into this repository (`app/debug.keystore`). Updates therefore install over the previous version without losing the downloaded models. Because the key is public, anyone could sign an APK that replaces yours: install only builds from this repository, for your own use.
@@ -77,6 +80,44 @@ Rules:
 - **Folder gone or access revoked:** If the folder is missing, unreadable or the "All files access" permission is revoked, the folder contributes no models and Settings shows the reason. No crash, models in the app's folder keep working and the server keeps running. A model loaded from the folder stays loaded even if its file is deleted or the folder vanishes; it disappears from the list and from `/v1/models`, and a request naming it after another model was loaded gets `404 model_not_found`. Nothing crashes.
 - **Everything else works the same:** folder models are selectable, loadable, optimizable (profiles are keyed by file name and size) and listed by `/v1/models`.
 - When the Models screen has no model at all, its hint also mentions that a model folder can be set in Settings.
+
+### Web admin and API keys
+
+Since stage 9 the server also serves a web admin on the same port, at `http://<phone-ip>:8080/admin/`. It works in desktop and phone browsers, in German or English (browser language, fallback English).
+
+**Setting up**
+
+1. In the app, open **Settings**, section "Web interface" (German: "Weboberfläche"), and set an **admin password** (at least 8 characters). Without a password the web admin stays off and the sign-in page only says to set one in the app. The same section shows the web admin address with copy and a QR code.
+2. Open the address in a browser and sign in. The admin password is separate from API keys: a key sits in plain text in client configs, so whoever copies it does not get admin rights.
+3. Changing the password in the app signs out every browser; removing it switches the web admin off.
+
+**Pages:** Overview (status, endpoint, loaded model and model switch, queue, battery, requests today, share of reused conversations, recent requests), Chat, Models (load, unload), API keys, Settings (port, accelerator, model switching on request, CORS, autostart, idle unload, conversation reuse, authentication on or off, restart), Optimization (start, progress, cancel, result table) and Log. Not in the browser: the model folder, the server-mode screen, the admin password, permissions and stopping the server (it would cut the browser off).
+
+**Settings from the browser** behave like the app: a change to the port, accelerator, model switching, CORS or idle unload restarts a running server. The answer goes out first, then the page shows "Server restarting …", waits until the server answers again and, after a port change, moves to the new port on the same host after a short countdown; the browser stays signed in. If the new port cannot be bound, the server falls back to the old one and the page says "Could not switch to port …".
+
+**API keys**
+
+- Every client gets its own named key (1 to 40 characters, unique ignoring case). A key has the form `pn_` plus 32 hex characters. The list shows name, prefix (`pn_` plus 4 characters), last use, request count and status; a key can be renamed, blocked, unblocked and deleted. A blocked or deleted key gets `401 invalid_api_key` from its next request on; an answer that is already streaming finishes.
+- The secret is shown **once**, when the key is created (web page, or the app's keys screen with copy button and QR code). PocketNode stores only a SHA-256 fingerprint and the prefix, never the secret.
+- Create and manage keys under **API keys** in the web admin or in the app (Settings, "Manage API keys", or the card on the overview). The app's own test chat uses an internal key that is never listed or stored, so it keeps working with zero keys.
+- With zero active keys and authentication on, `/v1` rejects every request. The setting "Disable authentication" still exists and applies to `/v1` only; the web admin always needs the password.
+
+**Upgrading from stage 8:** the old single key becomes the first entry, named "Previous key", so Open WebUI and other clients keep working without changes. The plain value is deleted afterwards, so **the old key can no longer be shown** in the app. Copy it from the client that uses it before updating if you still need it, or create a new key for each client and delete "Previous key" when nobody uses it any more.
+
+**Chat:** the **Chat** page tests models without Open WebUI and lets a phone-only setup be used on its own. It offers a chat list (new, rename, delete), model picker, optional system instruction per chat, streamed answers rendered as Markdown with code blocks, a stop button, and per answer the token count, speed and "Conversation reused" when the engine did not read the history again (stage 8).
+
+- **Attachments:** `.txt`, `.md`, `.csv`, `.json`, `.log`, common code files (read as UTF-8) and `.pdf` (text layer through pdf.js, no OCR). Up to 5 files per message, 2 MB each. The text goes into the message as a fenced block with the file name. If the message and attachments clearly exceed the model's context, the page warns before sending.
+- **Storage:** chats live only in the browser (`localStorage`), nothing is stored on the phone. If the browser blocks storage, the chat works for the session only and says so.
+- **Titles** come from the first message; the page sends no background requests, so the kept conversation of stage 8 is not displaced.
+- If a request fails or the connection breaks, the message stays in the chat marked "not answered" with a button to send it again.
+- Requests from the chat appear as "Web chat" in the request list. Images, web search and tools are not part of this stage.
+
+**Security**
+
+- **HTTP only.** The connection is not encrypted, so the password and the session cookie cross the network in clear text. At home that is the same trust level as the API itself; from outside the home network open the web admin (and the API) only through [Tailscale](https://tailscale.com/) or a similar VPN. The sign-in page says so.
+- **Sign-in:** the password is stored as PBKDF2-HMAC-SHA256 with a random salt. A session is a random 256-bit token in the cookie `pn_admin` (`HttpOnly`, `SameSite=Strict`, path `/admin`), valid 12 hours idle and 7 days at most; it survives a server restart but not an app restart. After 5 wrong passwords from one address that address is locked for 1 minute, doubling with every further failure up to 30 minutes; a correct password does not help during a lock-out, and a success resets the count. More than 30 failures within a minute lock every address until the window passes. Failures are logged as WARN with the address.
+- **Requests that change something** need the header `X-PocketNode-Admin: 1`, and an `Origin` header, if present, must match the host; otherwise `403`. Admin routes never get CORS headers, even with the CORS setting on.
+- **Strict content security policy:** the page loads only its own files (`default-src 'self'`, no inline script or style, no external host). Everything from outside (model answers, key names, file names, log lines) is inserted as text; rendered Markdown passes DOMPurify first. The page loads nothing from the internet, and the vendored libraries (marked, DOMPurify, pdf.js) are pinned in `core/src/main/resources/web/admin/vendor/VERSIONS.md` with their licences.
 
 ### Continuous operation
 
@@ -152,7 +193,7 @@ Requires JDK 17 or newer for the fake backend, JDK 25 for a real model.
 POCKETNODE_API_KEY=dev ./gradlew :core:run
 ```
 
-`POCKETNODE_PORT` changes the port (default 8080). Without `POCKETNODE_API_KEY` a random key is generated and printed. Without `POCKETNODE_MODELS_DIR` the server uses the fake backend.
+`POCKETNODE_PORT` changes the port (default 8080). Without `POCKETNODE_API_KEY` a random key is generated and printed (with the variable, that key is stored as "Dev"). Without `POCKETNODE_MODELS_DIR` the server uses the fake backend. The web admin runs too, at `http://127.0.0.1:8080/admin/`: sign in with `POCKETNODE_ADMIN_PASSWORD`, or with the random password that is printed at start. Keys and settings live in memory only. With `POCKETNODE_DEV_ECHO=1` the fake engine answers with the last user message instead of a fixed text, which helps to try Markdown and HTML in the web chat.
 
 ```bash
 curl -s localhost:8080/health
@@ -244,7 +285,7 @@ All errors use the OpenAI format `{"error": {"message", "type", "code"}}`.
 |---|---|---|
 | 400 | `invalid_json`, `messages_required`, `last_message_must_be_user`, `unsupported_role`, `unsupported_content`, `unsupported_parameter`, `invalid_max_tokens`, `invalid_stop`, `invalid_sampling`, `model_not_loaded`, `context_length_exceeded` | Invalid request |
 | 400 | `invalid_tool`, `invalid_tool_choice`, `invalid_tool_call_id`, `invalid_tool_call` | Invalid `tools` entry (type, name, `parameters`), unknown function in `tool_choice`, `tool` message without a matching call, or tool-call `arguments` that are not a JSON object |
-| 401 | `invalid_api_key` | API key missing or wrong |
+| 401 | `invalid_api_key` | API key missing, wrong, blocked or deleted |
 | 404 | `model_not_found`, `not_found` | Model not installed, or unknown endpoint |
 | 405 | `method_not_allowed` | Wrong HTTP method |
 | 413 | `request_too_large` | Body larger than 4 MiB |
