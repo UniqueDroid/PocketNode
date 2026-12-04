@@ -119,7 +119,8 @@ function route() {
   const root = $('page');
   const handle = module.mount(root, ctx) || {};
   app.page = { name, handle };
-  if (app.status) handle.refresh?.(app.status);
+  // A failed first refresh is not reported here: the tick below repeats it and shows connection problems.
+  if (app.status) Promise.resolve(handle.refresh?.(app.status)).catch(() => {});
   root.focus({ preventScroll: true });
   window.scrollTo(0, 0);
   tick();

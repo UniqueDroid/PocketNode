@@ -90,6 +90,8 @@ async function pdfText(bytes, name) {
   try {
     doc = await task.promise;
   } catch (e) {
+    // Ends the worker of the failed task.
+    task.destroy();
     throw new AttachmentError(e?.name === 'PasswordException' ? 'pdf_locked' : 'pdf_unreadable', name);
   }
   try {

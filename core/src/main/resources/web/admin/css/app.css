@@ -426,6 +426,8 @@ td .meter { margin-top: 6px; }
   overflow-wrap: anywhere;
 }
 .msg-text { white-space: pre-wrap; }
+.msg-unanswered { background: var(--surface); border: 1px dashed var(--line); }
+.msg-unanswered-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px 12px; margin-top: 8px; }
 .msg-assistant { display: flex; flex-direction: column; gap: 10px; }
 .msg-meta { display: flex; align-items: center; gap: 8px; }
 .msg-meta:empty { display: none; }

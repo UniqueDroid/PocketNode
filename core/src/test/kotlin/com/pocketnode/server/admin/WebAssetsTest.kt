@@ -190,6 +190,28 @@ class WebAssetsTest {
     }
 
     @Test
+    fun `markdown module shows raw html and images as text and sanitizes with DOMPurify`() {
+        val code = File(root, MARKDOWN_MODULE).code()
+        // marked: raw HTML and images go out escaped, never as markup.
+        assertTrue(Regex("""\bhtml\s*\(\s*\{\s*text\s*}\s*\)\s*\{\s*return\s+escapeHtml\(\s*text\s*\)""").containsMatchIn(code), "html renderer override")
+        assertTrue(Regex("""\bimage\s*\(\s*\{\s*text\s*}\s*\)\s*\{\s*return\s+escapeHtml\(\s*text\s*\)""").containsMatchIn(code), "image renderer override")
+        assertTrue(code.contains(""".replaceAll('&', '&amp;')""") && code.contains(""".replaceAll('<', '&lt;')"""), "escapeHtml escapes & and <")
+        // DOMPurify: the rendered HTML is sanitized into a fragment with the forbidden tags and attributes.
+        assertTrue(Regex("""DOMPurify\.sanitize\(\s*markdown\.parse\(""").containsMatchIn(code), "DOMPurify.sanitize(markdown.parse(…))")
+        assertTrue(Regex("""\bRETURN_DOM_FRAGMENT\s*:\s*true""").containsMatchIn(code), "RETURN_DOM_FRAGMENT: true")
+        assertTrue(Regex("""\bALLOW_DATA_ATTR\s*:\s*false""").containsMatchIn(code), "ALLOW_DATA_ATTR: false")
+        fun listOf(option: String): Set<String> {
+            val body = Regex("""\b$option\s*:\s*\[([^\]]*)]""").find(code)?.groupValues?.get(1) ?: fail("$option missing")
+            return Regex("""'([^']+)'""").findAll(body).map { it.groupValues[1] }.toSet()
+        }
+        val tags = listOf("FORBID_TAGS")
+        for (tag in setOf("style", "iframe", "img", "form", "input", "button")) assertTrue(tag in tags, "FORBID_TAGS lacks $tag: $tags")
+        val attributes = listOf("FORBID_ATTR")
+        for (attribute in setOf("style", "ping")) assertTrue(attribute in attributes, "FORBID_ATTR lacks $attribute: $attributes")
+        assertTrue(code.contains("""setAttribute('rel', 'noopener noreferrer')"""), "links get rel=noopener noreferrer")
+    }
+
+    @Test
     fun `chat page imports only local modules`() {
         val chat = File(root, "js/pages/chat.js")
         assertTrue(chat.isFile, "js/pages/chat.js missing")

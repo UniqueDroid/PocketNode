@@ -19,7 +19,8 @@ const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 export function mount(root, ctx) {
   root.classList.add('page-chat');
 
-  let chats = store.loadChats();
+  // Answers cut off by a reload or a closed page count as stopped.
+  let chats = store.markInterrupted(store.loadChats());
   let current = chats[0] ?? addChat(null);
   let models = [];
   let modelsKey = null;
@@ -93,6 +94,8 @@ export function mount(root, ctx) {
       el('p', { class: 'tiny muted chat-hint' }, t('chat.hint', { max: MAX_FILES, mb: MAX_MB })))));
 
   window.addEventListener('storage', onStorage);
+  // Closing or reloading the page stops a running answer, so it is saved as stopped rather than as a broken connection.
+  window.addEventListener('beforeunload', stop);
   renderAll();
 
   // Chats
@@ -104,7 +107,7 @@ export function mount(root, ctx) {
   }
 
   function save() {
-    if (!store.saveChats(chats) && store.persistent()) toast(t('chat.save_failed'), 'error');
+    if (!store.saveChats(chats)) toast(t('chat.save_failed'), 'error');
   }
 
   function select(chat) {
@@ -260,14 +263,37 @@ export function mount(root, ctx) {
     return { tokens: UNKNOWN_CONTEXT_TOKENS, context: null };
   }
 
+  /** Sends what is in the composer. */
   async function send() {
     if (!canSend()) return;
-    const chat = current;
     const text = input.value;
     const files = pending.filter((p) => p.text != null);
+    const question = { role: 'user', content: messageContent(text, files), attachments: files.map((f) => ({ name: f.name, tokens: f.tokens })) };
+    if (files.length > 0) question.text = text.trim();
+    await ask(current, question, () => {
+      input.value = '';
+      pending = [];
+    });
+  }
+
+  /** Sends an unanswered question again, as a new turn at the end of the chat. */
+  async function resend(old) {
+    if (stream) return;
+    const chat = current;
+    const question = { role: 'user', content: old.content, attachments: old.attachments || [] };
+    if (old.text != null) question.text = old.text;
+    await ask(chat, question, () => {
+      chat.messages = chat.messages.filter((m) => m !== old);
+    });
+  }
+
+  /**
+   * Streams the answer to question. commit runs once the question is really sent (after a possible context warning).
+   * If no text arrives (failure or stop), the question stays unanswered and is left out of later requests.
+   */
+  async function ask(chat, question, commit) {
     const model = modelSelect.value || chat.model || null;
-    const content = messageContent(text, files);
-    const messages = [...store.history(chat), { role: 'user', content }];
+    const messages = [...store.history(chat), { role: 'user', content: question.content }];
 
     const estimate = estimateTokens(messages.map((m) => m.content).join(''));
     const limit = contextLimit(model);
@@ -282,18 +308,17 @@ export function mount(root, ctx) {
       if (!go || stream || chat !== current) return;
     }
 
-    const userMessage = { role: 'user', content, attachments: files.map((f) => ({ name: f.name, tokens: f.tokens })) };
-    if (files.length > 0) userMessage.text = text.trim();
+    commit();
     const answer = { role: 'assistant', content: '' };
-    chat.messages.push(userMessage, answer);
-    if (!chat.title) chat.title = store.titleFrom(text) || store.titleFrom(files.map((f) => f.name).join(', '));
+    chat.messages.push(question, answer);
+    if (!chat.title) {
+      chat.title = store.titleFrom(store.shownText(question)) || store.titleFrom(question.attachments.map((a) => a.name).join(', '));
+    }
     chat.model = model;
     chat.updatedAt = Date.now();
     chats = [chat, ...chats.filter((c) => c !== chat)];
     save();
 
-    input.value = '';
-    pending = [];
     stream = { chat, answer, controller: new AbortController(), id: null, waiting: true };
     renderAll();
     scrollToEnd(true);
@@ -306,15 +331,31 @@ export function mount(root, ctx) {
     try {
       await apiStream('chat/completions', body, onChunk, stream.controller.signal);
       finished = true;
+      // Marks the answer as complete; the figures follow from the request record.
+      answer.stats = {};
     } catch (e) {
-      if (e?.name === 'AbortError') answer.stopped = true;
-      else answer.error = { code: e?.code ?? 'unknown', status: e?.status ?? null };
+      // A TypeError from reading the body means the connection broke mid-answer.
+      const error = e?.name === 'AbortError' ? null
+        : e instanceof TypeError ? { code: 'network', status: 0 }
+          : { code: e?.code ?? 'unknown', status: e?.status ?? null };
+      if (answer.content) {
+        if (error) answer.error = error;
+        else answer.stopped = true;
+      } else {
+        chat.messages = chat.messages.filter((m) => m !== answer);
+        question.unanswered = true;
+        if (error) question.error = error;
+      }
     }
     const id = stream.id;
     stream = null;
     chat.updatedAt = Date.now();
     save();
-    renderAnswer(answer);
+    if (question.unanswered) {
+      if (chat === current) renderMessages();
+    } else {
+      renderAnswer(answer);
+    }
     renderList();
     updateComposer();
     // The request may have loaded another model: update status and model list now, not at the next poll.
@@ -428,12 +469,17 @@ export function mount(root, ctx) {
   function messageNode(message) {
     if (message.role === 'user') {
       const shown = store.shownText(message);
-      return el('div', { class: 'msg msg-user' },
+      return el('div', { class: ['msg', 'msg-user', message.unanswered ? 'msg-unanswered' : null] },
         shown ? el('div', { class: 'msg-text' }, shown) : null,
         (message.attachments || []).length > 0
           ? el('ul', { class: 'chips chips-sent', 'aria-label': t('chat.attachments') },
             message.attachments.map((a) => chip(a.name, t('chat.tokens_estimate', { tokens: fmtNumber(a.tokens) }))))
-          : null);
+          : null,
+        message.unanswered ? el('div', { class: 'msg-unanswered-row' },
+          el('span', { class: 'tiny msg-error' }, [message.error ? errorText(message.error) : t('chat.stopped'), t('chat.not_answered')].join(' · ')),
+          el('button', {
+            type: 'button', class: 'btn btn-small msg-resend', disabled: Boolean(stream), onclick: () => resend(message),
+          }, t('chat.resend'))) : null);
     }
     const body = el('div', { class: 'msg-body md' });
     const meta = el('div', { class: 'msg-meta tiny muted' });
@@ -464,7 +510,7 @@ export function mount(root, ctx) {
       setChildren(meta, errorText(message.error));
     } else if (message.stopped) {
       setChildren(meta, t('chat.stopped'));
-    } else if (message.stats) {
+    } else if (message.stats?.tokens != null) {
       setChildren(meta, [
         t('chat.stats_tokens', { tokens: fmtNumber(message.stats.tokens) }),
         message.stats.tokens_per_second != null ? t('chat.stats_speed', { value: fmtNumber(message.stats.tokens_per_second, 1) }) : null,
@@ -503,6 +549,7 @@ export function mount(root, ctx) {
     sendButton.disabled = !canSend();
     attachButton.disabled = running;
     deleteButton.disabled = running;
+    for (const button of log.querySelectorAll('.msg-resend')) button.disabled = running;
     log.setAttribute('aria-busy', running ? 'true' : 'false');
     modelSelect.disabled = running || models.length === 0;
     const model = modelSelect.value ? modelName(modelSelect.value) : null;
@@ -531,6 +578,7 @@ export function mount(root, ctx) {
     },
     unmount() {
       window.removeEventListener('storage', onStorage);
+      window.removeEventListener('beforeunload', stop);
       cancelAnimationFrame(frame);
       // Leaving the page stops a running answer; it is kept as stopped.
       stream?.controller.abort();
