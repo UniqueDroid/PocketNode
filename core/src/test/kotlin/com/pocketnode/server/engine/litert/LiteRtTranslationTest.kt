@@ -1,6 +1,8 @@
 package com.pocketnode.server.engine.litert
 
 import com.google.ai.edge.litertlm.Content
+import com.google.ai.edge.litertlm.Contents
+import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.ToolChoice
 import com.google.ai.edge.litertlm.ToolManager
 import com.google.ai.edge.litertlm.tool
@@ -13,6 +15,7 @@ import kotlinx.serialization.json.jsonObject
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import com.google.ai.edge.litertlm.Role as LtRole
 import com.google.ai.edge.litertlm.ToolCall as LtToolCall
@@ -87,5 +90,14 @@ class LiteRtTranslationTest {
         assertTrue("error" in Json.parseToJsonElement(result).jsonObject, result)
         assertEquals(ServerLog.Level.ERROR, logs.single().first)
         assertTrue("get_weather" in logs.single().second)
+    }
+
+    @Test
+    fun `a reply with non-empty channel content is detected`() {
+        assertTrue(Message.model(Contents.of("Hi"), emptyList(), mapOf("thought" to "Let me think.")).hasChannelContent())
+        // Reasoning alone, before any text.
+        assertTrue(Message.model(Contents.of(emptyList()), emptyList(), mapOf("thought" to "Hm")).hasChannelContent())
+        assertFalse(Message.model(Contents.of("Hi"), emptyList(), mapOf("thought" to "")).hasChannelContent())
+        assertFalse(Message.model("Hi").hasChannelContent())
     }
 }

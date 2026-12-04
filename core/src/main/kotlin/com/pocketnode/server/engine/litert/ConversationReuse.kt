@@ -50,6 +50,10 @@ enum class FreshReason(val text: String) {
     CONTEXT_FULL("context full"),
     TOKEN_COUNT_UNKNOWN("token count unknown"),
     PREVIOUS_UNFINISHED("previous request did not finish"),
+    /** The previous answer carried channel content (reasoning) the client never receives, so it was not kept. */
+    PREVIOUS_REASONING("previous answer had hidden reasoning"),
+    /** The engine refused to continue a kept conversation of the loaded model; nothing is kept until the next load. */
+    REUSE_UNSUPPORTED("reuse not supported by this model"),
 }
 
 sealed interface ReuseDecision {

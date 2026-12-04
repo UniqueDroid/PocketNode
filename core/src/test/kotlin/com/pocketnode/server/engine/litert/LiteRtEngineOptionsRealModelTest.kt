@@ -22,6 +22,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * Runs only with `POCKETNODE_TEST_MODEL=/path/to/model.litertlm`. The optimizer's refinement pass against the real
@@ -61,5 +62,32 @@ class LiteRtEngineOptionsRealModelTest {
         println("YNNPACK row outcome: ${ynnpack.outcome}")
         assertEquals(before, ExperimentalFlags.enableYnnpack)
         assertNull(engine.state.value.loaded)
+    }
+
+    @Test
+    fun `serving load with options the model cannot use still loads`() = runBlocking<Unit> {
+        assumeTrue(path != null && File(path).isFile, "POCKETNODE_TEST_MODEL not set")
+        val lines = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val log = ServerLog { level, message, error ->
+            lines += "$level $message"
+            ServerLog.Stderr.log(level, message, error)
+        }
+        val backend = LiteRtLmBackend(cacheDir = System.getProperty("java.io.tmpdir"), log = log)
+        try {
+            // Both options at once: a model without a drafter, or an engine without YNNPACK, fails with them.
+            val loaded = backend.load(
+                ModelFile("test", path!!, File(path).length()),
+                Accelerator.CPU,
+                4,
+                options = EngineOptions(speculativeDecoding = true, ynnpack = true),
+            )
+            println("Serving load with options: $loaded log=${lines.filter { "loaded" in it }}")
+            assertEquals(Accelerator.CPU, loaded.accelerator)
+            if (lines.any { "trying again without engine options" in it }) {
+                assertTrue(lines.last { "loaded on" in it }.endsWith("loaded on CPU"), lines.toString())
+            }
+        } finally {
+            backend.unload()
+        }
     }
 }

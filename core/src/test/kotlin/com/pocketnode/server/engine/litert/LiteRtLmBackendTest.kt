@@ -51,6 +51,10 @@ private class FakeRuntime(
     @Volatile var failSend: Throwable? = null,
     /** Thrown before any output by a send to a conversation that already holds a turn (the engine refusing reuse). */
     @Volatile var failContinuedSend: Throwable? = null,
+    /** Every reply carries channel content (reasoning) before its text, like a template that thinks by default. */
+    @Volatile var channelContent: Boolean = false,
+    /** Loads with any engine option fail (a stale profile, an option the model no longer supports). */
+    val failWithOptions: Boolean = false,
 ) : LiteRtRuntime {
     val opened = CopyOnWriteArrayList<Pair<String, Accelerator>>()
     val npuDirs = CopyOnWriteArrayList<String?>()
@@ -76,6 +80,7 @@ private class FakeRuntime(
         logs += log
         npuDirs += npuLibraryDir
         if (accelerator in failOn) throw IllegalStateException("$accelerator intentionally broken")
+        if (failWithOptions && options.any) throw IllegalStateException("options not supported")
         return FakeSession(this, sessions.size).also { sessions += it }
     }
 }
@@ -135,6 +140,7 @@ private class FakeConversation(val session: FakeSession, val plan: ConversationP
             throw ToolsRejectedException("Failed to parse tool calls: boom", IllegalStateException("native"))
         }
         try {
+            if (runtime.channelContent) emit(SessionOutput.ChannelContent)
             runtime.chunks.forEach { emit(SessionOutput.Text(it)) }
             if (reject) {
                 // Calls the engine returned before failing still come through.
@@ -204,6 +210,50 @@ class LiteRtLmBackendTest {
         // A plain load stays plain.
         backend(runtime, StandardTestDispatcher(testScheduler)).load(model, Accelerator.CPU, 4)
         assertEquals(EngineOptions(), runtime.openedOptions.last())
+    }
+
+    @Test
+    fun `serving load whose options fail retries once without options`() = runTest {
+        val runtime = FakeRuntime(failWithOptions = true)
+        val options = EngineOptions(speculativeDecoding = true)
+        val loaded = backend(runtime, StandardTestDispatcher(testScheduler)).load(model, Accelerator.GPU, 4, options = options)
+        assertEquals(Accelerator.GPU, loaded.accelerator)
+        // The whole chain with the options first (GPU, then CPU), then once plain.
+        assertEquals(listOf(options, options, EngineOptions()), runtime.openedOptions.toList())
+        assertEquals(listOf(Accelerator.GPU, Accelerator.CPU, Accelerator.GPU), runtime.opened.map { it.second })
+        val warning = logs.last { it.first == ServerLog.Level.WARN }.second
+        assertTrue("speculative decoding" in warning && "without engine options" in warning, warning)
+        assertEquals("Model 'gemma' loaded on GPU", logs.last { it.first == ServerLog.Level.INFO }.second)
+    }
+
+    @Test
+    fun `serving load fails as before when the plain retry fails too`() = runTest {
+        val runtime = FakeRuntime(failOn = setOf(Accelerator.CPU))
+        val options = EngineOptions(ynnpack = true)
+        val error = assertFailsWith<BackendLoadException> {
+            backend(runtime, StandardTestDispatcher(testScheduler)).load(model, Accelerator.CPU, 4, options = options)
+        }
+        assertEquals(listOf(options, EngineOptions()), runtime.openedOptions.toList())
+        assertEquals(true, error.strict)
+        assertEquals(Accelerator.CPU, error.accelerator)
+    }
+
+    @Test
+    fun `strict load whose options fail does not retry without them`() = runTest {
+        // Measurements must see the failure to record the option as unavailable.
+        val runtime = FakeRuntime(failWithOptions = true)
+        val options = EngineOptions(speculativeDecoding = true)
+        assertFailsWith<BackendLoadException> {
+            backend(runtime, StandardTestDispatcher(testScheduler)).load(model, Accelerator.GPU, 4, strict = true, options = options)
+        }
+        assertEquals(listOf(options), runtime.openedOptions.toList())
+    }
+
+    @Test
+    fun `plain serving load that fails is not retried`() = runTest {
+        val runtime = FakeRuntime(failOn = setOf(Accelerator.CPU))
+        assertFailsWith<BackendLoadException> { backend(runtime, StandardTestDispatcher(testScheduler)).load(model, Accelerator.CPU, 4) }
+        assertEquals(1, runtime.opened.size)
     }
 
     @Test
@@ -747,7 +797,8 @@ class LiteRtLmBackendTest {
         backend.generate(firstTurn.copy(maxTokens = 1260)).toList()
         logs.clear()
         backend.generate(secondTurn.copy(maxTokens = 1260)).toList()
-        assertEquals(listOf("Conversation started fresh (context full)"), infos())
+        // The numbers show why: a large max_tokens alone can use up the room ("And?" is estimated at 18 tokens).
+        assertEquals(listOf("Conversation started fresh (context full: 9 kept + ~18 new + 1260 max output tokens > 1280 context tokens)"), infos())
         val session = runtime.sessions.single()
         assertEquals(2, session.conversations.size)
         assertEquals(listOf(session.conversations[1]), session.alive)
@@ -794,12 +845,14 @@ class LiteRtLmBackendTest {
         val session = runtime.sessions.single()
         assertEquals(2, session.conversations.size)
         assertTrue(session.conversations[0].closed)
-        assertEquals(listOf(session.conversations[1]), session.alive)
+        // The engine will refuse again: the answer's conversation is not kept.
+        assertEquals(emptyList(), session.alive)
         assertEquals(listOf(userSpec("Hi"), LiteRtMessageSpec(LiteRtMessageSpec.Kind.MODEL, "Hallo")), session.plans[1].history)
         assertEquals(listOf(userSpec("And?")), session.conversations[1].sent)
         assertEquals(listOf("Conversation reused: 9 history tokens not read again"), infos())
         val warning = logs.single { it.first == ServerLog.Level.WARN }.second
         assertTrue("reuse refused by the engine" in warning && "reading the full history again" in warning, warning)
+        assertTrue("not kept for this model until it is loaded again" in warning, warning)
         assertTrue("prefill work group" in logErrors.last().message.orEmpty(), logErrors.toString())
     }
 
@@ -884,5 +937,67 @@ class LiteRtLmBackendTest {
         logs.clear()
         backend.generate(toolRequest.copy(messages = toolRequest.messages + ChatMessage(Role.ASSISTANT, "", toolCalls = listOf(call)) + result)).toList()
         assertEquals(listOf("Conversation started fresh (history differs)"), infos())
+    }
+
+    @Test
+    fun `after the engine refused reuse the session keeps nothing until the next load`() = runTest {
+        val runtime = FakeRuntime(failContinuedSend = IllegalStateException("Chosen prefill work group size exceeds available state entries (584)."))
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        backend.generate(firstTurn).toList()
+        backend.generate(secondTurn).toList()
+        logs.clear()
+        logErrors.clear()
+        val events = backend.generate(thirdTurn).toList()
+        assertEquals(listOf(Token("Hal"), Token("lo"), Done(FinishReason.STOP, Usage(7, 2))), events)
+        // No failed reused send and no second WARN: one fresh conversation that reads the full history.
+        assertEquals(listOf("Conversation started fresh (reuse not supported by this model)"), infos())
+        assertEquals(emptyList(), logs.filter { it.first == ServerLog.Level.WARN })
+        assertEquals(emptyList(), logErrors.toList())
+        val session = runtime.sessions.single()
+        assertEquals(3, session.conversations.size)
+        assertEquals(listOf(userSpec("More?")), session.conversations[2].sent)
+        assertEquals(emptyList(), session.alive)
+        // A new load forgets the refusal.
+        runtime.failContinuedSend = null
+        backend.load(model, Accelerator.GPU, 4)
+        logs.clear()
+        backend.generate(firstTurn).toList()
+        backend.generate(secondTurn).toList()
+        assertEquals(listOf("Conversation started fresh (first request)", "Conversation reused: 9 history tokens not read again"), infos())
+    }
+
+    @Test
+    fun `a reply with channel content is not kept and the next request starts fresh`() = runTest {
+        // A template that thinks by default puts the reasoning into a channel: the client never gets it and sends
+        // back only the text, which matches, but the kept conversation would still hold the reasoning.
+        val runtime = FakeRuntime(channelContent = true)
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        assertEquals(listOf(Token("Hal"), Token("lo"), Done(FinishReason.STOP, Usage(7, 2))), backend.generate(firstTurn).toList())
+        val session = runtime.sessions.single()
+        assertEquals(emptyList(), session.alive)
+        logs.clear()
+        backend.generate(secondTurn).toList()
+        assertEquals(listOf("Conversation started fresh (previous answer had hidden reasoning)"), infos())
+        assertEquals(2, session.conversations.size)
+        assertEquals(listOf(userSpec("Hi"), LiteRtMessageSpec(LiteRtMessageSpec.Kind.MODEL, "Hallo")), session.plans[1].history)
+        assertEquals(listOf(userSpec("And?")), session.conversations[1].sent)
+        // Without reasoning the next answer is kept again.
+        runtime.channelContent = false
+        backend.generate(thirdTurn).toList()
+        backend.generate(GenerationRequest(thirdTurn.messages + assistant("Hallo") + user("Last?"))).toList()
+        assertEquals("Conversation reused: 9 history tokens not read again", infos().last())
+    }
+
+    @Test
+    fun `channel content alone is not output for the tool retry`() = runTest {
+        // The engine fails on the tools after reasoning but before any text: nothing reached the client yet.
+        val runtime = FakeRuntime(chunks = emptyList(), rejectTools = 1, rejectAfterText = true, channelContent = true)
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        backend.generate(toolRequest).toList()
+        assertTrue(logs.any { it.first == ServerLog.Level.WARN && "answering without tools" in it.second }, logs.toString())
+        assertEquals(2, runtime.sessions.single().conversations.size)
     }
 }

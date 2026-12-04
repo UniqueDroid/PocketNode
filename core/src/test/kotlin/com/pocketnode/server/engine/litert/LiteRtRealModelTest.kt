@@ -50,11 +50,14 @@ class LiteRtRealModelTest {
     fun loadModel() {
         assumeTrue(path != null && File(path).isFile, "POCKETNODE_TEST_MODEL not set")
         backend = LiteRtLmBackend(cacheDir = System.getProperty("java.io.tmpdir"), log = recordingLog, conversationReuse = { reuse })
-        runBlocking {
-            val loaded = backend.load(ModelFile("test", path!!, File(path).length()), Accelerator.CPU, 4)
-            assertEquals(Accelerator.CPU, loaded.accelerator)
-            contextTokens = loaded.contextTokens
-        }
+        reload()
+    }
+
+    /** (Re)loads the model on the CPU; a new load also resets what the backend remembers about the session. */
+    private fun reload() = runBlocking {
+        val loaded = backend.load(ModelFile("test", path!!, File(path).length()), Accelerator.CPU, 4)
+        assertEquals(Accelerator.CPU, loaded.accelerator)
+        contextTokens = loaded.contextTokens
     }
 
     @AfterAll
@@ -323,6 +326,21 @@ class LiteRtRealModelTest {
         println("Long history: '${turn2.text()}' ${turn2.last()} log=${logLines.filter { "onversation" in it }}")
         assertTrue("pixel" in turn2.text().lowercase(), turn2.text())
         assertTrue(logLines.none { it.startsWith("ERROR") })
+        if (logLines.any { "reuse refused by the engine" in it }) {
+            // After a refusal the session keeps nothing: the next turn starts fresh at once, without a second refusal.
+            logLines.clear()
+            val turn3 = backend.generate(
+                turn(
+                    first, ChatMessage(Role.ASSISTANT, turn1.text()), ChatMessage(Role.USER, "What is my dog called? Answer with the name only."),
+                    ChatMessage(Role.ASSISTANT, turn2.text()), ChatMessage(Role.USER, "Repeat the name once more."),
+                ),
+            ).toList()
+            println("Turn after refusal: '${turn3.text()}' log=${logLines.filter { "onversation" in it }}")
+            assertTrue("pixel" in turn3.text().lowercase(), turn3.text())
+            assertEquals(listOf("INFO Conversation started fresh (reuse not supported by this model)"), logLines.filter { "onversation" in it })
+            // The refusal holds until the next load; the other tests expect a session that still keeps conversations.
+            reload()
+        }
     }
 
     @Test

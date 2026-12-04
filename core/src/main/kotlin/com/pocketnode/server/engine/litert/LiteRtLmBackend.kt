@@ -58,8 +58,17 @@ class LiteRtLmBackend(
     /** The conversation kept after the last request, at most one. Only touched on [dispatcher]. */
     private var kept: KeptConversation? = null
 
-    /** The last request's conversation was dropped because it did not end naturally. Only touched on [dispatcher]. */
-    private var previousUnfinished = false
+    /**
+     * Why the last request's conversation was not kept although reuse was on ([FreshReason.PREVIOUS_UNFINISHED] or
+     * [FreshReason.PREVIOUS_REASONING]); `null` if it was kept or nothing happened. Only touched on [dispatcher].
+     */
+    private var previousNotKept: FreshReason? = null
+
+    /**
+     * The engine refused to continue a kept conversation of the loaded session. It does so again on every later turn
+     * (seen with granite-350m), so nothing is kept until the next load. Only touched on [dispatcher].
+     */
+    private var reuseRefused = false
 
     /** [owner] identifies the request that kept it. */
     private class KeptConversation(val conversation: LiteRtConversation, val content: KeptContent, val owner: Any)
@@ -70,36 +79,55 @@ class LiteRtLmBackend(
     /**
      * Closes the loaded engine (and with it the kept conversation) before opening the new one: this is the only place
      * where [options] reach an engine, so an option change can never meet a conversation of the old engine.
+     * A serving load (not [strict]) whose [options] fail on every tier is tried once more without options, so a stale
+     * profile cannot keep a model from loading. Strict loads are measurements: they must see the failure.
      */
     override suspend fun load(model: ModelFile, preferred: Accelerator, cpuThreads: Int, strict: Boolean, options: EngineOptions): LoadedModel =
         withContext(dispatcher) {
             closeSession()
-            val order = when {
-                // For measurements: exactly this accelerator, otherwise an error.
-                strict -> listOf(preferred)
-                preferred == Accelerator.CPU -> listOf(Accelerator.CPU)
-                preferred == Accelerator.NPU && npuLibraryDir != null -> listOf(Accelerator.NPU, Accelerator.GPU, Accelerator.CPU)
-                else -> listOf(Accelerator.GPU, Accelerator.CPU)
-            }
-            var lastError: Throwable? = null
-            for (accelerator in order) {
+            try {
+                loadTiers(model, preferred, cpuThreads, strict, options)
+            } catch (e: BackendLoadException) {
+                // A cancelled load is not retried; measurements (strict) must see the failure.
+                if (strict || !options.any || e.cause is CancellationException) throw e
+                log.log(ServerLog.Level.WARN, "Model '${model.id}' could not be loaded${optionsText(options)}; trying again without engine options", e.cause)
                 try {
-                    val opened = runtime.open(model.path, accelerator, cpuThreads, cacheDir, maxTokens, npuLibraryDir, log, options)
-                    session = opened
-                    modelId = model.id
-                    log.log(ServerLog.Level.INFO, "Model '${model.id}' loaded on $accelerator${optionsText(options)}", null)
-                    return@withContext LoadedModel(model.id, accelerator, opened.contextTokens)
-                } catch (e: Throwable) {
-                    lastError = e
-                    if (accelerator != order.last()) {
-                        log.log(ServerLog.Level.WARN, "$accelerator not usable for '${model.id}', trying the next tier", e)
-                    }
+                    loadTiers(model, preferred, cpuThreads, strict = false, options = EngineOptions())
+                } catch (plain: BackendLoadException) {
+                    plain.addSuppressed(e)
+                    throw plain
                 }
             }
-            // A single-entry order (strict, or CPU preferred) means nothing else was tried, so "either" would be wrong.
-            throw if (order.size == 1) BackendLoadException(model.id, order.single(), strict = true, cause = lastError)
-            else BackendLoadException(model.id, order.last(), strict = false, cause = lastError)
         }
+
+    /** Tries the tiers for [preferred] in order; throws [BackendLoadException] if none works. Only on [dispatcher]. */
+    private fun loadTiers(model: ModelFile, preferred: Accelerator, cpuThreads: Int, strict: Boolean, options: EngineOptions): LoadedModel {
+        val order = when {
+            // For measurements: exactly this accelerator, otherwise an error.
+            strict -> listOf(preferred)
+            preferred == Accelerator.CPU -> listOf(Accelerator.CPU)
+            preferred == Accelerator.NPU && npuLibraryDir != null -> listOf(Accelerator.NPU, Accelerator.GPU, Accelerator.CPU)
+            else -> listOf(Accelerator.GPU, Accelerator.CPU)
+        }
+        var lastError: Throwable? = null
+        for (accelerator in order) {
+            try {
+                val opened = runtime.open(model.path, accelerator, cpuThreads, cacheDir, maxTokens, npuLibraryDir, log, options)
+                session = opened
+                modelId = model.id
+                log.log(ServerLog.Level.INFO, "Model '${model.id}' loaded on $accelerator${optionsText(options)}", null)
+                return LoadedModel(model.id, accelerator, opened.contextTokens)
+            } catch (e: Throwable) {
+                lastError = e
+                if (accelerator != order.last()) {
+                    log.log(ServerLog.Level.WARN, "$accelerator not usable for '${model.id}', trying the next tier", e)
+                }
+            }
+        }
+        // A single-entry order (strict, or CPU preferred) means nothing else was tried, so "either" would be wrong.
+        throw if (order.size == 1) BackendLoadException(model.id, order.single(), strict = true, cause = lastError)
+        else BackendLoadException(model.id, order.last(), strict = false, cause = lastError)
+    }
 
     override fun generate(request: GenerationRequest): Flow<GenerationEvent> = flow {
         val ticket = Any()
@@ -128,6 +156,8 @@ class LiteRtLmBackend(
         val text = StringBuilder()
         val calls = mutableListOf<ToolCall>()
         var brokenOff = false
+        // The reply carried channel content (reasoning) the client never gets: the kept conversation would hold it.
+        var hiddenContent = false
         // The answer came from the retry without tools: its conversation is closed, never kept.
         var retriedWithoutTools = false
         // The conversation of the current attempt until it is kept or closed.
@@ -140,7 +170,8 @@ class LiteRtLmBackend(
                     // prompt_tokens is the whole prompt: what the kept conversation held plus what was read now.
                     if (prompt != null && completion != null) usage = Usage(started.keptTokens + prompt, completion)
                 }.collect { output ->
-                    outputs++
+                    // Channel content does not reach the client, so it is not output (see the retries below).
+                    if (output != SessionOutput.ChannelContent) outputs++
                     when (output) {
                         is SessionOutput.Text -> {
                             chunks++
@@ -148,6 +179,7 @@ class LiteRtLmBackend(
                             emit(GenerationEvent.Token(output.text))
                         }
                         is SessionOutput.ToolCalls -> calls += output.calls
+                        SessionOutput.ChannelContent -> hiddenContent = true
                     }
                 }
             } catch (e: Throwable) {
@@ -157,7 +189,15 @@ class LiteRtLmBackend(
                 // needs a whole prefill work group of free KV entries (1024 for granite-350m). Nothing went out yet,
                 // so the request reads the full history in a new conversation instead.
                 if (started.reused && outputs == 0 && e !is CancellationException && e !is ToolsRejectedException) {
-                    log.log(ServerLog.Level.WARN, "Model '$model': conversation reuse refused by the engine (${e.message}); reading the full history again", e)
+                    // It refuses again on later turns: one WARN per load, then every request starts fresh right away.
+                    reuseRefused = true
+                    log.log(
+                        ServerLog.Level.WARN,
+                        "Model '$model': conversation reuse refused by the engine (${e.message}); reading the full history again. " +
+                            "Conversations are not kept for this model until it is loaded again",
+                        e,
+                    )
+                    hiddenContent = false
                     return run(plan, allowReuse = false, logDecision = false)
                 }
                 throw e
@@ -190,23 +230,30 @@ class LiteRtLmBackend(
             current?.let { finished ->
                 current = null
                 // Kept only after a natural end: not cut at max tokens, no calls dropped (the client never sees them),
-                // and not the retry without tools (its settings differ from what the client asked for).
+                // no hidden channel content (the client cannot send it back, so the next history would match a
+                // conversation that holds more than it), not the retry without tools (its settings differ from what
+                // the client asked for), and not after the engine refused to continue a conversation of this session.
                 val natural = reason != FinishReason.LENGTH && (calls.isEmpty() || plan.tools.isNotEmpty())
-                if (reuse && natural && !retriedWithoutTools) {
+                val notKept = when {
+                    !natural -> FreshReason.PREVIOUS_UNFINISHED
+                    hiddenContent -> FreshReason.PREVIOUS_REASONING
+                    else -> null
+                }
+                if (reuse && notKept == null && !retriedWithoutTools && !reuseRefused) {
                     val reply = LiteRtMessageSpec(LiteRtMessageSpec.Kind.MODEL, text.toString(), toolCalls = calls.map { it.toToolCallSpec() })
                     val content = KeptContent(plan.reuseKey(), plan.history + plan.last.toMessageSpec() + reply)
                     kept = KeptConversation(finished.conversation, content, ticket)
                 } else {
                     runCatching { finished.conversation.close() }
                     // The retry did finish; it is just not kept.
-                    if (reuse && !retriedWithoutTools) previousUnfinished = true
+                    if (reuse && !retriedWithoutTools && notKept != null) previousNotKept = notKept
                 }
             }
-            if (brokenOff && reuse) previousUnfinished = true
+            if (brokenOff && reuse) previousNotKept = FreshReason.PREVIOUS_UNFINISHED
             reason
         } catch (e: Throwable) {
             current?.let { runCatching { it.conversation.close() } }
-            if (reuse) previousUnfinished = true
+            if (reuse) previousNotKept = FreshReason.PREVIOUS_UNFINISHED
             throw e
         }
         if (reason == FinishReason.TOOL_CALLS) {
@@ -228,22 +275,33 @@ class LiteRtLmBackend(
     private fun startConversation(active: LiteRtSession, plan: ConversationPlan, allowReuse: Boolean, logDecision: Boolean): Started {
         val previous = kept
         kept = null
-        val unfinished = previousUnfinished
-        previousUnfinished = false
-        var decision = decideReuse(previous?.content, plan, allowReuse)
+        val notKept = previousNotKept
+        previousNotKept = null
+        var decision = if (allowReuse && reuseRefused) {
+            ReuseDecision.Fresh(FreshReason.REUSE_UNSUPPORTED)
+        } else {
+            decideReuse(previous?.content, plan, allowReuse)
+        }
         var keptTokens = 0
+        // Extra text for the log line, e.g. the numbers behind "context full".
+        var detail: String? = null
         if (decision is ReuseDecision.Reuse) {
             val tokens = previous!!.conversation.tokenCount()
             val room = active.contextTokens
+            val newTokens = estimateTokens(plan.last)
+            // Room for the whole answer is reserved, so a large max_tokens alone can make it "full".
+            val reserved = plan.maxOutputTokens ?: 0
             when {
                 tokens == null -> decision = ReuseDecision.Fresh(FreshReason.TOKEN_COUNT_UNKNOWN)
-                room > 0 && tokens + estimateTokens(plan.last) + (plan.maxOutputTokens ?: 0) > room ->
+                room > 0 && tokens + newTokens + reserved > room -> {
                     decision = ReuseDecision.Fresh(FreshReason.CONTEXT_FULL)
+                    detail = "$tokens kept + ~$newTokens new + $reserved max output tokens > $room context tokens"
+                }
                 else -> keptTokens = tokens
             }
         }
-        if (decision == ReuseDecision.Fresh(FreshReason.FIRST_REQUEST) && unfinished) {
-            decision = ReuseDecision.Fresh(FreshReason.PREVIOUS_UNFINISHED)
+        if (decision == ReuseDecision.Fresh(FreshReason.FIRST_REQUEST) && notKept != null) {
+            decision = ReuseDecision.Fresh(notKept)
         }
         return when (decision) {
             is ReuseDecision.Reuse -> {
@@ -253,7 +311,7 @@ class LiteRtLmBackend(
             is ReuseDecision.Fresh -> {
                 // Close first: never two conversations (two KV caches) alive at once.
                 previous?.let { runCatching { it.conversation.close() } }
-                if (logDecision) log.log(ServerLog.Level.INFO, "Conversation started fresh (${decision.reason.text})", null)
+                if (logDecision) log.log(ServerLog.Level.INFO, "Conversation started fresh (${decision.reason.text}${detail?.let { ": $it" }.orEmpty()})", null)
                 Started(active.openConversation(plan), plan.last.toMessageSpec(), 0, reused = false)
             }
         }
@@ -264,7 +322,7 @@ class LiteRtLmBackend(
         val current = kept ?: return
         if (current.owner !== owner) return
         kept = null
-        previousUnfinished = true
+        previousNotKept = FreshReason.PREVIOUS_UNFINISHED
         runCatching { current.conversation.close() }
     }
 
@@ -273,7 +331,8 @@ class LiteRtLmBackend(
     private fun closeSession() {
         kept?.let { runCatching { it.conversation.close() } }
         kept = null
-        previousUnfinished = false
+        previousNotKept = null
+        reuseRefused = false
         session?.let { runCatching { it.close() } }
         session = null
         modelId = null

@@ -54,6 +54,12 @@ sealed interface SessionOutput {
     data class Text(val text: String) : SessionOutput
 
     data class ToolCalls(val calls: List<ToolCall>) : SessionOutput
+
+    /**
+     * The reply carried content in a channel (e.g. reasoning of a template that thinks by default). The client never
+     * receives it, so it cannot send it back, but the conversation's KV cache holds it. Not output for the client.
+     */
+    data object ChannelContent : SessionOutput
 }
 
 interface LiteRtSession : AutoCloseable {
@@ -186,7 +192,13 @@ private class RealConversation(
             // Without tools the engine's default tool choice is used, exactly as before tool support.
             val messages = toolChoice?.let { conversation.sendMessageAsync(sent, toolChoice = it.toLiteRt()) }
                 ?: conversation.sendMessageAsync(sent)
+            // Reported once: the backend only needs to know that the reply had any.
+            var channelContent = false
             messages.collect { reply ->
+                if (!channelContent && reply.hasChannelContent()) {
+                    channelContent = true
+                    emit(SessionOutput.ChannelContent)
+                }
                 val text = reply.contents.contents.filterIsInstance<Content.Text>().joinToString("") { it.text }
                 if (text.isNotEmpty()) emit(SessionOutput.Text(text))
                 if (reply.toolCalls.isNotEmpty()) {
@@ -260,6 +272,12 @@ internal fun LiteRtMessageSpec.toLiteRt(): Message = when (kind) {
         Message.tool(Contents.of(toolResponses.map { Content.ToolResponse(it.name, it.value) }))
     }
 }
+
+/**
+ * Whether a reply message carries content in a channel (0.20.0: `channels` maps a channel name to its text), e.g. the
+ * reasoning of a template that thinks by default. That content is not part of the reply's text and never reaches the client.
+ */
+internal fun Message.hasChannelContent(): Boolean = channels.values.any { it.isNotEmpty() }
 
 internal fun ToolChoiceSpec.toLiteRt(): ToolChoice = when (this) {
     ToolChoiceSpec.Auto -> ToolChoice.Auto
