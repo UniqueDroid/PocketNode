@@ -43,10 +43,20 @@ data class ConversationPlan(
 ) {
     /** The same conversation without tools and with a new [seed], used when the engine rejects the tools. */
     fun withoutTools(seed: Int): ConversationPlan =
-        copy(tools = emptyList(), toolChoice = null, sampler = sampler.copy(seed = seed))
+        copy(tools = emptyList(), toolChoice = null, sampler = sampler.copy(seed = seed, seedRequested = false))
 }
 
-data class SamplerValues(val topK: Int, val topP: Double, val temperature: Double, val seed: Int)
+data class SamplerValues(
+    val topK: Int,
+    val topP: Double,
+    val temperature: Double,
+    val seed: Int,
+    /**
+     * Whether the client asked for [seed]. Only then is the seed part of the conversation-reuse key.
+     * Requests carry no seed yet (the API does not read one), so [toConversationPlan] always sets `false`.
+     */
+    val seedRequested: Boolean = false,
+)
 
 /** The message that starts the generation. */
 sealed interface LastMessage {

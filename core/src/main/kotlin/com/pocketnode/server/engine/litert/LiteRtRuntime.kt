@@ -3,6 +3,7 @@ package com.pocketnode.server.engine.litert
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
+import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
@@ -24,6 +25,7 @@ import com.pocketnode.server.engine.ToolSpec
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import java.util.Collections
 import com.google.ai.edge.litertlm.ToolCall as LtToolCall
 
 /** The only place that touches LiteRT-LM classes. Replaceable in tests. */
@@ -55,11 +57,26 @@ interface LiteRtSession : AutoCloseable {
     val contextTokens: Int
 
     /**
-     * Cold flow of text chunks and tool calls. Cancellation stops the generation in the engine.
-     * After the last output [onDone] is called with the token counts (`null` if unknown).
+     * Opens a conversation with the plan's system instruction, history, tools, sampler and output limit.
+     * The plan's last message is not sent; that is [LiteRtConversation.send]'s job.
      * Throws [ToolsRejectedException] if the engine rejects the plan's tools (only when the plan has tools).
+     * [close] also closes conversations that are still open.
      */
-    fun generate(plan: ConversationPlan, onDone: (promptTokens: Int?, completionTokens: Int?) -> Unit): Flow<SessionOutput>
+    fun openConversation(plan: ConversationPlan): LiteRtConversation
+}
+
+/** One LiteRT-LM conversation and its KV cache. Every [send] appends the message and the reply to it. */
+interface LiteRtConversation : AutoCloseable {
+    /** Tokens the conversation holds (preface, messages and replies so far); `null` if unknown. */
+    fun tokenCount(): Int?
+
+    /**
+     * Cold flow of text chunks and tool calls for [message]. [toolChoice] is passed only when not `null`.
+     * After the last output [onDone] is called with the tokens read for this message and the tokens generated
+     * (`null` if unknown). Cancellation stops the generation in the engine; the conversation stays open,
+     * the caller closes it. Throws [ToolsRejectedException] if the engine rejects the conversation's tools.
+     */
+    fun send(message: LiteRtMessageSpec, toolChoice: ToolChoiceSpec?, onDone: (promptTokens: Int?, completionTokens: Int?) -> Unit): Flow<SessionOutput>
 }
 
 @OptIn(ExperimentalApi::class)
@@ -104,7 +121,10 @@ private class RealSession(
     override val contextTokens: Int,
     private val log: ServerLog,
 ) : LiteRtSession {
-    override fun generate(plan: ConversationPlan, onDone: (Int?, Int?) -> Unit): Flow<SessionOutput> = flow {
+    /** Conversations not closed yet; normally at most one (the one in use or kept). */
+    private val open: MutableSet<RealConversation> = Collections.synchronizedSet(LinkedHashSet())
+
+    override fun openConversation(plan: ConversationPlan): LiteRtConversation {
         val withTools = plan.tools.isNotEmpty()
         val conversation = try {
             engine.createConversation(
@@ -122,11 +142,34 @@ private class RealSession(
             if (withTools && isToolRejectionMessage(e.message)) throw ToolsRejectedException(e.message.orEmpty(), e)
             throw e
         }
+        return RealConversation(conversation, withTools, contextTokens, onClose = { open -= it }).also { open += it }
+    }
+
+    override fun close() {
+        // The backend closes its conversations first; one left open must not outlive the engine.
+        open.toList().forEach { runCatching { it.close() } }
+        engine.close()
+    }
+}
+
+@OptIn(ExperimentalApi::class)
+private class RealConversation(
+    private val conversation: Conversation,
+    private val withTools: Boolean,
+    private val contextTokens: Int,
+    private val onClose: (RealConversation) -> Unit,
+) : LiteRtConversation {
+    @Volatile
+    private var closed = false
+
+    override fun tokenCount(): Int? = runCatching { conversation.getTokenCount() }.getOrNull()?.takeIf { it >= 0 }
+
+    override fun send(message: LiteRtMessageSpec, toolChoice: ToolChoiceSpec?, onDone: (Int?, Int?) -> Unit): Flow<SessionOutput> = flow {
         try {
-            val message = plan.last.toMessageSpec().toLiteRt()
+            val sent = message.toLiteRt()
             // Without tools the engine's default tool choice is used, exactly as before tool support.
-            val messages = plan.toolChoice?.let { conversation.sendMessageAsync(message, toolChoice = it.toLiteRt()) }
-                ?: conversation.sendMessageAsync(message)
+            val messages = toolChoice?.let { conversation.sendMessageAsync(sent, toolChoice = it.toLiteRt()) }
+                ?: conversation.sendMessageAsync(sent)
             messages.collect { reply ->
                 val text = reply.contents.contents.filterIsInstance<Content.Text>().joinToString("") { it.text }
                 if (text.isNotEmpty()) emit(SessionOutput.Text(text))
@@ -134,6 +177,7 @@ private class RealSession(
                     emit(SessionOutput.ToolCalls(reply.toolCalls.map { LiteRtToolCallSpec(it.name, it.arguments).toToolCall() }))
                 }
             }
+            // "last…" counts describe this message only: with a reused conversation the prefill is just the new message.
             val info = runCatching { conversation.getBenchmarkInfo() }.getOrNull()
             onDone(info?.lastPrefillTokenCount?.takeIf { it > 0 }, info?.lastDecodeTokenCount?.takeIf { it > 0 })
         } catch (e: CancellationException) {
@@ -146,12 +190,15 @@ private class RealSession(
             }
             if (withTools && isToolRejectionMessage(e.message)) throw ToolsRejectedException(e.message.orEmpty(), e)
             throw e
-        } finally {
-            conversation.close()
         }
     }
 
-    override fun close() = engine.close()
+    override fun close() {
+        if (closed) return
+        closed = true
+        onClose(this)
+        conversation.close()
+    }
 }
 
 /** Translates the pure message description into a LiteRT-LM message. */

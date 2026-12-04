@@ -42,10 +42,14 @@ class LiteRtRealModelTest {
     }
     private var contextTokens = 0
 
+    /** The backend's "Reuse conversation" switch. */
+    @Volatile
+    private var reuse = true
+
     @BeforeAll
     fun loadModel() {
         assumeTrue(path != null && File(path).isFile, "POCKETNODE_TEST_MODEL not set")
-        backend = LiteRtLmBackend(cacheDir = System.getProperty("java.io.tmpdir"), log = recordingLog)
+        backend = LiteRtLmBackend(cacheDir = System.getProperty("java.io.tmpdir"), log = recordingLog, conversationReuse = { reuse })
         runBlocking {
             val loaded = backend.load(ModelFile("test", path!!, File(path).length()), Accelerator.CPU, 4)
             assertEquals(Accelerator.CPU, loaded.accelerator)
@@ -255,5 +259,69 @@ class LiteRtRealModelTest {
         val answers = List(4) { backend.generate(ask(prompt, maxTokens = 12)).toList().text() }
         println("Answers without sampling values: $answers")
         assertTrue(answers.toSet().size > 1, "always the same answer: $answers")
+    }
+
+    @Test
+    fun `two-turn chat reuses the conversation and answers from turn 1`() = runBlocking {
+        // granite-350m (1280 tokens) needs 1024 free entries for any prefill, so its history stays short.
+        val filler = "The weather report for the region lists mild temperatures, light wind and occasional clouds. ".repeat(if (contextTokens >= 4096) 40 else 8)
+        val first = ChatMessage(
+            Role.USER,
+            "Here is some background text. $filler\nImportant: my cat is called Miso. Reply with the single word OK.",
+        )
+        // Greedy and with room for the short reply, so that turn 1 ends naturally and is kept.
+        fun turn(vararg messages: ChatMessage) = ask(*messages, maxTokens = 64, sampling = Sampling(topK = 1))
+        logLines.clear()
+        val turn1 = backend.generate(turn(first)).toList()
+        val done1 = turn1.last() as GenerationEvent.Done
+        println("Turn 1: '${turn1.text()}' $done1")
+        assertEquals(FinishReason.STOP, done1.reason)
+        val second = turn(first, ChatMessage(Role.ASSISTANT, turn1.text()), ChatMessage(Role.USER, "What is my cat called? Answer with the name only."))
+
+        val reusedStart = System.nanoTime()
+        val reused = backend.generate(second).toList()
+        val reusedMs = (System.nanoTime() - reusedStart) / 1_000_000
+        val reusedLine = logLines.single { "Conversation reused" in it }
+        val keptTokens = Regex("reused: (\\d+) history").find(reusedLine)!!.groupValues[1].toInt()
+        val reusedUsage = (reused.last() as GenerationEvent.Done).usage!!
+
+        reuse = false
+        val freshStart = System.nanoTime()
+        val fresh = try {
+            backend.generate(second).toList()
+        } finally {
+            reuse = true
+        }
+        val freshMs = (System.nanoTime() - freshStart) / 1_000_000
+        val freshUsage = (fresh.last() as GenerationEvent.Done).usage!!
+        println(
+            "Turn 2 reused: '${reused.text()}' $reusedUsage in $reusedMs ms (kept $keptTokens tokens); " +
+                "fresh: '${fresh.text()}' $freshUsage in $freshMs ms; turn 1 usage ${done1.usage}",
+        )
+        assertTrue("miso" in reused.text().lowercase(), reused.text())
+        // The kept conversation grew by turn 1 instead of starting over.
+        val usage1 = done1.usage!!
+        assertTrue(keptTokens >= usage1.promptTokens + usage1.completionTokens - 2, "kept $keptTokens, turn 1 $usage1")
+        assertTrue(reusedUsage.promptTokens > keptTokens, "reused $reusedUsage, kept $keptTokens")
+        // prompt_tokens means the full prompt either way.
+        assertTrue(kotlin.math.abs(reusedUsage.promptTokens - freshUsage.promptTokens) <= 8, "reused $reusedUsage, fresh $freshUsage")
+    }
+
+    @Test
+    fun `a history too long to continue still gets a correct answer`() = runBlocking {
+        // Leaves fewer free KV entries than a prefill work group needs on small-context models (granite-350m:
+        // 1280 tokens, prefill group 1024), so the engine refuses to continue and the backend falls back.
+        val filler = "The weather report for the region lists mild temperatures, light wind and occasional clouds. ".repeat(40)
+        val first = ChatMessage(Role.USER, "Background: $filler\nImportant: my dog is called Pixel. Reply with the single word OK.")
+        fun turn(vararg messages: ChatMessage) = ask(*messages, maxTokens = 32, sampling = Sampling(topK = 1))
+        val turn1 = backend.generate(turn(first)).toList()
+        assertEquals(FinishReason.STOP, (turn1.last() as GenerationEvent.Done).reason)
+        logLines.clear()
+        val turn2 = backend.generate(
+            turn(first, ChatMessage(Role.ASSISTANT, turn1.text()), ChatMessage(Role.USER, "What is my dog called? Answer with the name only.")),
+        ).toList()
+        println("Long history: '${turn2.text()}' ${turn2.last()} log=${logLines.filter { "onversation" in it }}")
+        assertTrue("pixel" in turn2.text().lowercase(), turn2.text())
+        assertTrue(logLines.none { it.startsWith("ERROR") })
     }
 }

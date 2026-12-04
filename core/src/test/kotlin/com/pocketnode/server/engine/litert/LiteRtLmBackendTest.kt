@@ -16,6 +16,7 @@ import com.pocketnode.server.engine.ToolCall
 import com.pocketnode.server.engine.ToolChoiceSpec
 import com.pocketnode.server.engine.ToolSpec
 import com.pocketnode.server.engine.Usage
+import com.pocketnode.server.engine.withLimits
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -34,8 +35,9 @@ import kotlin.test.assertTrue
 private class FakeRuntime(
     val failOn: Set<Accelerator> = emptySet(),
     val chunks: List<String> = listOf("Hal", "lo"),
+    /** Prefill and decode tokens every send reports. */
     val usage: Pair<Int, Int>? = 7 to 2,
-    val endless: Boolean = false,
+    @Volatile var endless: Boolean = false,
     /** Returned after the text chunks when the plan offers tools. */
     val toolCalls: List<ToolCall> = emptyList(),
     /** How many generations with tools throw [ToolsRejectedException]. */
@@ -44,11 +46,18 @@ private class FakeRuntime(
     val rejectAfterText: Boolean = false,
     /** Return [toolCalls] even when the plan offers no tools (an engine/model that calls anyway). */
     val callsWithoutTools: Boolean = false,
+    /** Thrown by a send after the text chunks. */
+    @Volatile var failSend: Throwable? = null,
+    /** Thrown before any output by a send to a conversation that already holds a turn (the engine refusing reuse). */
+    @Volatile var failContinuedSend: Throwable? = null,
 ) : LiteRtRuntime {
     val opened = CopyOnWriteArrayList<Pair<String, Accelerator>>()
     val npuDirs = CopyOnWriteArrayList<String?>()
     val sessions = CopyOnWriteArrayList<FakeSession>()
     val logs = CopyOnWriteArrayList<ServerLog>()
+
+    /** Opens and closes of sessions and conversations, in order. */
+    val events = CopyOnWriteArrayList<String>()
 
     override fun open(
         modelPath: String,
@@ -63,23 +72,58 @@ private class FakeRuntime(
         logs += log
         npuDirs += npuLibraryDir
         if (accelerator in failOn) throw IllegalStateException("$accelerator intentionally broken")
-        return FakeSession(this).also { sessions += it }
+        return FakeSession(this, sessions.size).also { sessions += it }
     }
 }
 
-private class FakeSession(private val runtime: FakeRuntime) : LiteRtSession {
+private class FakeSession(val runtime: FakeRuntime, val number: Int) : LiteRtSession {
     var closed = false
-    var cancelled = 0
+
+    /** The plans of all conversations opened in this session, in order. */
     val plans = CopyOnWriteArrayList<ConversationPlan>()
+    val conversations = CopyOnWriteArrayList<FakeConversation>()
     override val contextTokens = 1280
 
     var rejected = 0
 
-    override fun generate(plan: ConversationPlan, onDone: (Int?, Int?) -> Unit): Flow<SessionOutput> = flow {
+    /** Cancellations over all conversations. */
+    val cancelled get() = conversations.sumOf { it.cancelled }
+
+    /** Conversations not closed yet. */
+    val alive get() = conversations.filter { !it.closed }
+
+    override fun openConversation(plan: ConversationPlan): LiteRtConversation {
+        check(!closed) { "session closed" }
         plans += plan
-        val reject = plan.tools.isNotEmpty() && rejected < runtime.rejectTools
+        runtime.events += "open conversation ${conversations.size}"
+        return FakeConversation(this, plan, conversations.size).also { conversations += it }
+    }
+
+    override fun close() {
+        closed = true
+        runtime.events += "close session $number"
+    }
+}
+
+/** A multi-turn conversation: every send appends to it, like LiteRT-LM's KV cache. */
+private class FakeConversation(val session: FakeSession, val plan: ConversationPlan, val number: Int) : LiteRtConversation {
+    private val runtime = session.runtime
+    var closed = false
+    var cancelled = 0
+
+    /** Every message sent to this conversation, in order. */
+    val sent = CopyOnWriteArrayList<LiteRtMessageSpec>()
+    var tokens = 0
+
+    override fun tokenCount(): Int = tokens
+
+    override fun send(message: LiteRtMessageSpec, toolChoice: ToolChoiceSpec?, onDone: (Int?, Int?) -> Unit): Flow<SessionOutput> = flow {
+        check(!closed) { "conversation closed" }
+        sent += message
+        if (sent.size > 1) runtime.failContinuedSend?.let { throw it }
+        val reject = plan.tools.isNotEmpty() && session.rejected < runtime.rejectTools
         if (reject && !runtime.rejectAfterText) {
-            rejected++
+            session.rejected++
             throw ToolsRejectedException("Failed to parse tool calls: boom", IllegalStateException("native"))
         }
         try {
@@ -87,13 +131,15 @@ private class FakeSession(private val runtime: FakeRuntime) : LiteRtSession {
             if (reject) {
                 // Calls the engine returned before failing still come through.
                 if (runtime.toolCalls.isNotEmpty()) emit(SessionOutput.ToolCalls(runtime.toolCalls))
-                rejected++
+                session.rejected++
                 throw ToolsRejectedException("Failed to parse tool calls: late", IllegalStateException("native late"))
             }
+            runtime.failSend?.let { throw it }
             if ((plan.tools.isNotEmpty() || runtime.callsWithoutTools) && runtime.toolCalls.isNotEmpty()) {
                 emit(SessionOutput.ToolCalls(runtime.toolCalls))
             }
             if (runtime.endless) awaitCancellation()
+            tokens += (runtime.usage?.first ?: 0) + (runtime.usage?.second ?: 0)
             onDone(runtime.usage?.first, runtime.usage?.second)
         } catch (e: kotlinx.coroutines.CancellationException) {
             cancelled++
@@ -102,7 +148,9 @@ private class FakeSession(private val runtime: FakeRuntime) : LiteRtSession {
     }
 
     override fun close() {
+        check(!closed) { "conversation $number closed twice" }
         closed = true
+        runtime.events += "close conversation $number"
     }
 }
 
@@ -112,8 +160,8 @@ class LiteRtLmBackendTest {
     private val logs = CopyOnWriteArrayList<Pair<ServerLog.Level, String>>()
     private val log = ServerLog { level, message, _ -> logs += level to message }
 
-    private fun backend(runtime: FakeRuntime, dispatcher: kotlinx.coroutines.CoroutineDispatcher) =
-        LiteRtLmBackend(runtime = runtime, log = log, dispatcher = dispatcher)
+    private fun backend(runtime: FakeRuntime, dispatcher: kotlinx.coroutines.CoroutineDispatcher, reuse: () -> Boolean = { true }) =
+        LiteRtLmBackend(runtime = runtime, log = log, dispatcher = dispatcher, conversationReuse = reuse)
 
     @Test
     fun `loads on GPU when it works`() = runTest {
@@ -360,6 +408,10 @@ class LiteRtLmBackendTest {
         assertEquals(null, plans[1].toolChoice)
         assertEquals(plans[0].last, plans[1].last)
         assertEquals(plans[0].history, plans[1].history)
+        // The retry starts fresh; the failed attempt's conversation is gone.
+        val conversations = runtime.sessions.single().conversations
+        assertTrue(conversations[0].closed)
+        assertEquals(listOf(conversations[1]), runtime.sessions.single().alive)
         val warning = logs.single { it.first == ServerLog.Level.WARN }.second
         assertTrue("'gemma'" in warning, warning)
         assertTrue("Failed to parse tool calls: boom" in warning, warning)
@@ -440,5 +492,287 @@ class LiteRtLmBackendTest {
         val runtime = FakeRuntime()
         backend(runtime, StandardTestDispatcher(testScheduler)).load(model, Accelerator.GPU, 4)
         assertTrue(runtime.logs.single() === log)
+    }
+
+    // --- Conversation reuse ---
+
+    private fun user(text: String) = ChatMessage(Role.USER, text)
+    private fun assistant(text: String) = ChatMessage(Role.ASSISTANT, text)
+    private fun userSpec(text: String) = LiteRtMessageSpec(LiteRtMessageSpec.Kind.USER, text)
+    private val firstTurn = GenerationRequest(listOf(user("Hi")))
+
+    /** The second turn of [firstTurn]: the fake's answer is always "Hallo". */
+    private val secondTurn = GenerationRequest(listOf(user("Hi"), assistant("Hallo"), user("And?")))
+    private val thirdTurn = GenerationRequest(secondTurn.messages + assistant("Hallo") + user("More?"))
+    private fun infos() = logs.filter { it.first == ServerLog.Level.INFO && it.second.startsWith("Conversation") }.map { it.second }
+
+    @Test
+    fun `second request sends only the new message`() = runTest {
+        val runtime = FakeRuntime()
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        backend.generate(firstTurn).toList()
+        val events = backend.generate(secondTurn).toList()
+        assertEquals(listOf(Token("Hal"), Token("lo"), Done(FinishReason.STOP, Usage(16, 2))), events)
+        backend.generate(thirdTurn).toList()
+        val session = runtime.sessions.single()
+        assertEquals(1, session.conversations.size)
+        assertEquals(listOf(userSpec("Hi"), userSpec("And?"), userSpec("More?")), session.conversations.single().sent)
+        assertFalse(session.conversations.single().closed)
+    }
+
+    @Test
+    fun `tool results continue the conversation that made the calls`() = runTest {
+        val runtime = FakeRuntime(chunks = emptyList(), toolCalls = listOf(call))
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        backend.generate(toolRequest).toList()
+        // The client echoes the call with an id of its own and its own key order.
+        val echoed = ToolCall("call_client", "get_weather", """{ "city": "Berlin" }""")
+        val followUp = toolRequest.copy(
+            messages = toolRequest.messages + ChatMessage(Role.ASSISTANT, "", toolCalls = listOf(echoed)) +
+                ChatMessage(Role.TOOL, """{"t":21}""", toolCallId = "call_client", toolName = "get_weather"),
+        )
+        backend.generate(followUp).toList()
+        val conversation = runtime.sessions.single().conversations.single()
+        assertEquals(2, conversation.sent.size)
+        assertEquals(LastMessage.ToolResults(listOf(ClientToolResult("get_weather", """{"t":21}"""))).toMessageSpec(), conversation.sent[1])
+    }
+
+    @Test
+    fun `prompt tokens count kept plus new`() = runTest {
+        val runtime = FakeRuntime(usage = 7 to 2)
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        assertEquals(Usage(7, 2), (backend.generate(firstTurn).toList().last() as Done).usage)
+        // 9 tokens kept (7 read + 2 generated), 7 newly read.
+        assertEquals(Usage(16, 2), (backend.generate(secondTurn).toList().last() as Done).usage)
+        assertEquals(Usage(25, 2), (backend.generate(thirdTurn).toList().last() as Done).usage)
+    }
+
+    @Test
+    fun `log line says reused or fresh`() = runTest {
+        val runtime = FakeRuntime()
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        backend.generate(firstTurn).toList()
+        backend.generate(secondTurn).toList()
+        backend.generate(GenerationRequest(listOf(user("Other chat")))).toList()
+        backend.generate(GenerationRequest(listOf(user("Other chat")), maxTokens = 50)).toList()
+        assertEquals(
+            listOf(
+                "Conversation started fresh (first request)",
+                "Conversation reused: 9 history tokens not read again",
+                "Conversation started fresh (history differs)",
+                "Conversation started fresh (settings differ)",
+            ),
+            infos(),
+        )
+    }
+
+    @Test
+    fun `cancelled request drops the kept conversation`() = runTest {
+        val runtime = FakeRuntime()
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        backend.generate(firstTurn).toList()
+        runtime.endless = true
+        assertEquals(Token("Hal"), backend.generate(secondTurn).first())
+        val session = runtime.sessions.single()
+        assertEquals(1, session.cancelled)
+        assertEquals(emptyList(), session.alive)
+        runtime.endless = false
+        logs.clear()
+        backend.generate(secondTurn).toList()
+        assertEquals(2, session.conversations.size)
+        assertEquals(listOf(userSpec("And?")), session.conversations[1].sent)
+        assertEquals(listOf("Conversation started fresh (previous request did not finish)"), infos())
+    }
+
+    @Test
+    fun `limit-cut request drops it`() = runTest {
+        val runtime = FakeRuntime()
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        // A stop sequence ends the answer early: the kept conversation would hold more than the client got.
+        val cut = backend.generate(firstTurn).withLimits(null, listOf("lo")).toList()
+        assertEquals(Done(FinishReason.STOP, null), cut.last())
+        val session = runtime.sessions.single()
+        assertEquals(emptyList(), session.alive)
+        logs.clear()
+        backend.generate(GenerationRequest(listOf(user("Hi"), assistant("Hal"), user("And?")))).toList()
+        assertEquals(listOf("Conversation started fresh (previous request did not finish)"), infos())
+    }
+
+    @Test
+    fun `answer cut at max tokens drops it`() = runTest {
+        val runtime = FakeRuntime(usage = 7 to 2)
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        val first = backend.generate(firstTurn.copy(maxTokens = 2)).toList()
+        assertEquals(Done(FinishReason.LENGTH, Usage(7, 2)), first.last())
+        assertEquals(emptyList(), runtime.sessions.single().alive)
+        logs.clear()
+        backend.generate(secondTurn.copy(maxTokens = 2)).toList()
+        assertEquals(listOf("Conversation started fresh (previous request did not finish)"), infos())
+    }
+
+    @Test
+    fun `a collector that stops at Done keeps the conversation`() = runTest {
+        val runtime = FakeRuntime()
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        // withLimits stops collecting at Done, which aborts the backend's flow right there.
+        backend.generate(firstTurn).withLimits(null, listOf("zzz")).toList()
+        backend.generate(secondTurn).withLimits(null, listOf("zzz")).toList()
+        assertEquals(1, runtime.sessions.single().conversations.size)
+    }
+
+    @Test
+    fun `failure drops it`() = runTest {
+        val runtime = FakeRuntime()
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        backend.generate(firstTurn).toList()
+        runtime.failSend = IllegalStateException("native crash")
+        assertFailsWith<IllegalStateException> { backend.generate(secondTurn).toList() }
+        val session = runtime.sessions.single()
+        assertEquals(emptyList(), session.alive)
+        runtime.failSend = null
+        logs.clear()
+        backend.generate(secondTurn).toList()
+        assertEquals(2, session.conversations.size)
+        assertEquals(listOf("Conversation started fresh (previous request did not finish)"), infos())
+    }
+
+    @Test
+    fun `unload drops it`() = runTest {
+        val runtime = FakeRuntime()
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        backend.generate(firstTurn).toList()
+        backend.unload()
+        assertEquals(listOf("open conversation 0", "close conversation 0", "close session 0"), runtime.events.toList())
+    }
+
+    @Test
+    fun `loading another model drops it`() = runTest {
+        val runtime = FakeRuntime()
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        backend.generate(firstTurn).toList()
+        backend.load(model.copy(id = "zwei"), Accelerator.GPU, 4)
+        assertEquals(listOf("open conversation 0", "close conversation 0", "close session 0"), runtime.events.toList())
+        logs.clear()
+        backend.generate(secondTurn).toList()
+        assertEquals(listOf("Conversation started fresh (first request)"), infos())
+        assertEquals(1, runtime.sessions[1].conversations.size)
+    }
+
+    @Test
+    fun `switch off opens and closes a conversation per request`() = runTest {
+        val runtime = FakeRuntime()
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler), reuse = { false })
+        backend.load(model, Accelerator.GPU, 4)
+        assertEquals(Usage(7, 2), (backend.generate(firstTurn).toList().last() as Done).usage)
+        assertEquals(Usage(7, 2), (backend.generate(secondTurn).toList().last() as Done).usage)
+        val session = runtime.sessions.single()
+        assertEquals(2, session.conversations.size)
+        assertEquals(emptyList(), session.alive)
+        assertEquals(listOf(userSpec("Hi")), session.conversations[0].sent)
+        assertEquals(listOf(userSpec("And?")), session.conversations[1].sent)
+        assertEquals(listOf(userSpec("Hi"), LiteRtMessageSpec(LiteRtMessageSpec.Kind.MODEL, "Hallo")), session.plans[1].history)
+        assertEquals(listOf("Conversation started fresh (reuse switched off)", "Conversation started fresh (reuse switched off)"), infos())
+    }
+
+    @Test
+    fun `switching off drops the kept conversation`() = runTest {
+        val runtime = FakeRuntime()
+        var reuse = true
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler), reuse = { reuse })
+        backend.load(model, Accelerator.GPU, 4)
+        backend.generate(firstTurn).toList()
+        reuse = false
+        backend.generate(secondTurn).toList()
+        val session = runtime.sessions.single()
+        assertEquals(2, session.conversations.size)
+        assertEquals(emptyList(), session.alive)
+    }
+
+    @Test
+    fun `full context starts fresh`() = runTest {
+        val runtime = FakeRuntime(usage = 7 to 2)
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        // 1280 context tokens: 9 kept + the new message + 1260 reserved for the answer do not fit.
+        backend.generate(firstTurn.copy(maxTokens = 1260)).toList()
+        logs.clear()
+        backend.generate(secondTurn.copy(maxTokens = 1260)).toList()
+        assertEquals(listOf("Conversation started fresh (context full)"), infos())
+        val session = runtime.sessions.single()
+        assertEquals(2, session.conversations.size)
+        assertEquals(listOf(session.conversations[1]), session.alive)
+    }
+
+    @Test
+    fun `two clients alternating keep at most one conversation`() = runTest {
+        val runtime = FakeRuntime()
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        val a = GenerationRequest(listOf(user("A")))
+        val b = GenerationRequest(listOf(user("B")))
+        backend.generate(a).toList()
+        backend.generate(b).toList()
+        backend.generate(GenerationRequest(a.messages + assistant("Hallo") + user("A2"))).toList()
+        backend.generate(GenerationRequest(b.messages + assistant("Hallo") + user("B2"))).toList()
+        val session = runtime.sessions.single()
+        assertEquals(4, session.conversations.size)
+        assertEquals(1, session.alive.size)
+        // Every fresh conversation got the full history of its own client.
+        assertEquals(listOf(userSpec("B"), LiteRtMessageSpec(LiteRtMessageSpec.Kind.MODEL, "Hallo")), session.plans[3].history)
+        assertEquals(listOf(userSpec("B2")), session.conversations[3].sent)
+    }
+
+    @Test
+    fun `tool calls dropped because no tools were offered are not kept`() = runTest {
+        val runtime = FakeRuntime(toolCalls = listOf(call), callsWithoutTools = true)
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        backend.generate(firstTurn).toList()
+        assertEquals(emptyList(), runtime.sessions.single().alive)
+    }
+
+    @Test
+    fun `reuse refused by the engine falls back to a fresh conversation`() = runTest {
+        // LiteRT-LM needs a whole prefill work group of free KV entries, e.g. 1024 for granite-350m.
+        val runtime = FakeRuntime(failContinuedSend = IllegalStateException("Chosen prefill work group size exceeds available state entries (584)."))
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        backend.generate(firstTurn).toList()
+        logs.clear()
+        val events = backend.generate(secondTurn).toList()
+        assertEquals(listOf(Token("Hal"), Token("lo"), Done(FinishReason.STOP, Usage(7, 2))), events)
+        val session = runtime.sessions.single()
+        assertEquals(2, session.conversations.size)
+        assertTrue(session.conversations[0].closed)
+        assertEquals(listOf(session.conversations[1]), session.alive)
+        assertEquals(listOf(userSpec("Hi"), LiteRtMessageSpec(LiteRtMessageSpec.Kind.MODEL, "Hallo")), session.plans[1].history)
+        assertEquals(listOf(userSpec("And?")), session.conversations[1].sent)
+        assertEquals(listOf("Conversation reused: 9 history tokens not read again"), infos())
+        val warning = logs.single { it.first == ServerLog.Level.WARN }.second
+        assertTrue("reuse failed" in warning && "prefill work group" in warning, warning)
+    }
+
+    @Test
+    fun `a failure after output of a reused conversation is not retried`() = runTest {
+        val runtime = FakeRuntime()
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        backend.generate(firstTurn).toList()
+        runtime.failSend = IllegalStateException("late")
+        // The text went out before the failure: answering again would append a second answer.
+        assertFailsWith<IllegalStateException> { backend.generate(secondTurn).toList() }
+        assertEquals(1, runtime.sessions.single().conversations.size)
+        assertEquals(emptyList(), runtime.sessions.single().alive)
     }
 }
