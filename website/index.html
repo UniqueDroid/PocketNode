@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>PocketNode – Your AI server, running locally on Android</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="PocketNode turns an Android smartphone into a local LLM server with an OpenAI-compatible API, GPU acceleration and foreground-service persistence. No cloud.">
+  <link rel="icon" type="image/svg+xml" href="brand/pocketnode-mark.svg">
+  <link rel="icon" type="image/png" sizes="32x32" href="brand/favicon-32.png">
+  <link rel="apple-touch-icon" href="brand/apple-touch-icon.png">
+  <style>
+    :root {
+      --ground: #F6FAF7; --surface: #FFFFFF; --surface-200: #E6EFEA;
+      --ink: #0F1F1A; --muted: #4E615A; --border: #CBD9D2;
+      --brand: #0B8A4E; --brand-bright: #2BD67B; --brand-tint: #CFF5DF;
+      --phone-body: #0F1F1A; --accent: #FFB020; --accent-text: #8A5300;
+      --on-brand: #FFFFFF; --code-bg: #0F1F1A; --code-ink: #EAF5EF;
+      --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px; --space-6: 24px; --space-8: 32px; --space-12: 48px; --space-16: 64px;
+      --radius-sm: 6px; --radius-lg: 14px;
+      --font-sans: Inter, system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --ground: #0B1411; --surface: #101C18; --surface-200: #13221D;
+        --ink: #EAF5EF; --muted: #9BB0A8; --border: #24382F;
+        --brand: #2BD67B; --brand-tint: #123D2B; --phone-body: #16302A;
+        --accent-text: #FFC453; --on-brand: #0B1411; --code-bg: #07100D;
+      }
+      .art .blk { fill: #1C2F28;
+      }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--ground); color: var(--ink); font: 400 16px/24px var(--font-sans); }
+    a { color: var(--brand); }
+    a:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; border-radius: 2px; }
+    code { font: 400 14px/20px var(--font-mono); }
+
+    .hdr { position: sticky; top: 0; z-index: 10; height: var(--space-16); display: flex; align-items: center; gap: var(--space-6);
+      padding: 0 var(--space-6); background: color-mix(in srgb, var(--ground) 88%, transparent); backdrop-filter: blur(8px); border-bottom: 1px solid var(--border); }
+    .hdr .home { display: flex; }
+    .hdr .home img { height: 32px; width: auto; display: block; }
+    .hdr nav { display: flex; gap: var(--space-6); flex: 1; }
+    .hdr nav a { font: 600 14px/20px var(--font-sans); color: var(--muted); text-decoration: none; }
+    .hdr nav a:hover { color: var(--ink); }
+
+    .btn { font: 600 14px/20px var(--font-sans); height: 40px; padding: 0 var(--space-4); border-radius: var(--radius-lg);
+      border: 1px solid transparent; display: inline-flex; align-items: center; gap: var(--space-2); text-decoration: none; white-space: nowrap; }
+    .btn-lg { height: 48px; padding: 0 var(--space-6); font-size: 16px; }
+    .btn-primary { background: var(--brand); color: var(--on-brand); }
+    .btn-primary:hover { filter: brightness(1.08); }
+    .btn-secondary { color: var(--ink); border-color: var(--border); background: var(--surface); }
+    .btn-secondary:hover { border-color: var(--muted); }
+
+    .wrap { max-width: 1040px; margin: 0 auto; padding: 0 var(--space-6); }
+    section { padding: 0; }
+
+    .hero { display: grid; grid-template-columns: 1.15fr .85fr; gap: var(--space-8); align-items: center; padding: var(--space-16) 0 var(--space-8); }
+    .eyebrow { display: inline-flex; align-items: center; gap: var(--space-2); font: 600 13px/18px var(--font-sans); color: var(--brand);
+      background: var(--brand-tint); padding: var(--space-1) var(--space-3); border-radius: 999px; margin: 0 0 var(--space-4); }
+    .eyebrow::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--brand-bright); }
+    .hero h1 { font: 800 56px/60px var(--font-sans); letter-spacing: -0.03em; margin: 0 0 var(--space-4); }
+    .hero h1 span { color: var(--brand); }
+    .lead { color: var(--muted); font-size: 18px; line-height: 28px; margin: 0 0 var(--space-6); max-width: 34em; }
+    .cta { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+    .art { width: 100%; height: auto; display: block; }
+    .art .slab { fill: var(--phone-body); } .art .tint { fill: var(--brand-tint); } .art .blk { fill: var(--surface-200); }
+    .art .node { fill: var(--brand-bright); } .art .acc { fill: var(--accent); } .art .slot { fill: #2E4A40; }
+    .art .link { stroke: var(--brand-bright); stroke-width: 6; stroke-linecap: round; }
+    .art .alink { stroke: var(--accent); stroke-width: 6; stroke-linecap: round; stroke-dasharray: 0 14; }
+
+    .facts { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--space-4); margin: var(--space-8) 0 0; padding: var(--space-6) 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+    .facts strong { display: block; font: 700 22px/28px var(--font-sans); letter-spacing: -0.01em; }
+    .facts span { color: var(--muted); font-size: 14px; line-height: 20px; }
+
+    h2 { font: 700 28px/34px var(--font-sans); letter-spacing: -0.02em; margin: var(--space-12) 0 var(--space-6); }
+    .features { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: var(--space-4); }
+    .features div { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: var(--space-6); }
+    .features h3 { font: 700 17px/24px var(--font-sans); margin: 0 0 var(--space-1); }
+    .features p { margin: 0; color: var(--muted); font-size: 14px; line-height: 21px; }
+
+    .steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: var(--space-4); }
+    .steps li { border-top: 3px solid var(--brand-bright); padding-top: var(--space-3); }
+    .steps .n { font: 500 13px/20px var(--font-mono); color: var(--muted); }
+    .steps strong { display: block; font: 700 16px/22px var(--font-sans); margin: var(--space-1) 0; }
+    .steps p { margin: 0; color: var(--muted); font-size: 14px; line-height: 21px; }
+
+    .api { display: grid; grid-template-columns: .8fr 1.2fr; gap: var(--space-8); align-items: start; }
+    .api p { color: var(--muted); margin: 0 0 var(--space-4); }
+    .api ul { margin: 0; padding-left: 1.2em; color: var(--muted); font-size: 15px; }
+    .api li { margin-bottom: var(--space-1); }
+    .api li code { color: var(--ink); font-size: 13px; }
+    pre { margin: 0; background: var(--code-bg); color: var(--code-ink); border-radius: var(--radius-lg); padding: var(--space-6); overflow-x: auto; font: 400 13px/21px var(--font-mono); }
+    pre .c { color: #7E968D; } pre .k { color: #2BD67B; } pre .s { color: #FFC453; }
+
+    .roadmap { width: 100%; border-collapse: collapse; font-size: 14px; line-height: 20px; }
+    .roadmap th, .roadmap td { text-align: left; padding: var(--space-3) var(--space-2); border-bottom: 1px solid var(--border); vertical-align: top; }
+    .roadmap th { color: var(--muted); font-weight: 600; }
+    .roadmap td:first-child { white-space: nowrap; font-weight: 600; }
+    .roadmap td:nth-child(2) { color: var(--muted); }
+    .pill { display: inline-block; font: 600 12px/18px var(--font-sans); padding: 1px 10px; border-radius: 999px; white-space: nowrap; }
+    .pill.done { background: var(--brand-tint); color: var(--brand); }
+    .pill.open { background: var(--surface-200); color: var(--muted); }
+
+    .note { margin-top: var(--space-12); display: flex; gap: var(--space-4); align-items: flex-start; background: var(--surface); border: 1px solid var(--border);
+      border-radius: var(--radius-lg); padding: var(--space-6); }
+    .note::before { content: ""; flex: none; width: 14px; height: 14px; margin-top: 4px; border-radius: 50%; background: var(--accent); }
+    .note h3 { margin: 0 0 var(--space-1); font: 700 16px/22px var(--font-sans); }
+    .note p { margin: 0; color: var(--muted); font-size: 14px; line-height: 21px; }
+
+    .getit { margin-top: var(--space-12); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-4);
+      background: var(--phone-body); color: #EAF5EF; border-radius: var(--radius-lg); padding: var(--space-8); }
+    .getit h2 { margin: 0 0 var(--space-1); color: #EAF5EF; }
+    .getit p { margin: 0; color: #9BB0A8; }
+    .getit .btn-primary { background: var(--brand-bright); color: #0B1411; }
+
+    footer { border-top: 1px solid var(--border); margin-top: var(--space-12); padding: var(--space-6) 0 var(--space-12); font-size: 14px; line-height: 20px; color: var(--muted); }
+    footer p { margin: 0 0 var(--space-2); }
+
+    @media (max-width: 800px) {
+      .hero, .api { grid-template-columns: 1fr; }
+      .hero { padding-top: var(--space-8); }
+      .hero h1 { font-size: 40px; line-height: 44px; }
+      .art { max-width: 380px; }
+      .facts { grid-template-columns: 1fr 1fr; }
+      .hdr nav { display: none; }
+      .hdr { justify-content: space-between; }
+      .roadmap td:nth-child(2) { display: none; }
+      .roadmap th:nth-child(2) { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <header class="hdr">
+    <a class="home" href="./" aria-label="PocketNode home">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="brand/pocketnode-logo-dark.svg">
+        <img src="brand/pocketnode-logo.svg" alt="PocketNode">
+      </picture>
+    </a>
+    <nav aria-label="Main">
+      <a href="#features">Features</a>
+      <a href="#start">Quick start</a>
+      <a href="#api">API</a>
+      <a href="#roadmap">Roadmap</a>
+      <a href="https://github.com/UniqueDroid/PocketNode">GitHub</a>
+    </nav>
+    <a class="btn btn-primary" href="https://github.com/UniqueDroid/PocketNode/actions/workflows/ci.yml?query=branch%3Amain+is%3Asuccess">Get the APK</a>
+  </header>
+
+  <main class="wrap">
+    <section class="hero">
+      <div>
+        <p class="eyebrow">Open source · MIT · Android 12+</p>
+        <h1>Your AI server, running <span>locally on Android.</span></h1>
+        <p class="lead">PocketNode turns a spare smartphone into a local LLM server with an OpenAI-compatible API. GPU-accelerated, always on, on your own network. No cloud, no account, no data leaving the house.</p>
+        <div class="cta">
+          <a class="btn btn-primary btn-lg" href="#start">Get started</a>
+          <a class="btn btn-secondary btn-lg" href="https://github.com/UniqueDroid/PocketNode">View on GitHub</a>
+        </div>
+      </div>
+      <svg class="art" viewBox="0 0 440 360" role="img" aria-label="A phone with a network of model nodes, serving a client on the network">
+        <rect class="blk" x="250" y="0" width="190" height="150" rx="14"/>
+        <rect class="tint" x="250" y="166" width="190" height="194" rx="14"/>
+        <rect class="slab" x="40" y="20" width="200" height="320" rx="34"/>
+        <rect class="slot" x="110" y="40" width="60" height="10" rx="5"/>
+        <line class="link" x1="140" y1="190" x2="98" y2="120"/>
+        <line class="link" x1="140" y1="190" x2="190" y2="112"/>
+        <line class="link" x1="140" y1="190" x2="102" y2="276"/>
+        <line class="alink" x1="140" y1="190" x2="372" y2="250"/>
+        <circle class="node" cx="140" cy="190" r="30"/>
+        <circle class="node" cx="98" cy="120" r="14"/>
+        <circle class="node" cx="190" cy="112" r="14"/>
+        <circle class="node" cx="102" cy="276" r="14"/>
+        <circle class="acc" cx="372" cy="250" r="34"/>
+      </svg>
+    </section>
+
+    <div class="facts">
+      <div><strong>~10–12 tok/s</strong><span>Gemma 4 E2B on the GPU of a Pixel 7 Pro</span></div>
+      <div><strong>/v1/chat</strong><span>OpenAI-compatible, streaming and tool calling</span></div>
+      <div><strong>LiteRT-LM</strong><span>GPU first, CPU fallback, NPU where available</span></div>
+      <div><strong>100 % local</strong><span>Runs on your network, never goes online</span></div>
+    </div>
+
+    <section id="features">
+      <h2>Built to run as a server</h2>
+      <div class="features">
+        <div><h3>OpenAI-compatible API</h3><p>Chat completions with SSE streaming, tool calling and model listing. Works with Open WebUI and any OpenAI client.</p></div>
+        <div><h3>Hardware-aware</h3><p>An engine optimizer measures GPU, CPU thread variants and NPU on your device and keeps the fastest setup, including speculative decoding and YNNPACK.</p></div>
+        <div><h3>Always on</h3><p>Foreground service, autostart after reboot, idle unload and a dim server-mode screen with burn-in protection.</p></div>
+        <div><h3>Keeps its cool</h3><p>RAM guard before loading, heat limits from thermal status and battery temperature, and a charge-limit hint for 24/7 use.</p></div>
+        <div><h3>Models your way</h3><p>Download any <code>.litertlm</code> model by link (Hugging Face included), import a file, or point it at a folder on the device storage.</p></div>
+        <div><h3>Fast follow-ups</h3><p>Conversation reuse keeps the KV cache between requests, so long chats don't re-read their whole history.</p></div>
+        <div><h3>Device profiles</h3><p>Measured settings per device and model, exportable as JSON and shareable as a community profile.</p></div>
+        <div><h3>Private by default</h3><p>API key with QR code, one request at a time with a small queue, and nothing ever leaves your local network.</p></div>
+      </div>
+    </section>
+
+    <section id="start">
+      <h2>Quick start</h2>
+      <ol class="steps">
+        <li><span class="n">01</span><strong>Install</strong><p>Grab the debug APK from the latest CI run and install it on an arm64 phone with Android 12 or newer.</p></li>
+        <li><span class="n">02</span><strong>Add a model</strong><p>Under Models, paste a link to a <code>.litertlm</code> file, import one, or choose a model folder.</p></li>
+        <li><span class="n">03</span><strong>Allow access</strong><p>Grant “Nearby devices” so clients on your network can connect, and allow unrestricted battery use.</p></li>
+        <li><span class="n">04</span><strong>Start the server</strong><p>Tap Start server and load a model. The overview shows the address and the API key as a QR code.</p></li>
+        <li><span class="n">05</span><strong>Connect</strong><p>Point Open WebUI or any OpenAI client at <code>http://&lt;phone-ip&gt;:8080/v1</code>.</p></li>
+      </ol>
+    </section>
+
+    <section id="api">
+      <h2>Talk to it like OpenAI</h2>
+      <div class="api">
+        <div>
+          <p>Same request format, same error format. Swap the base URL and keep your client.</p>
+          <ul>
+            <li><code>GET /health</code> – status, model, accelerator, heat</li>
+            <li><code>GET /v1/models</code> – installed models</li>
+            <li><code>POST /v1/chat/completions</code> – JSON or SSE stream, <code>tools</code> and <code>tool_choice</code></li>
+          </ul>
+        </div>
+<pre><code><span class="c"># Ask the phone in your drawer</span>
+<span class="k">curl</span> -sN http://192.168.1.42:8080/v1/chat/completions \
+  -H <span class="s">"Authorization: Bearer $POCKETNODE_KEY"</span> \
+  -H <span class="s">"Content-Type: application/json"</span> \
+  -d <span class="s">'{
+    "model": "gemma-4-E2B-it",
+    "stream": true,
+    "messages": [{"role": "user", "content": "Hi!"}]
+  }'</span></code></pre>
+      </div>
+    </section>
+
+    <section id="roadmap">
+      <h2>Roadmap</h2>
+      <table class="roadmap">
+        <thead><tr><th>Stage</th><th>Content</th><th>State</th></tr></thead>
+        <tbody>
+          <tr><td>1 Foundation</td><td>OpenAI-compatible API, auth, queue, streaming, tests, CI</td><td><span class="pill done">done</span></td></tr>
+          <tr><td>2 Engine</td><td>LiteRT-LM backend (GPU / CPU), model folder, foreground service, dashboard</td><td><span class="pill done">done</span></td></tr>
+          <tr><td>3 Robustness</td><td>RAM guard, thermal handling, autostart, idle unload, model download, diagnostics</td><td><span class="pill done">done</span></td></tr>
+          <tr><td>4 Device profiles</td><td>Profiles, engine optimization (GPU / CPU threads / NPU), export, NPU libraries</td><td><span class="pill done">done</span></td></tr>
+          <tr><td>5 Server operation</td><td>Server mode screen, heat limits with battery temperature, charge-limit hint</td><td><span class="pill done">done</span></td></tr>
+          <tr><td>6 Model folder</td><td>Models read in place from the device storage, polish</td><td><span class="pill done">done</span></td></tr>
+          <tr><td>7 Tool calling</td><td><code>tools</code> / <code>tool_choice</code> / <code>tool_calls</code>, load progress</td><td><span class="pill done">done</span></td></tr>
+          <tr><td>8 Performance</td><td>Conversation reuse (KV cache), speculative decoding and YNNPACK in the optimizer</td><td><span class="pill done">done</span></td></tr>
+          <tr><td>9 Web admin</td><td>Web admin with several API keys</td><td><span class="pill open">open</span></td></tr>
+          <tr><td>10 Embeddings</td><td><code>/v1/embeddings</code></td><td><span class="pill open">open</span></td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <div class="note" role="note">
+      <div>
+        <h3>Early stage, for your own use</h3>
+        <p>PocketNode ships as a debug build signed with a key that is public in the repository, so updates install without losing models. Anyone could sign an APK with that key: install only builds from the official repository. Several stages still wait for their device test.</p>
+      </div>
+    </div>
+
+    <div class="getit">
+      <div>
+        <h2>Put a spare phone to work</h2>
+        <p>The debug APK is attached to every successful CI run on <code>main</code> (GitHub sign-in required).</p>
+      </div>
+      <a class="btn btn-primary btn-lg" href="https://github.com/UniqueDroid/PocketNode/actions/workflows/ci.yml?query=branch%3Amain+is%3Asuccess">Get the APK</a>
+    </div>
+
+    <footer>
+      <p><strong>PocketNode</strong> · <a href="https://github.com/UniqueDroid/PocketNode">Source &amp; docs</a> · MIT license</p>
+      <p>Built with <a href="https://github.com/google-ai-edge/LiteRT-LM">LiteRT-LM</a> and <a href="https://ktor.io/">Ktor</a>. A project by UniqueDroid.</p>
+    </footer>
+  </main>
+</body>
+</html>
