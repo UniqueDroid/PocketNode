@@ -4,6 +4,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import com.pocketnode.server.api.ServerLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -21,6 +22,7 @@ class AdminStore(
     private val dataStore: DataStore<Preferences>,
     /** Called after every password change or removal; the app ends all admin sessions there. */
     private val onPasswordChanged: () -> Unit = {},
+    private val log: ServerLog = ServerLog.Stderr,
 ) : ApiKeyPersistence {
     private object Keys {
         val apiKeys = stringPreferencesKey("api_keys")
@@ -62,13 +64,21 @@ class AdminStore(
     }
 
     /**
-     * Moves the plain key of an older version into [store] as "Previous key" (if the store has no keys yet)
-     * and removes the plain value. Idempotent: without a plain value it does nothing. [store] must be
-     * initialised from this persistence.
+     * Moves the plain key of an older version into [store] as "Previous key" (if the store has no keys yet) and
+     * removes the plain value, but only once [store] holds that key: if other keys exist without it (e.g. a list
+     * that replaced an unreadable one), the plain value is its only copy and stays, with a warning. Idempotent.
+     * [store] must be initialised from this persistence; after a failed load it throws [IllegalStateException].
      */
     suspend fun migrateLegacyKey(store: ApiKeyStore) {
         val legacy = dataStore.data.first()[Keys.legacyApiKey] ?: return
-        if (legacy.isNotBlank()) store.importLegacy(legacy, LEGACY_KEY_NAME)
+        if (legacy.isNotBlank()) {
+            store.importLegacy(legacy, LEGACY_KEY_NAME)
+            val hash = sha256Hex(legacy)
+            if (store.list().none { it.hash == hash }) {
+                log.log(ServerLog.Level.WARN, "The key of the previous version is not among the stored keys; it is kept and not migrated", null)
+                return
+            }
+        }
         // Saved first, removed second: a crash in between leaves the plain value, and the next start removes it.
         dataStore.edit { it.remove(Keys.legacyApiKey) }
     }

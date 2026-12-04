@@ -370,7 +370,7 @@ class ServerController(
     }
 
     /** True while an optimization job runs (also before the measurement itself has begun). */
-    val optimizationRunning: Boolean get() = optimization?.isActive == true
+    val optimizationRunning: Boolean get() = synchronized(optimizationLock) { optimization?.isActive == true }
 
     /** Saves the counted key usage; a failure is logged, the counts stay in memory for the next save. */
     private suspend fun saveKeyUsage() {

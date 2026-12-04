@@ -33,6 +33,10 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.net.ServerSocket
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -83,12 +87,13 @@ class AppAdminBackendTest {
         profiles: ProfileCoordinator? = null,
         password: String? = "pbkdf2-sha256\$1\$c2FsdA==\$aGFzaA==",
     ): Pair<ServerController, AppAdminBackend> {
+        lateinit var adminBackend: AppAdminBackend
         val controller = ServerController(
             store, catalog, { backend }, { 2 }, eventLog, scope, admin,
-            host = "127.0.0.1", heat = heat, profiles = profiles,
+            host = "127.0.0.1", heat = heat, profiles = profiles, adminBackend = { adminBackend },
         ).also { controllers += it }
         val changes = SettingsChanges(store, isRunning = { controller.status.value is ServerStatus.Running }, restart = { restarts++ })
-        val adminBackend = AppAdminBackend(
+        adminBackend = AppAdminBackend(
             controller = controller,
             settingsStore = store,
             settingsChanges = changes,
@@ -218,6 +223,48 @@ class AppAdminBackendTest {
         )
         assertTrue(backend.updateSettings(AdminSettingsPatch(accelerator = "GPU")).restarting)
         assertEquals(AcceleratorPreference.GPU, store.current().accelerator)
+    }
+
+    @Test
+    fun `a port change from the browser answers, restarts on the new port and keeps the session`() = runBlocking {
+        val port = freePort()
+        store.update { it.copy(port = port) }
+        val (controller, _) = setUp(password = PasswordHasher.hash("admin-password", 1_000))
+        controller.start()
+        val http = HttpClient.newHttpClient()
+        fun send(port: Int, method: String, path: String, body: String? = null, cookie: String? = null): HttpResponse<String> =
+            http.send(
+                HttpRequest.newBuilder(URI("http://127.0.0.1:$port$path"))
+                    .method(method, body?.let { HttpRequest.BodyPublishers.ofString(it) } ?: HttpRequest.BodyPublishers.noBody())
+                    .header("Content-Type", "application/json")
+                    .header("X-PocketNode-Admin", "1")
+                    .apply { if (cookie != null) header("Cookie", cookie) }
+                    .build(),
+                HttpResponse.BodyHandlers.ofString(),
+            )
+
+        val login = send(port, "POST", "/admin/api/login", """{"password":"admin-password"}""")
+        assertEquals(200, login.statusCode(), login.body())
+        val cookie = login.headers().firstValue("Set-Cookie").get().substringBefore(';')
+        val next = freePort()
+
+        val patch = send(port, "PATCH", "/admin/api/settings", """{"port":$next}""", cookie)
+        assertEquals(200, patch.statusCode(), patch.body())
+        assertEquals("""{"restarting":true,"port":$next}""", patch.body())
+
+        // The restart runs after the answer; poll the new port until the same session gets through.
+        var status: HttpResponse<String>? = null
+        withTimeout(10_000) {
+            while (status?.statusCode() != 200) {
+                delay(50)
+                status = runCatching { send(next, "GET", "/admin/api/status", cookie = cookie) }.getOrNull()
+            }
+        }
+        val body = assertNotNull(status).body()
+        assertTrue("\"port\":$next" in body, body)
+        assertTrue("\"running\":true" in body, body)
+        assertEquals(next, (controller.status.value as ServerStatus.Running).port)
+        assertTrue(runCatching { ServerSocket(port).close() }.isSuccess, "the old port is free again")
     }
 
     @Test

@@ -25,6 +25,28 @@ class ApiKeyStoreTest {
     ): ApiKeyStore = ApiKeyStore(persistence, clock).also { it.init() }
 
     @Test
+    fun `writes are refused after a failed load so the stored keys are not overwritten`() = runTest {
+        var saves = 0
+        var readable = false
+        val persistence = object : ApiKeyPersistence {
+            override suspend fun load(): List<ApiKey> = if (readable) emptyList() else throw IllegalArgumentException("corrupt")
+            override suspend fun save(keys: List<ApiKey>) {
+                saves++
+            }
+        }
+        val store = ApiKeyStore(persistence)
+        assertFailsWith<IllegalArgumentException> { store.init() }
+        assertFailsWith<IllegalStateException> { store.create("Laptop") }
+        assertFailsWith<IllegalStateException> { store.importLegacy("pn-old", "Previous key") }
+        assertEquals(0, saves)
+        // A later successful load lifts the refusal.
+        readable = true
+        store.init()
+        store.create("Laptop")
+        assertEquals(1, saves)
+    }
+
+    @Test
     fun `created secret has pn_ prefix and 32 hex chars`() = runTest {
         val created = newStore().create("Laptop")
         assertTrue(Regex("pn_[0-9a-f]{32}").matches(created.secret), created.secret)

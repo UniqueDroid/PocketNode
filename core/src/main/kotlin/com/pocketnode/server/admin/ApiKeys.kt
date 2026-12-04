@@ -83,7 +83,22 @@ class ApiKeyStore(
     val internalSecret: String = "pn_internal_" + randomHex(32)
     private val internalHash = sha256Hex(internalSecret)
 
-    suspend fun init() = writeLock.withLock { keys = persistence.load() }
+    /** Set when [init] could not read the stored keys: writes would replace them, so they are refused until a load works. */
+    @Volatile
+    private var loadFailed = false
+
+    /** Loads the stored keys. If that fails, the error is thrown and every write throws [IllegalStateException]. */
+    suspend fun init() = writeLock.withLock {
+        try {
+            keys = persistence.load()
+            loadFailed = false
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            loadFailed = true
+            throw e
+        }
+    }
 
     /** All keys sorted by creation time, with pending (not yet saved) usage merged in. */
     fun list(): List<ApiKey> = synchronized(viewLock) { keys.map { merged(it) } }.sortedBy { it.createdAt }
@@ -192,6 +207,7 @@ class ApiKeyStore(
     private fun merged(key: ApiKey): ApiKey = usage[key.id]?.let { merge(key, it) } ?: key
 
     private suspend fun commit(updated: List<ApiKey>) {
+        check(!loadFailed) { "The stored API keys could not be read; they are not overwritten" }
         persistence.save(updated)
         keys = updated
     }

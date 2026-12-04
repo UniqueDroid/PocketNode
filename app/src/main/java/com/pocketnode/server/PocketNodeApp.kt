@@ -53,8 +53,6 @@ import com.pocketnode.server.admin.AppAdminBackend
 import com.pocketnode.server.hardware.readOwnRssBytes
 import com.pocketnode.server.service.ServerStatus
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.flow.stateIn
 import java.io.File
 import java.time.LocalDate
 
@@ -79,31 +77,57 @@ class AppContainer(context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     /** API keys and admin password; a password change ends every admin session. */
-    private val adminStore: AdminStore = AdminStore(settingsData, onPasswordChanged = { adminState.sessions.clear() })
+    private val adminStore: AdminStore =
+        AdminStore(settingsData, onPasswordChanged = { adminState.sessions.clear() }, log = eventLog)
 
     /** Keys, request log, sessions and sign-in throttle for the whole process: every server start gets this one. */
     val adminState: AdminState = AdminState(ApiKeyStore(adminStore, log = eventLog))
 
-    /** The encoded admin password, following the DataStore; set by [adminReady] before any server starts. */
-    @Volatile
-    private var adminPasswordHash: StateFlow<String?>? = null
+    /** The encoded admin password, following the DataStore; `null` also until its first read. */
+    private val adminPasswordHash = MutableStateFlow<String?>(null)
+    private val adminPasswordRead = CompletableDeferred<Unit>()
+
+    /** Completes once the password is read and the keys are loaded and migrated (also when that failed). */
+    private val adminReady = CompletableDeferred<Unit>()
+
+    init {
+        scope.launch {
+            try {
+                adminStore.passwordHash.collect {
+                    adminPasswordHash.value = it
+                    adminPasswordRead.complete(Unit)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                eventLog.log(ServerLog.Level.ERROR, "Admin password could not be read", e)
+            } finally {
+                adminPasswordRead.complete(Unit)
+            }
+        }
+        scope.launch {
+            try {
+                adminPasswordRead.await()
+                adminState.keys.init()
+                adminStore.migrateLegacyKey(adminState.keys)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Without keys /v1 rejects every key (unless auth is off) and key writes are refused; the next app
+                // start reads them again.
+                eventLog.log(ServerLog.Level.ERROR, "API keys could not be read or migrated", e)
+            } finally {
+                adminReady.complete(Unit)
+            }
+        }
+        adminState.keys.startUsageFlush(scope)
+    }
 
     /**
-     * Reads the admin password, loads the keys and moves the plain key of an older version into them: once per
-     * process, awaited before any server listens.
+     * Waits until the admin password is read and the API keys are loaded and migrated. Every server start waits
+     * for it; screens that change keys wait for it before their first write.
      */
-    private val adminReady = scope.async {
-        try {
-            adminPasswordHash = adminStore.passwordHash.stateIn(scope)
-            adminState.keys.init()
-            adminStore.migrateLegacyKey(adminState.keys)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            // Without keys /v1 rejects every key (unless auth is off); the next app start reads them again.
-            eventLog.log(ServerLog.Level.ERROR, "API keys could not be read or migrated", e)
-        }
-    }
+    suspend fun awaitAdminReady() = adminReady.await()
 
     /** Read by the engine per request; follows the setting without blocking on DataStore. */
     private val conversationReuse = ConversationReuseSwitch()
@@ -118,7 +142,6 @@ class AppContainer(context: Context) {
     private val loggedDuplicates: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     init {
-        adminState.keys.startUsageFlush(scope)
         conversationReuse.follow(scope, settingsStore.settings.map { it.conversationReuse }.distinctUntilChanged())
         // Never block the main thread on DataStore: the field is filled asynchronously.
         scope.launch {
@@ -244,7 +267,7 @@ class AppContainer(context: Context) {
         profiles = profiles,
         usedLibraries = { backendLibraries[it] ?: UNKNOWN_LIBRARIES },
         adminBackend = { adminBackend },
-        adminReady = { adminReady.await() },
+        adminReady = { awaitAdminReady() },
     )
 
     /** Settings changes from the app and from the web admin: one rule for when the server restarts. */
@@ -261,7 +284,7 @@ class AppContainer(context: Context) {
         catalog = catalog,
         state = adminState,
         eventLog = eventLog,
-        passwordHash = { adminPasswordHash?.value },
+        passwordHash = { adminPasswordHash.value },
         heat = thermalMonitor.heat,
         scope = scope,
         profiles = profiles,

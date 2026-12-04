@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import com.pocketnode.server.api.ServerLog
 import com.pocketnode.server.settings.SettingsStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -95,17 +96,46 @@ class AdminStoreTest {
     }
 
     @Test
-    fun `a leftover plain key is removed when keys exist already`() = runBlocking {
+    fun `a leftover plain key is removed once the store holds it`() = runBlocking {
         val data = dataStore()
         val admin = AdminStore(data)
         val keys = keysOf(admin)
-        val created = keys.create("Laptop")
-        // As if an earlier run saved the keys but stopped before removing the plain value.
+        keys.importLegacy(LEGACY, "Previous key")
+        // As if an earlier run saved the key but stopped before removing the plain value.
         writeLegacy(data, LEGACY)
         admin.migrateLegacyKey(keys)
-        assertEquals(listOf(created.key.id), keys.list().map { it.id })
-        assertNull(keys.authenticate(LEGACY))
+        assertEquals(LEGACY.take(7), keys.list().single().prefix)
         assertNull(data.data.first()[LEGACY_PREF])
+    }
+
+    @Test
+    fun `a plain key the stored keys do not hold is kept`() = runBlocking {
+        val data = dataStore()
+        val warnings = mutableListOf<String>()
+        val admin = AdminStore(data, log = { level, message, _ -> if (level == ServerLog.Level.WARN) warnings += message })
+        val keys = keysOf(admin)
+        // E.g. a list that replaced an unreadable one: the old key is not in it, so its only copy must stay.
+        val created = keys.create("Laptop")
+        writeLegacy(data, LEGACY)
+        admin.migrateLegacyKey(keys)
+        assertEquals(LEGACY, data.data.first()[LEGACY_PREF])
+        assertEquals(listOf(created.key.id), keys.list().map { it.id })
+        assertEquals(1, warnings.size, warnings.toString())
+    }
+
+    @Test
+    fun `an unreadable key list is neither overwritten nor migrated`() = runBlocking {
+        val data = dataStore()
+        data.edit { it[KEYS_PREF] = "not json" }
+        writeLegacy(data, LEGACY)
+        val admin = AdminStore(data)
+        val keys = ApiKeyStore(admin)
+        assertFailsWith<IllegalArgumentException> { keys.init() }
+        assertFailsWith<IllegalStateException> { admin.migrateLegacyKey(keys) }
+        assertFailsWith<IllegalStateException> { keys.create("Laptop") }
+        val prefs = data.data.first()
+        assertEquals("not json", prefs[KEYS_PREF])
+        assertEquals(LEGACY, prefs[LEGACY_PREF])
     }
 
     @Test
@@ -176,6 +206,7 @@ class AdminStoreTest {
 
     private companion object {
         val LEGACY_PREF = stringPreferencesKey("api_key")
+        val KEYS_PREF = stringPreferencesKey("api_keys")
         const val LEGACY = "pn-A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v"
     }
 }
