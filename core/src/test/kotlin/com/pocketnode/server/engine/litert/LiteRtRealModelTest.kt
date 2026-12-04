@@ -324,4 +324,50 @@ class LiteRtRealModelTest {
         assertTrue("pixel" in turn2.text().lowercase(), turn2.text())
         assertTrue(logLines.none { it.startsWith("ERROR") })
     }
+
+    @Test
+    fun `tool result continues the conversation that made the call`() = runBlocking {
+        // Identical settings in both turns (tools, tool choice, sampler, max tokens), as an agent client sends them.
+        fun turn(messages: List<ChatMessage>) =
+            GenerationRequest(messages, maxTokens = 128, sampling = Sampling(topK = 1), tools = listOf(weatherTool))
+        logLines.clear()
+        val turn1 = backend.generate(turn(listOf(weatherQuestion))).toList()
+        val calls = turn1.filterIsInstance<GenerationEvent.ToolCalls>().flatMap { it.calls }
+        println("Tool turn 1: text='${turn1.text()}' calls=$calls ${turn1.last()}")
+        assumeTrue(calls.isNotEmpty(), "the model answered without a tool call; the continuation cannot be checked")
+        // The client echoes the calls (with our ids) and answers each with an unusual value.
+        val second = turn(
+            listOf(weatherQuestion, ChatMessage(Role.ASSISTANT, turn1.text(), toolCalls = calls)) +
+                calls.map {
+                    ChatMessage(Role.TOOL, """{"city":"Berlin","temperature_c":17,"sky":"foggy"}""", toolCallId = it.id, toolName = it.name)
+                },
+        )
+
+        logLines.clear()
+        val reusedStart = System.nanoTime()
+        val reused = backend.generate(second).toList()
+        val reusedMs = (System.nanoTime() - reusedStart) / 1_000_000
+        val reuseLog = logLines.filter { "onversation" in it }
+        val reusedUsage = (reused.last() as GenerationEvent.Done).usage
+
+        reuse = false
+        val freshStart = System.nanoTime()
+        val fresh = try {
+            backend.generate(second).toList()
+        } finally {
+            reuse = true
+        }
+        val freshMs = (System.nanoTime() - freshStart) / 1_000_000
+        val freshUsage = (fresh.last() as GenerationEvent.Done).usage
+        println(
+            "Tool turn 2 reused: '${reused.text()}' $reusedUsage in $reusedMs ms log=$reuseLog; " +
+                "fresh: '${fresh.text()}' $freshUsage in $freshMs ms",
+        )
+        assertEquals(1, reuseLog.size, reuseLog.toString())
+        assertTrue(reuseLog.single().startsWith("INFO Conversation reused"), reuseLog.toString())
+        fun usesTheResult(text: String) = "17" in text || "fog" in text.lowercase()
+        assertTrue(usesTheResult(reused.text()), reused.text())
+        assertTrue(usesTheResult(fresh.text()), fresh.text())
+        assertTrue(kotlin.math.abs(reusedUsage!!.promptTokens - freshUsage!!.promptTokens) <= 8, "reused $reusedUsage, fresh $freshUsage")
+    }
 }

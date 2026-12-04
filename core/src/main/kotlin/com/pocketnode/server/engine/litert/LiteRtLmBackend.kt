@@ -123,6 +123,8 @@ class LiteRtLmBackend(
         val text = StringBuilder()
         val calls = mutableListOf<ToolCall>()
         var brokenOff = false
+        // The answer came from the retry without tools: its conversation is closed, never kept.
+        var retriedWithoutTools = false
         // The conversation of the current attempt until it is kept or closed.
         var current: Started? = null
         suspend fun run(plan: ConversationPlan, allowReuse: Boolean, logDecision: Boolean) {
@@ -150,7 +152,7 @@ class LiteRtLmBackend(
                 // needs a whole prefill work group of free KV entries (1024 for granite-350m). Nothing went out yet,
                 // so the request reads the full history in a new conversation instead.
                 if (started.reused && outputs == 0 && e !is CancellationException && e !is ToolsRejectedException) {
-                    log.log(ServerLog.Level.WARN, "Model '$model': conversation reuse failed (${e.message}); reading the full history again", null)
+                    log.log(ServerLog.Level.WARN, "Model '$model': conversation reuse refused by the engine (${e.message}); reading the full history again", e)
                     return run(plan, allowReuse = false, logDecision = false)
                 }
                 throw e
@@ -168,6 +170,7 @@ class LiteRtLmBackend(
                 } else {
                     log.log(ServerLog.Level.WARN, "Model '$model' rejected the tools (${e.message}); answering without tools", e.cause)
                     plan = plan.withoutTools(seed = Random.nextInt(1, Int.MAX_VALUE))
+                    retriedWithoutTools = true
                     // Always a new conversation (the failed attempt's one is closed already); the request was logged.
                     run(plan, allowReuse = false, logDecision = false)
                 }
@@ -181,15 +184,17 @@ class LiteRtLmBackend(
             }
             current?.let { finished ->
                 current = null
-                // Kept only after a natural end: not cut at max tokens, no calls dropped (the client never sees them).
+                // Kept only after a natural end: not cut at max tokens, no calls dropped (the client never sees them),
+                // and not the retry without tools (its settings differ from what the client asked for).
                 val natural = reason != FinishReason.LENGTH && (calls.isEmpty() || plan.tools.isNotEmpty())
-                if (reuse && natural) {
+                if (reuse && natural && !retriedWithoutTools) {
                     val reply = LiteRtMessageSpec(LiteRtMessageSpec.Kind.MODEL, text.toString(), toolCalls = calls.map { it.toToolCallSpec() })
                     val content = KeptContent(plan.reuseKey(), plan.history + plan.last.toMessageSpec() + reply)
                     kept = KeptConversation(finished.conversation, content, ticket)
                 } else {
                     runCatching { finished.conversation.close() }
-                    if (reuse) previousUnfinished = true
+                    // The retry did finish; it is just not kept.
+                    if (reuse && !retriedWithoutTools) previousUnfinished = true
                 }
             }
             if (brokenOff && reuse) previousUnfinished = true

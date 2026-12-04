@@ -113,6 +113,9 @@ private class FakeConversation(val session: FakeSession, val plan: ConversationP
 
     /** Every message sent to this conversation, in order. */
     val sent = CopyOnWriteArrayList<LiteRtMessageSpec>()
+
+    /** The tool choice of every send, in order. */
+    val toolChoices = CopyOnWriteArrayList<ToolChoiceSpec?>()
     var tokens = 0
 
     override fun tokenCount(): Int = tokens
@@ -120,6 +123,7 @@ private class FakeConversation(val session: FakeSession, val plan: ConversationP
     override fun send(message: LiteRtMessageSpec, toolChoice: ToolChoiceSpec?, onDone: (Int?, Int?) -> Unit): Flow<SessionOutput> = flow {
         check(!closed) { "conversation closed" }
         sent += message
+        toolChoices += toolChoice
         if (sent.size > 1) runtime.failContinuedSend?.let { throw it }
         val reject = plan.tools.isNotEmpty() && session.rejected < runtime.rejectTools
         if (reject && !runtime.rejectAfterText) {
@@ -158,7 +162,11 @@ class LiteRtLmBackendTest {
     private val model = ModelFile("gemma", "/models/gemma.litertlm", 1)
     private val request = GenerationRequest(listOf(ChatMessage(Role.USER, "Hi")))
     private val logs = CopyOnWriteArrayList<Pair<ServerLog.Level, String>>()
-    private val log = ServerLog { level, message, _ -> logs += level to message }
+    private val logErrors = CopyOnWriteArrayList<Throwable>()
+    private val log = ServerLog { level, message, error ->
+        logs += level to message
+        if (error != null) logErrors += error
+    }
 
     private fun backend(runtime: FakeRuntime, dispatcher: kotlinx.coroutines.CoroutineDispatcher, reuse: () -> Boolean = { true }) =
         LiteRtLmBackend(runtime = runtime, log = log, dispatcher = dispatcher, conversationReuse = reuse)
@@ -408,10 +416,10 @@ class LiteRtLmBackendTest {
         assertEquals(null, plans[1].toolChoice)
         assertEquals(plans[0].last, plans[1].last)
         assertEquals(plans[0].history, plans[1].history)
-        // The retry starts fresh; the failed attempt's conversation is gone.
+        // The retry starts fresh and keeps nothing; the failed attempt's conversation is gone too.
         val conversations = runtime.sessions.single().conversations
         assertTrue(conversations[0].closed)
-        assertEquals(listOf(conversations[1]), runtime.sessions.single().alive)
+        assertEquals(emptyList(), runtime.sessions.single().alive)
         val warning = logs.single { it.first == ServerLog.Level.WARN }.second
         assertTrue("'gemma'" in warning, warning)
         assertTrue("Failed to parse tool calls: boom" in warning, warning)
@@ -760,7 +768,8 @@ class LiteRtLmBackendTest {
         assertEquals(listOf(userSpec("And?")), session.conversations[1].sent)
         assertEquals(listOf("Conversation reused: 9 history tokens not read again"), infos())
         val warning = logs.single { it.first == ServerLog.Level.WARN }.second
-        assertTrue("reuse failed" in warning && "prefill work group" in warning, warning)
+        assertTrue("reuse refused by the engine" in warning && "reading the full history again" in warning, warning)
+        assertTrue("prefill work group" in logErrors.last().message.orEmpty(), logErrors.toString())
     }
 
     @Test
@@ -774,5 +783,75 @@ class LiteRtLmBackendTest {
         assertFailsWith<IllegalStateException> { backend.generate(secondTurn).toList() }
         assertEquals(1, runtime.sessions.single().conversations.size)
         assertEquals(emptyList(), runtime.sessions.single().alive)
+    }
+
+    @Test
+    fun `retry without tools keeps nothing for the next request`() = runTest {
+        val runtime = FakeRuntime(rejectTools = 1)
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        backend.generate(toolRequest).toList()
+        logs.clear()
+        backend.generate(toolRequest.copy(messages = toolRequest.messages + assistant("Hallo") + user("And?"))).toList()
+        val session = runtime.sessions.single()
+        assertEquals(3, session.conversations.size)
+        assertEquals(listOf("Conversation started fresh (first request)"), infos())
+    }
+
+    @Test
+    fun `a reused send passes the tool choice`() = runTest {
+        val runtime = FakeRuntime()
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        val forced = ToolChoiceSpec.Function("get_weather")
+        backend.generate(toolRequest.copy(toolChoice = forced)).toList()
+        backend.generate(toolRequest.copy(messages = toolRequest.messages + assistant("Hallo") + user("And?"), toolChoice = forced)).toList()
+        val conversation = runtime.sessions.single().conversations.single()
+        assertEquals(listOf<ToolChoiceSpec?>(forced, forced), conversation.toolChoices.toList())
+    }
+
+    @Test
+    fun `Open WebUI style history reuses when trimmed and starts fresh when altered`() = runTest {
+        val runtime = FakeRuntime(chunks = listOf("\nHal", "lo  \n"))
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        val system = ChatMessage(Role.SYSTEM, "You are helpful.")
+        backend.generate(GenerationRequest(listOf(system, user("Hi")))).toList()
+        // Open WebUI sends the whole history again, the answer trimmed.
+        backend.generate(GenerationRequest(listOf(system, user("Hi"), assistant("Hallo"), user("And?")))).toList()
+        val session = runtime.sessions.single()
+        assertEquals(1, session.conversations.size)
+        assertEquals(listOf(userSpec("Hi"), userSpec("And?")), session.conversations[0].sent)
+        // The user edits the earlier answer (or reasoning was removed): fresh, with the full history.
+        logs.clear()
+        val altered = listOf(system, user("Hi"), assistant("Hallo"), user("And?"), assistant("Hallo, edited"), user("More?"))
+        backend.generate(GenerationRequest(altered)).toList()
+        assertEquals(listOf("Conversation started fresh (history differs)"), infos())
+        assertEquals(2, session.conversations.size)
+        assertTrue(session.conversations[0].closed)
+        assertEquals(
+            listOf(userSpec("Hi"), LiteRtMessageSpec(LiteRtMessageSpec.Kind.MODEL, "Hallo"), userSpec("And?"), LiteRtMessageSpec(LiteRtMessageSpec.Kind.MODEL, "Hallo, edited")),
+            session.plans[1].history,
+        )
+        assertEquals("You are helpful.", session.plans[1].systemInstruction)
+        assertEquals(listOf(userSpec("More?")), session.conversations[1].sent)
+    }
+
+    @Test
+    fun `text before a tool call is part of the kept content`() = runTest {
+        val runtime = FakeRuntime(toolCalls = listOf(call))
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        val result = ChatMessage(Role.TOOL, """{"t":21}""", toolCallId = "call_abc", toolName = "get_weather")
+        backend.generate(toolRequest).toList()
+        // The client sends the text back with the call: reuse.
+        backend.generate(toolRequest.copy(messages = toolRequest.messages + ChatMessage(Role.ASSISTANT, "Hallo", toolCalls = listOf(call)) + result)).toList()
+        val session = runtime.sessions.single()
+        assertEquals(1, session.conversations.size)
+        // Without the text (the reply now ended in another call): fresh.
+        backend.generate(toolRequest).toList()
+        logs.clear()
+        backend.generate(toolRequest.copy(messages = toolRequest.messages + ChatMessage(Role.ASSISTANT, "", toolCalls = listOf(call)) + result)).toList()
+        assertEquals(listOf("Conversation started fresh (history differs)"), infos())
     }
 }

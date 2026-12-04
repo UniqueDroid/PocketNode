@@ -9,8 +9,11 @@ import kotlinx.serialization.json.JsonObject
 
 /**
  * Everything of a conversation's set-up that must be equal for a kept LiteRT-LM conversation to be reused.
- * The model and its engine options are not part of it: the kept conversation belongs to the loaded session and is
- * closed whenever the session is (unload, model switch, option change, optimization).
+ *
+ * Invariant: the model id and the engine options are deliberately not part of the key. A kept conversation belongs to
+ * the loaded session, and every change of model or engine options goes through `LiteRtLmBackend.load` (or `unload`),
+ * which calls `closeSession` and closes the kept conversation first: model switch, option change, idle unload,
+ * optimization (`EngineManager.exclusive`). Any new way to change the model or its options must keep that path.
  */
 data class ReuseKey(
     val systemInstruction: String?,
@@ -105,9 +108,11 @@ private const val MESSAGE_OVERHEAD_TOKENS = 16
  * for English), used only to decide whether a kept conversation still has room.
  */
 fun estimateTokens(message: LastMessage): Int {
-    val chars = when (message) {
-        is LastMessage.User -> message.text.length
-        is LastMessage.ToolResults -> message.results.sumOf { it.name.length + it.content.length + MESSAGE_OVERHEAD_TOKENS }
+    fun tokens(chars: Int) = (chars + 2) / 3
+    val content = when (message) {
+        is LastMessage.User -> tokens(message.text.length)
+        // Every result carries its own markers (name, response wrapper).
+        is LastMessage.ToolResults -> message.results.sumOf { tokens(it.name.length + it.content.length) + MESSAGE_OVERHEAD_TOKENS }
     }
-    return (chars + 2) / 3 + MESSAGE_OVERHEAD_TOKENS
+    return content + MESSAGE_OVERHEAD_TOKENS
 }

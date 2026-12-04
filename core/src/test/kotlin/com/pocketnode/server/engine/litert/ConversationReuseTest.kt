@@ -158,5 +158,8 @@ class ConversationReuseTest {
         assertTrue(estimateTokens(LastMessage.User("x".repeat(300))) >= 100)
         assertTrue(estimateTokens(results(ClientToolResult("get_weather", "y".repeat(300)))) >= 100)
         assertTrue(estimateTokens(LastMessage.User("")) > 0)
+        // Characters become tokens first; the template overhead is added per message and per result, in tokens.
+        assertEquals(100 + 16, estimateTokens(LastMessage.User("x".repeat(300))))
+        assertEquals((100 + 16) + (50 + 16) + 16, estimateTokens(results(ClientToolResult("get_weather", "y".repeat(289)), ClientToolResult("abc", "z".repeat(147)))))
     }
 }
