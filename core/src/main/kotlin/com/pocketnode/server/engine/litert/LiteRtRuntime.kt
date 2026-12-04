@@ -3,6 +3,7 @@ package com.pocketnode.server.engine.litert
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
+import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
@@ -13,24 +14,28 @@ import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.ModelInfo
 import com.google.ai.edge.litertlm.OpenApiTool
 import com.google.ai.edge.litertlm.SamplerConfig
+import com.google.ai.edge.litertlm.SpeculativeDecodingConfig
+import com.google.ai.edge.litertlm.SpeculativeDecodingMode
 import com.google.ai.edge.litertlm.ToolChoice
 import com.google.ai.edge.litertlm.tool
 import com.pocketnode.server.api.ServerLog
 import com.pocketnode.server.engine.Accelerator
 import com.pocketnode.server.engine.EngineException
+import com.pocketnode.server.engine.EngineOptions
 import com.pocketnode.server.engine.ToolCall
 import com.pocketnode.server.engine.ToolChoiceSpec
 import com.pocketnode.server.engine.ToolSpec
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import java.util.Collections
 import com.google.ai.edge.litertlm.ToolCall as LtToolCall
 
 /** The only place that touches LiteRT-LM classes. Replaceable in tests. */
 interface LiteRtRuntime {
     /**
      * Loads the model. Blocks and throws on errors. [npuLibraryDir] is the directory with the vendor's NPU libraries.
-     * [log] receives problems the session notices on its own.
+     * [log] receives problems the session notices on its own. [options] apply to this engine only.
      */
     fun open(
         modelPath: String,
@@ -40,6 +45,7 @@ interface LiteRtRuntime {
         maxTokens: Int?,
         npuLibraryDir: String? = null,
         log: ServerLog = ServerLog.Stderr,
+        options: EngineOptions = EngineOptions(),
     ): LiteRtSession
 }
 
@@ -48,6 +54,12 @@ sealed interface SessionOutput {
     data class Text(val text: String) : SessionOutput
 
     data class ToolCalls(val calls: List<ToolCall>) : SessionOutput
+
+    /**
+     * The reply carried content in a channel (e.g. reasoning of a template that thinks by default). The client never
+     * receives it, so it cannot send it back, but the conversation's KV cache holds it. Not output for the client.
+     */
+    data object ChannelContent : SessionOutput
 }
 
 interface LiteRtSession : AutoCloseable {
@@ -55,11 +67,26 @@ interface LiteRtSession : AutoCloseable {
     val contextTokens: Int
 
     /**
-     * Cold flow of text chunks and tool calls. Cancellation stops the generation in the engine.
-     * After the last output [onDone] is called with the token counts (`null` if unknown).
+     * Opens a conversation with the plan's system instruction, history, tools, sampler and output limit.
+     * The plan's last message is not sent; that is [LiteRtConversation.send]'s job.
      * Throws [ToolsRejectedException] if the engine rejects the plan's tools (only when the plan has tools).
+     * [close] also closes conversations that are still open.
      */
-    fun generate(plan: ConversationPlan, onDone: (promptTokens: Int?, completionTokens: Int?) -> Unit): Flow<SessionOutput>
+    fun openConversation(plan: ConversationPlan): LiteRtConversation
+}
+
+/** One LiteRT-LM conversation and its KV cache. Every [send] appends the message and the reply to it. */
+interface LiteRtConversation : AutoCloseable {
+    /** Tokens the conversation holds (preface, messages and replies so far); `null` if unknown. */
+    fun tokenCount(): Int?
+
+    /**
+     * Cold flow of text chunks and tool calls for [message]. [toolChoice] is passed only when not `null`.
+     * After the last output [onDone] is called with the tokens read for this message and the tokens generated
+     * (`null` if unknown). Cancellation stops the generation in the engine; the conversation stays open,
+     * the caller closes it. Throws [ToolsRejectedException] if the engine rejects the conversation's tools.
+     */
+    fun send(message: LiteRtMessageSpec, toolChoice: ToolChoiceSpec?, onDone: (promptTokens: Int?, completionTokens: Int?) -> Unit): Flow<SessionOutput>
 }
 
 @OptIn(ExperimentalApi::class)
@@ -72,6 +99,7 @@ object RealLiteRtRuntime : LiteRtRuntime {
         maxTokens: Int?,
         npuLibraryDir: String?,
         log: ServerLog,
+        options: EngineOptions,
     ): LiteRtSession {
         // Without this switch the engine reports no token counts (checked with 0.20.0).
         ExperimentalFlags.enableBenchmark = true
@@ -84,10 +112,21 @@ object RealLiteRtRuntime : LiteRtRuntime {
         }
         val modelContext = runCatching { ModelInfo.from(modelPath).use { it.maxContextTokens() } }.getOrDefault(0)
         val engine = Engine(
-            EngineConfig(modelPath = modelPath, backend = backend, maxNumTokens = maxTokens, cacheDir = cacheDir),
+            EngineConfig(
+                modelPath = modelPath,
+                backend = backend,
+                maxNumTokens = maxTokens,
+                cacheDir = cacheDir,
+                // Off means "not set" (library default), exactly as before the option existed.
+                speculativeDecodingConfig = if (options.speculativeDecoding) SpeculativeDecodingConfig(SpeculativeDecodingMode.ON) else null,
+            ),
         )
+        // YNNPACK has no EngineConfig field, only a process-global flag that initialize() reads when it creates the native
+        // engine. It is set just for this creation and restored afterwards, so a later plain load is not affected.
+        // Loads never overlap: the backend runs them on its single-threaded dispatcher.
+        val ynnpack = options.ynnpack && accelerator == Accelerator.CPU
         try {
-            engine.initialize()
+            withFlagSet(YNNPACK_FLAG, ynnpack) { engine.initialize() }
         } catch (e: Throwable) {
             runCatching { engine.close() }
             throw e
@@ -104,7 +143,10 @@ private class RealSession(
     override val contextTokens: Int,
     private val log: ServerLog,
 ) : LiteRtSession {
-    override fun generate(plan: ConversationPlan, onDone: (Int?, Int?) -> Unit): Flow<SessionOutput> = flow {
+    /** Conversations not closed yet; normally at most one (the one in use or kept). */
+    private val open: MutableSet<RealConversation> = Collections.synchronizedSet(LinkedHashSet())
+
+    override fun openConversation(plan: ConversationPlan): LiteRtConversation {
         val withTools = plan.tools.isNotEmpty()
         val conversation = try {
             engine.createConversation(
@@ -122,18 +164,48 @@ private class RealSession(
             if (withTools && isToolRejectionMessage(e.message)) throw ToolsRejectedException(e.message.orEmpty(), e)
             throw e
         }
+        return RealConversation(conversation, withTools, contextTokens, onClose = { open -= it }).also { open += it }
+    }
+
+    override fun close() {
+        // The backend closes its conversations first; one left open must not outlive the engine.
+        open.toList().forEach { runCatching { it.close() } }
+        engine.close()
+    }
+}
+
+@OptIn(ExperimentalApi::class)
+private class RealConversation(
+    private val conversation: Conversation,
+    private val withTools: Boolean,
+    private val contextTokens: Int,
+    private val onClose: (RealConversation) -> Unit,
+) : LiteRtConversation {
+    @Volatile
+    private var closed = false
+
+    override fun tokenCount(): Int? = runCatching { conversation.getTokenCount() }.getOrNull()?.takeIf { it >= 0 }
+
+    override fun send(message: LiteRtMessageSpec, toolChoice: ToolChoiceSpec?, onDone: (Int?, Int?) -> Unit): Flow<SessionOutput> = flow {
         try {
-            val message = plan.last.toMessageSpec().toLiteRt()
+            val sent = message.toLiteRt()
             // Without tools the engine's default tool choice is used, exactly as before tool support.
-            val messages = plan.toolChoice?.let { conversation.sendMessageAsync(message, toolChoice = it.toLiteRt()) }
-                ?: conversation.sendMessageAsync(message)
+            val messages = toolChoice?.let { conversation.sendMessageAsync(sent, toolChoice = it.toLiteRt()) }
+                ?: conversation.sendMessageAsync(sent)
+            // Reported once: the backend only needs to know that the reply had any.
+            var channelContent = false
             messages.collect { reply ->
+                if (!channelContent && reply.hasChannelContent()) {
+                    channelContent = true
+                    emit(SessionOutput.ChannelContent)
+                }
                 val text = reply.contents.contents.filterIsInstance<Content.Text>().joinToString("") { it.text }
                 if (text.isNotEmpty()) emit(SessionOutput.Text(text))
                 if (reply.toolCalls.isNotEmpty()) {
                     emit(SessionOutput.ToolCalls(reply.toolCalls.map { LiteRtToolCallSpec(it.name, it.arguments).toToolCall() }))
                 }
             }
+            // "last…" counts describe this message only: with a reused conversation the prefill is just the new message.
             val info = runCatching { conversation.getBenchmarkInfo() }.getOrNull()
             onDone(info?.lastPrefillTokenCount?.takeIf { it > 0 }, info?.lastDecodeTokenCount?.takeIf { it > 0 })
         } catch (e: CancellationException) {
@@ -146,13 +218,40 @@ private class RealSession(
             }
             if (withTools && isToolRejectionMessage(e.message)) throw ToolsRejectedException(e.message.orEmpty(), e)
             throw e
-        } finally {
-            conversation.close()
         }
     }
 
-    override fun close() = engine.close()
+    override fun close() {
+        if (closed) return
+        closed = true
+        onClose(this)
+        conversation.close()
+    }
 }
+
+/**
+ * A process-global, nullable LiteRT-LM switch such as `ExperimentalFlags.enableYnnpack` (`null` = library default).
+ * Abstracted so the scoping in [withFlagSet] can be tested without the engine.
+ */
+internal class GlobalFlag(val read: () -> Boolean?, val write: (Boolean?) -> Unit)
+
+/**
+ * Runs [block] with [flag] set to `true` if [enabled], and restores the value it had before afterwards, also when
+ * [block] throws. Without [enabled] the flag is not touched.
+ */
+internal fun <T> withFlagSet(flag: GlobalFlag, enabled: Boolean, block: () -> T): T {
+    if (!enabled) return block()
+    val previous = flag.read()
+    flag.write(true)
+    try {
+        return block()
+    } finally {
+        flag.write(previous)
+    }
+}
+
+@OptIn(ExperimentalApi::class)
+private val YNNPACK_FLAG = GlobalFlag(read = { ExperimentalFlags.enableYnnpack }, write = { ExperimentalFlags.enableYnnpack = it })
 
 /** Translates the pure message description into a LiteRT-LM message. */
 internal fun LiteRtMessageSpec.toLiteRt(): Message = when (kind) {
@@ -173,6 +272,12 @@ internal fun LiteRtMessageSpec.toLiteRt(): Message = when (kind) {
         Message.tool(Contents.of(toolResponses.map { Content.ToolResponse(it.name, it.value) }))
     }
 }
+
+/**
+ * Whether a reply message carries content in a channel (0.20.0: `channels` maps a channel name to its text), e.g. the
+ * reasoning of a template that thinks by default. That content is not part of the reply's text and never reaches the client.
+ */
+internal fun Message.hasChannelContent(): Boolean = channels.values.any { it.isNotEmpty() }
 
 internal fun ToolChoiceSpec.toLiteRt(): ToolChoice = when (this) {
     ToolChoiceSpec.Auto -> ToolChoice.Auto

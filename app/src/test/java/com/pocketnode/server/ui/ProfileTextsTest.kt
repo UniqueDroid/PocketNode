@@ -1,7 +1,11 @@
 package com.pocketnode.server.ui
 
 import com.pocketnode.server.R
+import com.pocketnode.server.engine.Accelerator
+import com.pocketnode.server.engine.EngineOptions
 import com.pocketnode.server.profile.CandidateErrors
+import com.pocketnode.server.profile.EngineChoice
+import com.pocketnode.server.profile.ModelMeasurement
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -51,5 +55,33 @@ class ProfileTextsTest {
     fun `no error gives no detail`() {
         assertNull(candidateErrorDetail(null))
         assertNull(candidateErrorDetail("  "))
+    }
+
+    @Test
+    fun `winner text lists the active engine options`() {
+        assertEquals(emptyList(), winnerOptionTexts(EngineChoice(Accelerator.CPU, 4, 1.2)))
+        assertEquals(listOf(R.string.opt_winner_speculative_on), winnerOptionTexts(EngineChoice(Accelerator.GPU, 4, 1.2, speculativeDecoding = true)))
+        assertEquals(
+            listOf(R.string.opt_winner_speculative_on, R.string.opt_winner_ynnpack_on),
+            winnerOptionTexts(EngineChoice(Accelerator.CPU, 4, 1.2, speculativeDecoding = true, ynnpack = true)),
+        )
+    }
+
+    @Test
+    fun `a skipped refinement shows a hint`() {
+        val measured = ModelMeasurement("m.litertlm", 1, "2026-12-04", "0.20.0", EngineChoice(Accelerator.CPU, 4, 1.2), emptyList())
+        assertNull(refinementHint(measured))
+        assertEquals(R.string.opt_options_not_tested, refinementHint(measured.copy(refinementSkipped = true)))
+    }
+
+    @Test
+    fun `refinement rows name their engine options`() {
+        assertEquals(emptyList(), candidateOptionTexts(EngineOptions()))
+        assertEquals(listOf(R.string.opt_candidate_speculative), candidateOptionTexts(EngineOptions(speculativeDecoding = true)))
+        assertEquals(listOf(R.string.opt_candidate_ynnpack), candidateOptionTexts(EngineOptions(ynnpack = true)))
+        assertEquals(
+            listOf(R.string.opt_candidate_speculative, R.string.opt_candidate_ynnpack),
+            candidateOptionTexts(EngineOptions(speculativeDecoding = true, ynnpack = true)),
+        )
     }
 }

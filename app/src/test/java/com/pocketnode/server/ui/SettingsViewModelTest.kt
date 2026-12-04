@@ -132,4 +132,15 @@ class SettingsViewModelTest {
         assertEquals(true, store.current().autostart)
         assertEquals(0, restarts)
     }
+
+    @Test
+    fun `switching conversation reuse does not restart the server`() = runBlocking {
+        status.value = ServerStatus.Running(8080, EngineState())
+        val vm = viewModel()
+        vm.setConversationReuse(false).join()
+        assertEquals(false, store.current().conversationReuse)
+        vm.setConversationReuse(true).join()
+        assertEquals(true, store.current().conversationReuse)
+        assertEquals(0, restarts)
+    }
 }

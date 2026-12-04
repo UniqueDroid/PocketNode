@@ -3,6 +3,7 @@ package com.pocketnode.server.service
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.pocketnode.server.api.ServerLog
 import com.pocketnode.server.engine.Accelerator
+import com.pocketnode.server.engine.EngineOptions
 import com.pocketnode.server.engine.FakeBackend
 import com.pocketnode.server.engine.InMemoryModelCatalog
 import com.pocketnode.server.engine.LoadedModel
@@ -700,10 +701,10 @@ class ServerControllerTest {
     private class StrictFailingBackend(private val fake: FakeBackend, private val blockStrict: Boolean = false) : InferenceBackend by fake {
         val plainLoads = java.util.concurrent.atomic.AtomicInteger(0)
 
-        override suspend fun load(model: ModelFile, preferred: Accelerator, cpuThreads: Int, strict: Boolean): LoadedModel {
+        override suspend fun load(model: ModelFile, preferred: Accelerator, cpuThreads: Int, strict: Boolean, options: EngineOptions): LoadedModel {
             if (!strict) {
                 plainLoads.incrementAndGet()
-                return fake.load(model, preferred, cpuThreads, false)
+                return fake.load(model, preferred, cpuThreads, false, options)
             }
             if (blockStrict) kotlinx.coroutines.awaitCancellation()
             error("measurement load intentionally fails")
@@ -821,7 +822,12 @@ class ServerControllerTest {
         // The rejected start is made up after the measurement, with a new backend.
         controller.awaitStatus { it is ServerStatus.Running }
         assertEquals(2, factoryCalls.get())
-        assertEquals(listOf("m1"), backend.loadCalls)
+        // Only m1 was measured: the CPU candidate and its two refinements (speculative decoding, YNNPACK).
+        assertEquals(listOf("m1", "m1", "m1"), backend.loadCalls)
+        // Real time with a fake that does not wait: whether speculative decoding counts as kept (and YNNPACK is tried on top
+        // of it) depends on timing noise, so only the order of the steps is fixed.
+        assertEquals(listOf(EngineOptions(), EngineOptions(speculativeDecoding = true)), backend.loadOptions.take(2))
+        assertTrue(backend.loadOptions[2].ynnpack)
         assertTrue(backend.unloadCalls >= 1)
         assertTrue("\"profile\":\"measured\"" in health(port))
     }

@@ -108,6 +108,12 @@ fun SettingsScreen(viewModel: SettingsViewModel, modifier: Modifier = Modifier) 
         SwitchRow(stringResource(R.string.settings_cors), current.corsEnabled) { viewModel.setCors(it) }
         SwitchRow(stringResource(R.string.settings_autostart), current.autostart) { viewModel.setAutostart(it) }
         SwitchRow(stringResource(R.string.settings_server_mode_on_start), current.serverModeOnStart) { viewModel.setServerModeOnStart(it) }
+        SwitchRow(stringResource(R.string.settings_conversation_reuse), current.conversationReuse) { viewModel.setConversationReuse(it) }
+        Text(
+            stringResource(R.string.settings_conversation_reuse_hint),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         Text(stringResource(R.string.settings_idle_unload))
         // Wrap instead of squeezing: in one row the five chips do not fit on every display.
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

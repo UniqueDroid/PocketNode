@@ -65,7 +65,12 @@ fun OptimizationCard(viewModel: DiagnosisViewModel) {
                 Text(stringResource(R.string.opt_npu_changed), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
             if (run != null) {
-                Text(stringResource(R.string.opt_running, run.index, run.total, candidateLabel(run.candidate.accelerator, run.candidate.cpuThreads)))
+                Text(
+                    stringResource(
+                        R.string.opt_running, run.index, run.total,
+                        candidateLabel(run.candidate.accelerator, run.candidate.cpuThreads, run.candidate.options),
+                    ),
+                )
                 LinearProgressIndicator(progress = { run.index.toFloat() / run.total.coerceAtLeast(1) }, modifier = Modifier.fillMaxWidth())
                 OutlinedButton(onClick = viewModel::cancelOptimization) { Text(stringResource(R.string.cancel)) }
             } else {
@@ -79,7 +84,14 @@ fun OptimizationCard(viewModel: DiagnosisViewModel) {
             } else {
                 Text(result.modelName, style = MaterialTheme.typography.labelMedium)
                 ResultTable(result.candidates, result.choice)
-                result.choice?.let { Text(winnerText(it), fontWeight = FontWeight.Bold) }
+                result.choice?.let { choice ->
+                    Text(winnerText(choice), fontWeight = FontWeight.Bold)
+                    val options = winnerOptionTexts(choice)
+                    if (options.isNotEmpty()) {
+                        Text(options.map { stringResource(it) }.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                refinementHint(result)?.let { Text(stringResource(it), style = MaterialTheme.typography.bodySmall) }
             }
             OutlinedButton(
                 onClick = { viewModel.exportProfile { shareProfile(context, it) } },

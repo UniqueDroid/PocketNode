@@ -22,6 +22,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 import com.pocketnode.server.engine.litert.LiteRtLmBackend
+import com.pocketnode.server.settings.ConversationReuseSwitch
 import com.pocketnode.server.service.ServerController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -66,6 +67,9 @@ class AppContainer(context: Context) {
     /** Lives as long as the process. Service and UI control the server through it. */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
+    /** Read by the engine per request; follows the setting without blocking on DataStore. */
+    private val conversationReuse = ConversationReuseSwitch()
+
     private val modelFolderState = MutableStateFlow<String?>(null)
     private val modelFolderLoaded = CompletableDeferred<Unit>()
 
@@ -76,6 +80,7 @@ class AppContainer(context: Context) {
     private val loggedDuplicates: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     init {
+        conversationReuse.follow(scope, settingsStore.settings.map { it.conversationReuse }.distinctUntilChanged())
         // Never block the main thread on DataStore: the field is filled asynchronously.
         scope.launch {
             try {
@@ -171,7 +176,7 @@ class AppContainer(context: Context) {
                 eventLog.log(ServerLog.Level.WARN, "Could not set the NPU search path", e)
             }
         }
-        return LiteRtLmBackend(cacheDir = engineCacheDir.path, npuLibraryDir = npuPath, log = eventLog)
+        return LiteRtLmBackend(cacheDir = engineCacheDir.path, npuLibraryDir = npuPath, log = eventLog, conversationReuse = { conversationReuse.enabled })
             .also { backendLibraries[it] = librariesLoadedBy(npuPath) }
     }
 

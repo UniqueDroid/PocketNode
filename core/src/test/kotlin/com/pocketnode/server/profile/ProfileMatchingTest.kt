@@ -42,6 +42,18 @@ class ProfileMatchingTest {
     }
 
     @Test
+    fun `a measured choice keeps its options, a device default applies without them`() {
+        val measured = EngineChoice(Accelerator.CPU, 6, 0.75, speculativeDecoding = true, ynnpack = true)
+        // Options depend on the model (speculative decoding needs a drafter): a default never carries them to another model.
+        val default = EngineChoice(Accelerator.GPU, 4, 1.5, speculativeDecoding = true)
+        val local = profile(pixel, default, listOf(measurement("m.litertlm", 100, measured)))
+        assertEquals(measured, chooseProfile(pixel, local, emptyList(), "m.litertlm", 100).choice)
+        assertEquals(EngineChoice(Accelerator.GPU, 4, 1.5), chooseProfile(pixel, local, emptyList(), "other.litertlm", 5).choice)
+        val bundled = profile(pixelSameSoc, default)
+        assertEquals(EngineChoice(Accelerator.GPU, 4, 1.5), chooseProfile(pixel, null, listOf(bundled), "other.litertlm", 5).choice)
+    }
+
+    @Test
     fun `same name but other size falls back to the device default`() {
         val local = profile(pixel, localDefault, listOf(measurement("m.litertlm", 100, localModel)))
         val r = chooseProfile(pixel, local, emptyList(), "m.litertlm", 101)

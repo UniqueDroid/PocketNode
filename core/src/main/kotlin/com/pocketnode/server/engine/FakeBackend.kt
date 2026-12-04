@@ -19,6 +19,10 @@ class FakeBackend(
     val failAccelerators: Set<Accelerator> = emptySet(),
     /** Token delay per accelerator of the loaded model; replaces [tokenDelayMs]. */
     val tokenDelayMsFor: Map<Accelerator, Long> = emptyMap(),
+    /** Loads with options (any on) for which this is true fail, like a model or device that does not support them. */
+    val failOptions: (EngineOptions) -> Boolean = { false },
+    /** Token delay for a model loaded with these options (any option on); replaces the per-accelerator delay. */
+    val tokenDelayMsWithOptions: (Accelerator, EngineOptions) -> Long? = { _, _ -> null },
 ) : InferenceBackend {
     override val name: String = "Fake"
 
@@ -49,22 +53,33 @@ class FakeBackend(
     @Volatile var lastStrict: Boolean? = null
         private set
 
+    private val recordedOptions = CopyOnWriteArrayList<EngineOptions>()
+
+    /** Options of every call to [load] in order, including failed attempts. */
+    val loadOptions: List<EngineOptions> get() = recordedOptions.toList()
+
     /** Accelerator of the loaded model, `null` without a model. */
     @Volatile private var loadedAccelerator: Accelerator? = null
 
-    override suspend fun load(model: ModelFile, preferred: Accelerator, cpuThreads: Int, strict: Boolean): LoadedModel {
+    /** Options of the loaded model. */
+    @Volatile private var loadedOptions = EngineOptions()
+
+    override suspend fun load(model: ModelFile, preferred: Accelerator, cpuThreads: Int, strict: Boolean, options: EngineOptions): LoadedModel {
         recordedLoads += model.id
+        recordedOptions += options
         lastPreferred = preferred
         lastCpuThreads = cpuThreads
         lastStrict = strict
         loadedAccelerator = null
         if (loadDelayMs > 0) delay(loadDelayMs)
         check(model.id !in failLoadFor) { "Loading '${model.id}' intentionally fails in the FakeBackend" }
+        check(!options.any || !failOptions(options)) { "$options not supported in the FakeBackend" }
         val usable = preferred in supported && preferred !in failAccelerators
         check(usable || !strict) { "$preferred is not usable in the FakeBackend" }
         val accelerator = if (usable) preferred else Accelerator.CPU
         check(accelerator !in failAccelerators) { "The CPU is intentionally broken in the FakeBackend too" }
         loadedAccelerator = accelerator
+        loadedOptions = options
         return LoadedModel(model.id, accelerator, contextTokens = 4096)
     }
 
@@ -85,7 +100,8 @@ class FakeBackend(
                 emit(GenerationEvent.Done(FinishReason.TOOL_CALLS, Usage(promptTokens(request), 0)))
                 return@flow
             }
-            val delayMs = loadedAccelerator?.let(tokenDelayMsFor::get) ?: tokenDelayMs
+            val delayMs = loadedAccelerator?.let { a -> loadedOptions.takeIf { it.any }?.let { tokenDelayMsWithOptions(a, it) } ?: tokenDelayMsFor[a] }
+                ?: tokenDelayMs
             val limit = request.maxTokens?.takeIf { enforcesMaxTokens }
             val output = if (limit != null) tokens.take(limit) else tokens
             output.forEachIndexed { index, token ->

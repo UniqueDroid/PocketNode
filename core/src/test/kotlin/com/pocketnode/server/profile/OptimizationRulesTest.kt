@@ -90,6 +90,49 @@ class OptimizationRulesTest {
     }
 
     @Test
+    fun `refinement rows do not take part in the winner`() {
+        val fasterWithOption = ok(GPU, 30.0).copy(speculativeDecoding = true)
+        assertEquals(choice(CPU), pickWinner(listOf(ok(CPU, 10.0), ok(GPU, 9.0), fasterWithOption), 1.0))
+        // Only refinement rows: no plain winner.
+        assertNull(pickWinner(listOf(fasterWithOption), 1.0))
+    }
+
+    @Test
+    fun `option pays off only from 5 percent faster on the typical request`() {
+        // 1500 / 100 + 300 / 10 = 45 s; 5 % faster means at most 42.75 s.
+        val plain = measured(CPU, 100.0, 10.0)
+        assertTrue(optionPaysOff(plain, measured(CPU, 100.0, 11.0).copy(ynnpack = true))) // 42.3 s
+        assertFalse(optionPaysOff(plain, measured(CPU, 100.0, 10.5).copy(ynnpack = true))) // 43.6 s
+        // Faster decode but slower reading can lose overall.
+        assertFalse(optionPaysOff(plain, measured(CPU, 50.0, 20.0).copy(speculativeDecoding = true))) // 45 s
+        // Without a prefill rate on either side only the write time counts: 30 s against 27.3 s.
+        assertTrue(optionPaysOff(ok(CPU, 10.0), ok(CPU, 11.0).copy(ynnpack = true)))
+        assertFalse(optionPaysOff(ok(CPU, 10.0), ok(CPU, 10.4).copy(ynnpack = true)))
+        // A failed or unavailable option never pays off.
+        assertFalse(optionPaysOff(plain, CandidateResult(CPU, 4, CandidateOutcome.UNAVAILABLE, error = "x", speculativeDecoding = true)))
+    }
+
+    @Test
+    fun `option exactly 5 percent faster is kept`() {
+        // 1500 / 100 + 300 / 10 = 45 s; 1500 / 80 + 300 / 12.5 = 18.75 + 24 = 42.75 s = 0.95 × 45 s exactly.
+        val plain = measured(CPU, 100.0, 10.0)
+        assertTrue(optionPaysOff(plain, measured(CPU, 80.0, 12.5).copy(speculativeDecoding = true)))
+        // Just above the boundary: 18.75 + 24.19 s.
+        assertFalse(optionPaysOff(plain, measured(CPU, 80.0, 12.4).copy(speculativeDecoding = true)))
+    }
+
+    @Test
+    fun `default ignores refinement rows and carries no options`() {
+        val models = listOf(
+            model(
+                "a", "2026-11-01", EngineChoice(CPU, 6, 1.3, speculativeDecoding = true, ynnpack = true),
+                listOf(ok(CPU, 9.0, 6), ok(CPU, 50.0, 2).copy(ynnpack = true)),
+            ),
+        )
+        assertEquals(EngineChoice(CPU, 6, 1.3), deriveDefault(models))
+    }
+
+    @Test
     fun `no ok result gives no winner`() {
         val results = listOf(
             CandidateResult(CPU, 4, CandidateOutcome.FAILED), oom(GPU),

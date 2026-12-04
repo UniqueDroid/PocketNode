@@ -42,15 +42,22 @@ class LiteRtRealModelTest {
     }
     private var contextTokens = 0
 
+    /** The backend's "Reuse conversation" switch. */
+    @Volatile
+    private var reuse = true
+
     @BeforeAll
     fun loadModel() {
         assumeTrue(path != null && File(path).isFile, "POCKETNODE_TEST_MODEL not set")
-        backend = LiteRtLmBackend(cacheDir = System.getProperty("java.io.tmpdir"), log = recordingLog)
-        runBlocking {
-            val loaded = backend.load(ModelFile("test", path!!, File(path).length()), Accelerator.CPU, 4)
-            assertEquals(Accelerator.CPU, loaded.accelerator)
-            contextTokens = loaded.contextTokens
-        }
+        backend = LiteRtLmBackend(cacheDir = System.getProperty("java.io.tmpdir"), log = recordingLog, conversationReuse = { reuse })
+        reload()
+    }
+
+    /** (Re)loads the model on the CPU; a new load also resets what the backend remembers about the session. */
+    private fun reload() = runBlocking {
+        val loaded = backend.load(ModelFile("test", path!!, File(path).length()), Accelerator.CPU, 4)
+        assertEquals(Accelerator.CPU, loaded.accelerator)
+        contextTokens = loaded.contextTokens
     }
 
     @AfterAll
@@ -255,5 +262,130 @@ class LiteRtRealModelTest {
         val answers = List(4) { backend.generate(ask(prompt, maxTokens = 12)).toList().text() }
         println("Answers without sampling values: $answers")
         assertTrue(answers.toSet().size > 1, "always the same answer: $answers")
+    }
+
+    @Test
+    fun `two-turn chat reuses the conversation and answers from turn 1`() = runBlocking {
+        // granite-350m (1280 tokens) needs 1024 free entries for any prefill, so its history stays short.
+        val filler = "The weather report for the region lists mild temperatures, light wind and occasional clouds. ".repeat(if (contextTokens >= 4096) 40 else 8)
+        val first = ChatMessage(
+            Role.USER,
+            "Here is some background text. $filler\nImportant: my cat is called Miso. Reply with the single word OK.",
+        )
+        // Greedy and with room for the short reply, so that turn 1 ends naturally and is kept.
+        fun turn(vararg messages: ChatMessage) = ask(*messages, maxTokens = 64, sampling = Sampling(topK = 1))
+        logLines.clear()
+        val turn1 = backend.generate(turn(first)).toList()
+        val done1 = turn1.last() as GenerationEvent.Done
+        println("Turn 1: '${turn1.text()}' $done1")
+        assertEquals(FinishReason.STOP, done1.reason)
+        val second = turn(first, ChatMessage(Role.ASSISTANT, turn1.text()), ChatMessage(Role.USER, "What is my cat called? Answer with the name only."))
+
+        val reusedStart = System.nanoTime()
+        val reused = backend.generate(second).toList()
+        val reusedMs = (System.nanoTime() - reusedStart) / 1_000_000
+        val reusedLine = logLines.single { "Conversation reused" in it }
+        val keptTokens = Regex("reused: (\\d+) history").find(reusedLine)!!.groupValues[1].toInt()
+        val reusedUsage = (reused.last() as GenerationEvent.Done).usage!!
+
+        reuse = false
+        val freshStart = System.nanoTime()
+        val fresh = try {
+            backend.generate(second).toList()
+        } finally {
+            reuse = true
+        }
+        val freshMs = (System.nanoTime() - freshStart) / 1_000_000
+        val freshUsage = (fresh.last() as GenerationEvent.Done).usage!!
+        println(
+            "Turn 2 reused: '${reused.text()}' $reusedUsage in $reusedMs ms (kept $keptTokens tokens); " +
+                "fresh: '${fresh.text()}' $freshUsage in $freshMs ms; turn 1 usage ${done1.usage}",
+        )
+        assertTrue("miso" in reused.text().lowercase(), reused.text())
+        // The kept conversation grew by turn 1 instead of starting over.
+        val usage1 = done1.usage!!
+        assertTrue(keptTokens >= usage1.promptTokens + usage1.completionTokens - 2, "kept $keptTokens, turn 1 $usage1")
+        assertTrue(reusedUsage.promptTokens > keptTokens, "reused $reusedUsage, kept $keptTokens")
+        // prompt_tokens means the full prompt either way.
+        assertTrue(kotlin.math.abs(reusedUsage.promptTokens - freshUsage.promptTokens) <= 8, "reused $reusedUsage, fresh $freshUsage")
+    }
+
+    @Test
+    fun `a history too long to continue still gets a correct answer`() = runBlocking {
+        // Leaves fewer free KV entries than a prefill work group needs on small-context models (granite-350m:
+        // 1280 tokens, prefill group 1024), so the engine refuses to continue and the backend falls back.
+        val filler = "The weather report for the region lists mild temperatures, light wind and occasional clouds. ".repeat(40)
+        val first = ChatMessage(Role.USER, "Background: $filler\nImportant: my dog is called Pixel. Reply with the single word OK.")
+        fun turn(vararg messages: ChatMessage) = ask(*messages, maxTokens = 32, sampling = Sampling(topK = 1))
+        val turn1 = backend.generate(turn(first)).toList()
+        assertEquals(FinishReason.STOP, (turn1.last() as GenerationEvent.Done).reason)
+        logLines.clear()
+        val turn2 = backend.generate(
+            turn(first, ChatMessage(Role.ASSISTANT, turn1.text()), ChatMessage(Role.USER, "What is my dog called? Answer with the name only.")),
+        ).toList()
+        println("Long history: '${turn2.text()}' ${turn2.last()} log=${logLines.filter { "onversation" in it }}")
+        assertTrue("pixel" in turn2.text().lowercase(), turn2.text())
+        assertTrue(logLines.none { it.startsWith("ERROR") })
+        if (logLines.any { "reuse refused by the engine" in it }) {
+            // After a refusal the session keeps nothing: the next turn starts fresh at once, without a second refusal.
+            logLines.clear()
+            val turn3 = backend.generate(
+                turn(
+                    first, ChatMessage(Role.ASSISTANT, turn1.text()), ChatMessage(Role.USER, "What is my dog called? Answer with the name only."),
+                    ChatMessage(Role.ASSISTANT, turn2.text()), ChatMessage(Role.USER, "Repeat the name once more."),
+                ),
+            ).toList()
+            println("Turn after refusal: '${turn3.text()}' log=${logLines.filter { "onversation" in it }}")
+            assertTrue("pixel" in turn3.text().lowercase(), turn3.text())
+            assertEquals(listOf("INFO Conversation started fresh (reuse not supported by this model)"), logLines.filter { "onversation" in it })
+            // The refusal holds until the next load; the other tests expect a session that still keeps conversations.
+            reload()
+        }
+    }
+
+    @Test
+    fun `tool result continues the conversation that made the call`() = runBlocking {
+        // Identical settings in both turns (tools, tool choice, sampler, max tokens), as an agent client sends them.
+        fun turn(messages: List<ChatMessage>) =
+            GenerationRequest(messages, maxTokens = 128, sampling = Sampling(topK = 1), tools = listOf(weatherTool))
+        logLines.clear()
+        val turn1 = backend.generate(turn(listOf(weatherQuestion))).toList()
+        val calls = turn1.filterIsInstance<GenerationEvent.ToolCalls>().flatMap { it.calls }
+        println("Tool turn 1: text='${turn1.text()}' calls=$calls ${turn1.last()}")
+        assumeTrue(calls.isNotEmpty(), "the model answered without a tool call; the continuation cannot be checked")
+        // The client echoes the calls (with our ids) and answers each with an unusual value.
+        val second = turn(
+            listOf(weatherQuestion, ChatMessage(Role.ASSISTANT, turn1.text(), toolCalls = calls)) +
+                calls.map {
+                    ChatMessage(Role.TOOL, """{"city":"Berlin","temperature_c":17,"sky":"foggy"}""", toolCallId = it.id, toolName = it.name)
+                },
+        )
+
+        logLines.clear()
+        val reusedStart = System.nanoTime()
+        val reused = backend.generate(second).toList()
+        val reusedMs = (System.nanoTime() - reusedStart) / 1_000_000
+        val reuseLog = logLines.filter { "onversation" in it }
+        val reusedUsage = (reused.last() as GenerationEvent.Done).usage
+
+        reuse = false
+        val freshStart = System.nanoTime()
+        val fresh = try {
+            backend.generate(second).toList()
+        } finally {
+            reuse = true
+        }
+        val freshMs = (System.nanoTime() - freshStart) / 1_000_000
+        val freshUsage = (fresh.last() as GenerationEvent.Done).usage
+        println(
+            "Tool turn 2 reused: '${reused.text()}' $reusedUsage in $reusedMs ms log=$reuseLog; " +
+                "fresh: '${fresh.text()}' $freshUsage in $freshMs ms",
+        )
+        assertEquals(1, reuseLog.size, reuseLog.toString())
+        assertTrue(reuseLog.single().startsWith("INFO Conversation reused"), reuseLog.toString())
+        fun usesTheResult(text: String) = "17" in text || "fog" in text.lowercase()
+        assertTrue(usesTheResult(reused.text()), reused.text())
+        assertTrue(usesTheResult(fresh.text()), fresh.text())
+        assertTrue(kotlin.math.abs(reusedUsage!!.promptTokens - freshUsage!!.promptTokens) <= 8, "reused $reusedUsage, fresh $freshUsage")
     }
 }

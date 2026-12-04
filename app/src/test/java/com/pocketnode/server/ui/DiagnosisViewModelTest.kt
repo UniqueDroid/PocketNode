@@ -342,6 +342,19 @@ class DiagnosisViewModelTest {
     }
 
     @Test
+    fun `the winner row is the one with the chosen engine options`() {
+        val plain = CandidateResult(Accelerator.CPU, 4, CandidateOutcome.OK)
+        val spec = CandidateResult(Accelerator.CPU, 4, CandidateOutcome.OK, speculativeDecoding = true)
+        val both = CandidateResult(Accelerator.CPU, 4, CandidateOutcome.OK, speculativeDecoding = true, ynnpack = true)
+        val withSpec = EngineChoice(Accelerator.CPU, 4, 0.8, speculativeDecoding = true)
+        assertTrue(isWinner(spec, withSpec))
+        assertFalse(isWinner(plain, withSpec))
+        assertFalse(isWinner(both, withSpec))
+        assertTrue(isWinner(plain, EngineChoice(Accelerator.CPU, 4, 0.8)))
+        assertFalse(isWinner(spec, EngineChoice(Accelerator.CPU, 4, 0.8)))
+    }
+
+    @Test
     fun `the library list is read on creation even while a run is active`() {
         npuFiles += NpuLibrary("a.so", 1, "00")
         fingerprint = "lib-a"

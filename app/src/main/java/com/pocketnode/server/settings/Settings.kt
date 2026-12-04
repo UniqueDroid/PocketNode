@@ -22,6 +22,8 @@ data class Settings(
     val serverModeOnStart: Boolean = false,
     /** Absolute path of an extra folder with `.litertlm` files on the device storage; `null` = none. */
     val modelFolder: String? = null,
+    /** Keep the last LiteRT conversation so follow-up requests do not re-read the whole history. */
+    val conversationReuse: Boolean = true,
 ) {
     companion object {
         const val DEFAULT_PORT = 8080

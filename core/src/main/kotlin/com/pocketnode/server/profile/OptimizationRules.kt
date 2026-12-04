@@ -1,15 +1,19 @@
 package com.pocketnode.server.profile
 
 import com.pocketnode.server.engine.Accelerator
+import com.pocketnode.server.engine.EngineOptions
 import com.pocketnode.server.hardware.recommendedThreads
 
-/** A candidate to measure: accelerator and (relevant for the CPU) thread count. */
-data class Candidate(val accelerator: Accelerator, val cpuThreads: Int)
+/** A candidate to measure: accelerator, (relevant for the CPU) thread count and engine options (refinement only). */
+data class Candidate(val accelerator: Accelerator, val cpuThreads: Int, val options: EngineOptions = EngineOptions())
 
 private const val NPU_TOLERANCE = 0.9
 private const val GPU_OVER_CPU_TOLERANCE = 0.97
 private const val DEFAULT_THREADS = 4
 private const val MAX_THREAD_OPTION = 8
+
+/** An engine option is kept only if the typical request takes at most this share of the plain winner's time. */
+const val OPTION_MAX_TIME_SHARE = 0.95
 
 /** Typical agent request (system prompt, history, tools): this many tokens in … */
 const val REFERENCE_PROMPT_TOKENS = 1500
@@ -30,10 +34,11 @@ fun typicalRequestSeconds(r: CandidateResult): Double? {
  * typical request ([REFERENCE_PROMPT_TOKENS] read, [REFERENCE_ANSWER_TOKENS] written). If a successful
  * result lacks the prefill rate, only the write time counts for all. The NPU wins if its speed is at
  * most 10 % below the fastest; the GPU beats the CPU from 97 % of its speed.
- * Without a successful result there is no winner.
+ * Only plain results count: refinement results with engine options are decided by [optionPaysOff].
+ * Without a successful result there is no winner. The returned choice has no engine options.
  */
 fun pickWinner(results: List<CandidateResult>, memoryFactor: Double): EngineChoice? {
-    val ok = results.filter { it.outcome == CandidateOutcome.OK && it.decodeTps != null && it.decodeTps > 0 }
+    val ok = results.filter { !it.options.any && it.outcome == CandidateOutcome.OK && it.decodeTps != null && it.decodeTps > 0 }
     val withPrefill = ok.all { it.prefillTps != null && it.prefillTps > 0 }
     // Speed = 1 / time of the reference request; larger is better.
     fun speed(r: CandidateResult): Double {
@@ -57,10 +62,28 @@ fun pickWinner(results: List<CandidateResult>, memoryFactor: Double): EngineChoi
 }
 
 /**
+ * Whether the refinement result [option] makes the typical request at least 5 % faster than the plain winner [plain]
+ * (time at most [OPTION_MAX_TIME_SHARE] of the plain time). Like [pickWinner], the read time only counts when both
+ * have a prefill rate; otherwise the write time alone decides. A result that is not OK never pays off.
+ */
+fun optionPaysOff(plain: CandidateResult, option: CandidateResult): Boolean {
+    if (plain.outcome != CandidateOutcome.OK || option.outcome != CandidateOutcome.OK) return false
+    val plainDecode = plain.decodeTps?.takeIf { it > 0 } ?: return false
+    val optionDecode = option.decodeTps?.takeIf { it > 0 } ?: return false
+    val plainPrefill = plain.prefillTps?.takeIf { it > 0 }
+    val optionPrefill = option.prefillTps?.takeIf { it > 0 }
+    val withPrefill = plainPrefill != null && optionPrefill != null
+    fun seconds(prefill: Double?, decode: Double): Double =
+        REFERENCE_ANSWER_TOKENS / decode + if (withPrefill) REFERENCE_PROMPT_TOKENS / prefill!! else 0.0
+    return seconds(optionPrefill, optionDecode) <= OPTION_MAX_TIME_SHARE * seconds(plainPrefill, plainDecode)
+}
+
+/**
  * Derives the device default from the measurements: accelerator by majority (on a tie the most recent
  * measurement wins), memory share as the maximum, threads from the most recent CPU measurement.
  * A model whose accelerator X failed for lack of memory and which therefore won with something else
- * does not vote against X if another model shows X as the winner.
+ * does not vote against X if another model shows X as the winner. The default carries no engine options: they
+ * depend on the model (speculative decoding needs a drafter), so they are never applied to another model.
  */
 fun deriveDefault(models: List<ModelMeasurement>): EngineChoice? {
     // Oldest first; equal timestamps keep the list order.
@@ -88,7 +111,7 @@ fun deriveDefault(models: List<ModelMeasurement>): EngineChoice? {
 }
 
 private fun CandidateResult.isOkCpu() =
-    accelerator == Accelerator.CPU && outcome == CandidateOutcome.OK && cpuThreads != null
+    accelerator == Accelerator.CPU && outcome == CandidateOutcome.OK && cpuThreads != null && !options.any
 
 /**
  * Memory share from the measured growth relative to the model size, between [MIN_MEMORY_FACTOR] and

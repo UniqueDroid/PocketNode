@@ -473,6 +473,22 @@ class EngineManagerTest {
     }
 
     @Test
+    fun `engine manager loads with the profile's options`() = runTest {
+        val backend = FakeBackend()
+        val withOptions = EngineChoice(Accelerator.CPU, 6, 1.2, speculativeDecoding = true, ynnpack = true)
+        val manager = EngineManager(backend, catalog, choiceFor = { file -> if (file.id == "m1") withOptions else null })
+        manager.generate("m1", request).text()
+        assertEquals(EngineOptions(speculativeDecoding = true, ynnpack = true), backend.loadOptions.last())
+        // Without a profile: all options off.
+        manager.generate("m2", request).text()
+        assertEquals(EngineOptions(), backend.loadOptions.last())
+        // An explicit load uses them too.
+        manager.load("m1")
+        assertEquals(EngineOptions(speculativeDecoding = true, ynnpack = true), backend.loadOptions.last())
+        assertEquals(3, backend.loadOptions.size)
+    }
+
+    @Test
     fun `state records the requested accelerator next to the loaded one`() = runTest {
         // The GPU is missing: the backend falls back to the CPU. The overview compares requested and actual.
         val backend = FakeBackend(supported = setOf(Accelerator.CPU))

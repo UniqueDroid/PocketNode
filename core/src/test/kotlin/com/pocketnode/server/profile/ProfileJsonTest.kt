@@ -1,6 +1,7 @@
 package com.pocketnode.server.profile
 
 import com.pocketnode.server.engine.Accelerator
+import com.pocketnode.server.engine.EngineOptions
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -44,6 +45,51 @@ class ProfileJsonTest {
         val parsed = ProfileJson.decode(ProfileJson.encode(original))
         assertIs<ProfileParse.Ok>(parsed)
         assertEquals(original, parsed.profile)
+    }
+
+    @Test
+    fun `profile json without option fields still parses (options off)`() {
+        // A profile written before the engine options existed (stage 7): no option fields anywhere.
+        val old = """
+            {"schemaVersion": 1,
+             "device": {"manufacturer": "Google", "model": "Pixel 7 Pro", "device": "cheetah", "socManufacturer": "Google", "socModel": "Tensor G2"},
+             "ramMb": 12000, "androidApi": 35, "appVersion": "0.7.0", "litertlmVersion": "0.20.0", "measuredOn": "2026-12-01",
+             "tasks": {"chat": {
+               "default": {"accelerator": "CPU", "cpuThreads": 4, "memoryFactor": 1.3},
+               "models": [{"modelName": "qwen.litertlm", "sizeBytes": 4000000000, "measuredOn": "2026-12-01", "litertlmVersion": "0.20.0",
+                 "choice": {"accelerator": "CPU", "cpuThreads": 4, "memoryFactor": 1.3},
+                 "candidates": [{"accelerator": "CPU", "cpuThreads": 4, "outcome": "OK", "loadMs": 900, "prefillTps": 23.0, "decodeTps": 8.0, "memoryMb": 4200}]}]}}}
+        """.trimIndent()
+        val profile = assertIs<ProfileParse.Ok>(ProfileJson.decode(old)).profile
+        val model = profile.tasks.getValue(TASK_CHAT).models.single()
+        assertEquals(EngineOptions(), model.choice?.options)
+        assertEquals(EngineChoice(Accelerator.CPU, 4, 1.3), model.choice)
+        assertEquals(EngineOptions(), model.candidates.single().options)
+        assertEquals(EngineOptions(), profile.tasks.getValue(TASK_CHAT).default?.options)
+    }
+
+    @Test
+    fun `profile json round trips options`() {
+        val withOptions = profile().withChat { t ->
+            t.withModel { m ->
+                m.copy(
+                    choice = EngineChoice(Accelerator.CPU, 6, 1.75, speculativeDecoding = true, ynnpack = true),
+                    candidates = m.candidates + listOf(
+                        CandidateResult(Accelerator.CPU, 6, CandidateOutcome.OK, 1300, 85.0, 15.5, 2600, speculativeDecoding = true),
+                        CandidateResult(Accelerator.CPU, 6, CandidateOutcome.UNAVAILABLE, error = "IllegalStateException: no drafter", ynnpack = true),
+                    ),
+                )
+            }
+        }
+        val text = ProfileJson.encode(withOptions)
+        assertTrue("\"speculativeDecoding\": true" in text, text)
+        assertTrue("\"ynnpack\": true" in text, text)
+        val parsed = assertIs<ProfileParse.Ok>(ProfileJson.decode(text)).profile
+        assertEquals(withOptions, parsed)
+        val model = parsed.tasks.getValue(TASK_CHAT).models.single()
+        assertEquals(EngineOptions(speculativeDecoding = true, ynnpack = true), model.choice?.options)
+        assertEquals(PROFILE_SCHEMA_VERSION, parsed.schemaVersion)
+        assertEquals(1, PROFILE_SCHEMA_VERSION)
     }
 
     @Test

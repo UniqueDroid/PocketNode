@@ -74,8 +74,8 @@ class EngineManager(
     /** Free memory in bytes; `null` turns off the check before loading. */
     private val availableMemoryBytes: () -> Long? = { null },
     /**
-     * Device-profile setting for a model. `null` uses [EngineConfig.preferred],
-     * [EngineConfig.cpuThreads] and the memory factor [DEFAULT_MEMORY_FACTOR].
+     * Device-profile setting for a model, including its engine options. `null` uses [EngineConfig.preferred],
+     * [EngineConfig.cpuThreads], the memory factor [DEFAULT_MEMORY_FACTOR] and no engine options.
      */
     private val choiceFor: (ModelFile) -> EngineChoice? = { null },
     /** Current process memory in bytes, read once per load start (a tiny read, no I/O worth a thread switch); `null` if unknown. */
@@ -267,10 +267,12 @@ class EngineManager(
             val startRss = runCatching(processMemoryBytes).getOrNull()
             mutableState.update { it.copy(loaded = null, loading = file.id, loadingRequiredBytes = required, loadStartRssBytes = startRss) }
             val requested = choice?.accelerator ?: config.preferred
+            // The profile's engine options; without a profile none. Options only ever change through a load.
             val model = backend.load(
                 file,
                 requested,
                 choice?.cpuThreads ?: config.cpuThreads,
+                options = choice?.options ?: EngineOptions(),
             )
             mutableState.update { it.copy(loaded = model, loading = null, loadingRequiredBytes = null, loadStartRssBytes = null, lastError = null, requestedAccelerator = requested) }
             lastGoodModel = model.id
