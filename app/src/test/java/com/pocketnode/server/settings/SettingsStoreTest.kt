@@ -132,4 +132,14 @@ class SettingsStoreTest {
         assertEquals(240, store.current().idleUnloadMinutes)
         assertTrue(store.current().autostart)
     }
+
+    @Test
+    fun `conversation reuse defaults to on and can be switched off`() = runTest {
+        val store = store()
+        assertTrue(store.current().conversationReuse)
+        store.update { it.copy(conversationReuse = false) }
+        assertFalse(store.current().conversationReuse)
+        store.update { it.copy(conversationReuse = true) }
+        assertTrue(store.current().conversationReuse)
+    }
 }

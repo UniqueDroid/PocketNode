@@ -57,6 +57,9 @@ class SettingsViewModel(
 
     fun setServerModeOnStart(value: Boolean): Job = viewModelScope.launch { store.update { it.copy(serverModeOnStart = value) } }
 
+    /** No server restart: the engine reads the switch per request. */
+    fun setConversationReuse(value: Boolean): Job = viewModelScope.launch { store.update { it.copy(conversationReuse = value) } }
+
     fun setAuthDisabled(value: Boolean): Job = viewModelScope.launch { store.update { it.copy(authDisabled = value) } }
 
     /**

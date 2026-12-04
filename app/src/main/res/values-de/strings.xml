@@ -79,6 +79,8 @@
     <string name="settings_acc_gpu">GPU</string>
     <string name="settings_acc_cpu">CPU</string>
     <string name="settings_auto_switch">Modell bei Anfrage wechseln</string>
+    <string name="settings_conversation_reuse">Gespräch weiterverwenden</string>
+    <string name="settings_conversation_reuse_hint">Hält das letzte Gespräch im Speicher, damit Folgenachrichten nicht den ganzen Verlauf neu lesen. Ausschalten, wenn ein Modell sich seltsam verhält.</string>
     <string name="settings_cors">Browser-Clients erlauben (CORS)</string>
     <string name="settings_new_key">Neuen API-Key erzeugen</string>
     <string name="settings_new_key_text">Clients mit dem alten Key funktionieren dann nicht mehr.</string>

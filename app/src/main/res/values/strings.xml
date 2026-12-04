@@ -80,6 +80,8 @@
     <string name="settings_acc_gpu">GPU</string>
     <string name="settings_acc_cpu">CPU</string>
     <string name="settings_auto_switch">Switch models on request</string>
+    <string name="settings_conversation_reuse">Reuse conversation</string>
+    <string name="settings_conversation_reuse_hint">Keeps the last conversation in memory so follow-up messages don\'t re-read the whole history. Turn off if a model behaves oddly.</string>
     <string name="settings_cors">Allow browser clients (CORS)</string>
     <string name="settings_new_key">Generate new API key</string>
     <string name="settings_new_key_text">Clients using the old key stop working.</string>
