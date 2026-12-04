@@ -252,15 +252,21 @@ class AppAdminBackendTest {
         assertEquals(200, patch.statusCode(), patch.body())
         assertEquals("""{"restarting":true,"port":$next}""", patch.body())
 
-        // The restart runs after the answer; poll the new port until the same session gets through.
+        // The restart runs after the answer. The new server can answer (same session, 200) a moment before the
+        // controller reports Running with the new port, so poll until the status itself says so, within a generous deadline.
         var status: HttpResponse<String>? = null
-        withTimeout(10_000) {
-            while (status?.statusCode() != 200) {
+        withTimeout(30_000) {
+            while (true) {
                 delay(50)
                 status = runCatching { send(next, "GET", "/admin/api/status", cookie = cookie) }.getOrNull()
+                val body = status?.body().orEmpty()
+                if (status?.statusCode() == 200 && "\"running\":true" in body && "\"port\":$next" in body &&
+                    (controller.status.value as? ServerStatus.Running)?.port == next
+                ) break
             }
         }
         val body = assertNotNull(status).body()
+        assertEquals(200, status!!.statusCode(), body)
         assertTrue("\"port\":$next" in body, body)
         assertTrue("\"running\":true" in body, body)
         assertEquals(next, (controller.status.value as ServerStatus.Running).port)

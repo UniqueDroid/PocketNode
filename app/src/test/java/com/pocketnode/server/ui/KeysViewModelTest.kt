@@ -121,4 +121,26 @@ class KeysViewModelTest {
         assertEquals(KeysMessage.Unavailable, vm.message.value)
         assertEquals(0, persistence.saves)
     }
+
+    @Test
+    fun `a failure that is not a name problem does not claim the name is invalid`() = runBlocking<Unit> {
+        val persistence = object : com.pocketnode.server.admin.ApiKeyPersistence {
+            override suspend fun load(): List<com.pocketnode.server.admin.ApiKey> = emptyList()
+            override suspend fun save(keys: List<com.pocketnode.server.admin.ApiKey>) = throw kotlinx.serialization.SerializationException("bad")
+        }
+        val store = ApiKeyStore(persistence).also { it.init() }
+        val vm = KeysViewModel(store)
+        vm.create("Laptop").join()
+        assertEquals(KeysMessage.Failed, vm.message.value)
+        assertNull(vm.createdSecret.value)
+    }
+
+    @Test
+    fun `leaving the screen clears the secret so it cannot reappear later`() = runBlocking<Unit> {
+        val vm = KeysViewModel(store())
+        vm.create("Laptop").join()
+        assertNotNull(vm.createdSecret.value)
+        vm.dismissSecret() // what the screen does when it leaves the composition
+        assertNull(vm.createdSecret.value)
+    }
 }

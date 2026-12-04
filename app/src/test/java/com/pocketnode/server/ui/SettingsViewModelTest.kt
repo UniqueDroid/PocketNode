@@ -211,4 +211,15 @@ class SettingsViewModelTest {
         assertNull(adminAddress(emptyList(), 8080))
         assertEquals("http://10.0.0.2:8080/admin/", adminAddress(listOf(NetworkAddress("Ethernet", "10.0.0.2"), NetworkAddress("Tailscale", "100.1.1.1")), 8080))
     }
+
+    @Test
+    fun `a failing password removal shows a failure message`() = runBlocking<Unit> {
+        val vm = SettingsViewModel(
+            store,
+            SettingsChanges(store, isRunning = { false }, restart = {}),
+            setPassword = { throw java.io.IOException("disk full") },
+        )
+        vm.removeAdminPassword().join()
+        assertEquals(PasswordMessage.Failed, vm.passwordMessage.value)
+    }
 }

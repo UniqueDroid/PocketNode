@@ -5,12 +5,14 @@ import androidx.lifecycle.viewModelScope
 import com.pocketnode.server.admin.ApiKey
 import com.pocketnode.server.admin.ApiKeyStore
 import com.pocketnode.server.admin.KeyNameTakenException
+import com.pocketnode.server.admin.NoSuchKeyException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.serialization.SerializationException
 
 /** Why a key action failed; the UI turns it into text. */
 enum class KeysMessage {
@@ -82,9 +84,14 @@ class KeysViewModel(
             throw e
         } catch (_: KeyNameTakenException) {
             mutableMessage.value = KeysMessage.NameTaken
-        } catch (e: IllegalArgumentException) {
+        } catch (_: NoSuchKeyException) {
             // A key that vanished meanwhile (deleted in the web admin) is no error; the refreshed list shows it.
-            mutableMessage.value = if (e.message == NO_SUCH_KEY) null else KeysMessage.InvalidName
+            mutableMessage.value = null
+        } catch (_: SerializationException) {
+            // Also an IllegalArgumentException, but not a name problem: the stored list could not be encoded.
+            mutableMessage.value = KeysMessage.Failed
+        } catch (_: IllegalArgumentException) {
+            mutableMessage.value = KeysMessage.InvalidName
         } catch (_: IllegalStateException) {
             mutableMessage.value = KeysMessage.Unavailable
         } catch (_: Exception) {
@@ -97,9 +104,5 @@ class KeysViewModel(
     private fun reload() {
         mutableKeys.value = store.list()
         mutableLoaded.value = true
-    }
-
-    private companion object {
-        const val NO_SUCH_KEY = "No such key"
     }
 }

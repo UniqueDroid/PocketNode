@@ -294,22 +294,47 @@ private fun WebAdminSection(viewModel: SettingsViewModel, onOpenKeys: () -> Unit
     when (dialog) {
         null -> Unit
         PasswordDialog.Set -> PasswordSetDialog(viewModel, changing = passwordSet == true) { dialog = null }
-        PasswordDialog.Remove -> AlertDialog(
-            onDismissRequest = { dialog = null },
-            title = { Text(stringResource(R.string.settings_admin_password_remove)) },
-            text = { Text(stringResource(R.string.settings_admin_password_remove_text)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    viewModel.removeAdminPassword()
-                    dialog = null
-                }) { Text(stringResource(R.string.settings_admin_password_remove)) }
-            },
-            dismissButton = { TextButton(onClick = { dialog = null }) { Text(stringResource(R.string.cancel)) } },
-        )
+        PasswordDialog.Remove -> RemovePasswordDialog(viewModel) { dialog = null }
     }
 }
 
 private enum class PasswordDialog { Set, Remove }
+
+/** Stays open when the removal fails, with the error text; closes only after it worked. */
+@Composable
+private fun RemovePasswordDialog(viewModel: SettingsViewModel, onClose: () -> Unit) {
+    val message by viewModel.passwordMessage.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    val close = {
+        viewModel.clearPasswordMessage()
+        onClose()
+    }
+    AlertDialog(
+        onDismissRequest = { if (!busy) close() },
+        title = { Text(stringResource(R.string.settings_admin_password_remove)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.settings_admin_password_remove_text))
+                if (message == PasswordMessage.Failed) {
+                    Text(stringResource(R.string.settings_admin_password_failed), color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = !busy, onClick = {
+                busy = true
+                viewModel.clearPasswordMessage()
+                scope.launch {
+                    viewModel.removeAdminPassword().join()
+                    busy = false
+                    if (viewModel.passwordMessage.value == null) close()
+                }
+            }) { Text(stringResource(R.string.settings_admin_password_remove)) }
+        },
+        dismissButton = { TextButton(enabled = !busy, onClick = close) { Text(stringResource(R.string.cancel)) } },
+    )
+}
 
 @Composable
 private fun PasswordSetDialog(viewModel: SettingsViewModel, changing: Boolean, onClose: () -> Unit) {

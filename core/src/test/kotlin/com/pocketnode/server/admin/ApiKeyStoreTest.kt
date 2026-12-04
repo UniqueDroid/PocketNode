@@ -115,7 +115,7 @@ class ApiKeyStoreTest {
         store.rename(other.key.id, " Phone 2 ")
         assertTrue(store.list().any { it.name == "Phone 2" })
         store.rename(other.key.id, "PHONE 2") // renaming a key to its own name in another case is fine
-        assertEquals("No such key", assertFailsWith<IllegalArgumentException> { store.rename("nope", "Z") }.message)
+        assertEquals("No such key", assertFailsWith<NoSuchKeyException> { store.rename("nope", "Z") }.message)
         assertEquals("No such key", assertFailsWith<IllegalArgumentException> { store.setBlocked("nope", true) }.message)
     }
 

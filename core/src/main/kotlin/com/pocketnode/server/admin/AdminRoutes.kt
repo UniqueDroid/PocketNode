@@ -195,7 +195,7 @@ private fun Route.keyRoutes(keys: ApiKeyStore) {
     suspend fun <T> change(id: String?, block: suspend () -> T): T = try {
         block()
     } catch (e: IllegalArgumentException) {
-        if (id != null && keys.list().none { it.id == id }) throw notFound()
+        if (e is NoSuchKeyException || (id != null && keys.list().none { it.id == id })) throw notFound()
         if (e is KeyNameTakenException) throw ApiError.badRequest("key_name_taken", e.message ?: "A key with this name exists")
         throw ApiError.badRequest("invalid_key_name", e.message ?: "Invalid key name")
     }

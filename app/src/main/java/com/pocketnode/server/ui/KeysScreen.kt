@@ -30,6 +30,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -76,6 +77,9 @@ fun KeysScreen(viewModel: KeysViewModel, modifier: Modifier = Modifier, createFi
     var dialog by remember { mutableStateOf<KeyDialog?>(if (createFirst) KeyDialog.Create else null) }
 
     BackHandler(onBack = onBack)
+    // The secret lives in the activity-scoped ViewModel: when the screen is lost (rotation, theme change, back) it must
+    // not wait there to reappear. It is deliberately not saved state.
+    DisposableEffect(Unit) { onDispose { viewModel.dismissSecret() } }
     // Entering the screen reads the list again: keys change in the web admin as well.
     LaunchedEffect(Unit) {
         viewModel.clearMessage()
@@ -150,9 +154,11 @@ fun KeysScreen(viewModel: KeysViewModel, modifier: Modifier = Modifier, createFi
                 viewModel.clearMessage()
                 dialog = null
             },
-            onConfirm = { name ->
+            onConfirm = { name, done ->
                 scope.launch {
+                    viewModel.clearMessage()
                     viewModel.create(name).join()
+                    done()
                     // The secret dialog takes over on success; on an error the name dialog stays open with the text.
                     if (viewModel.message.value == null) dialog = null
                 }
@@ -166,9 +172,11 @@ fun KeysScreen(viewModel: KeysViewModel, modifier: Modifier = Modifier, createFi
                 viewModel.clearMessage()
                 dialog = null
             },
-            onConfirm = { name ->
+            onConfirm = { name, done ->
                 scope.launch {
+                    viewModel.clearMessage()
                     viewModel.rename(shown.key.id, name).join()
+                    done()
                     if (viewModel.message.value == null) dialog = null
                 }
             },
@@ -190,8 +198,9 @@ fun KeysScreen(viewModel: KeysViewModel, modifier: Modifier = Modifier, createFi
 }
 
 @Composable
-private fun NameDialog(title: Int, initial: String, message: KeysMessage?, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
+private fun NameDialog(title: Int, initial: String, message: KeysMessage?, onDismiss: () -> Unit, onConfirm: (String, done: () -> Unit) -> Unit) {
     var name by remember { mutableStateOf(initial) }
+    var busy by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(title)) },
@@ -207,7 +216,13 @@ private fun NameDialog(title: Int, initial: String, message: KeysMessage?, onDis
                 if (message != null) Text(keysMessageText(message), color = MaterialTheme.colorScheme.error)
             }
         },
-        confirmButton = { TextButton(onClick = { onConfirm(name) }) { Text(stringResource(R.string.confirm)) } },
+        confirmButton = {
+            // One tap per attempt: a second one would create the key twice (or report a stale "name taken").
+            TextButton(enabled = !busy, onClick = {
+                busy = true
+                onConfirm(name) { busy = false }
+            }) { Text(stringResource(R.string.confirm)) }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
     )
 }

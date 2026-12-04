@@ -60,6 +60,9 @@ fun sha256Hex(text: String): String =
 /** Another key already has this name (compared ignoring case); the web admin shows its own text for it. */
 class KeyNameTakenException : IllegalArgumentException("A key with this name exists")
 
+/** No key has this id (it was deleted meanwhile); the web admin answers 404 for it. */
+class NoSuchKeyException : IllegalArgumentException("No such key")
+
 /**
  * Several API keys, stored as hashes. Reads ([authenticate], [list]) are lock-free and safe from many threads;
  * writes are serialised by a mutex. Request counts are kept as in-memory deltas (see [recordUse])
@@ -215,7 +218,7 @@ class ApiKeyStore(
         keys = updated
     }
 
-    private fun find(id: String): ApiKey = keys.firstOrNull { it.id == id } ?: throw IllegalArgumentException("No such key")
+    private fun find(id: String): ApiKey = keys.firstOrNull { it.id == id } ?: throw NoSuchKeyException()
 
     private fun validName(name: String, ownId: String?): String {
         val clean = name.trim()
