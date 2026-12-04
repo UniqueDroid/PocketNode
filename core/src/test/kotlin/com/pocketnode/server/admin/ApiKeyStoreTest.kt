@@ -1,7 +1,9 @@
 package com.pocketnode.server.admin
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import com.pocketnode.server.api.ServerLog
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
@@ -202,6 +204,100 @@ class ApiKeyStoreTest {
         assertEquals(base + 2, persistence.saveCount)
         assertEquals(51, persistence.saved.single().requests)
         job.cancel()
+    }
+
+    @Test
+    fun `failed flush logs a warning keeps the counts and retries`() = runTest {
+        val inner = InMemoryKeyPersistence()
+        var failing = false
+        val persistence = object : ApiKeyPersistence {
+            override suspend fun load() = inner.load()
+            override suspend fun save(keys: List<ApiKey>) {
+                if (failing) throw java.io.IOException("disk full")
+                inner.save(keys)
+            }
+        }
+        val logs = java.util.concurrent.CopyOnWriteArrayList<Triple<ServerLog.Level, String, Throwable?>>()
+        val store = ApiKeyStore(persistence, { 1_000L }) { level, message, error -> logs.add(Triple(level, message, error)) }
+        store.init()
+        val key = store.create("Laptop").key
+        val job = store.startUsageFlush(backgroundScope, 60_000)
+        failing = true
+        repeat(3) { store.recordUse(key.id) }
+        advanceTimeBy(60_001)
+        assertEquals(1, logs.size)
+        assertEquals(ServerLog.Level.WARN, logs[0].first)
+        assertTrue(logs[0].third is java.io.IOException)
+        assertEquals(3, store.list().single().requests)
+        assertEquals(0, inner.saved.single().requests)
+        failing = false
+        advanceTimeBy(60_000)
+        assertEquals(1, logs.size)
+        assertEquals(3, inner.saved.single().requests)
+        job.cancel()
+    }
+
+    @Test
+    fun `recordUse concurrent with flushUsage loses no count`() = runTest {
+        val persistence = InMemoryKeyPersistence()
+        val store = newStore(persistence)
+        val key = store.create("Laptop").key
+        val recorders = (1..4).map {
+            async(kotlinx.coroutines.Dispatchers.Default) { repeat(5000) { store.recordUse(key.id) } }
+        }
+        val flusher = async(kotlinx.coroutines.Dispatchers.Default) { repeat(200) { store.flushUsage() } }
+        (recorders + flusher).awaitAll()
+        assertEquals(20_000, store.list().single().requests)
+        store.flushUsage()
+        assertEquals(20_000, persistence.saved.single().requests)
+        assertEquals(20_000, newStore(persistence).list().single().requests)
+    }
+
+    @Test
+    fun `list never shows a lower count during a slow save`() = runTest {
+        val inner = InMemoryKeyPersistence()
+        val entered = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var slow = false
+        val persistence = object : ApiKeyPersistence {
+            override suspend fun load() = inner.load()
+            override suspend fun save(keys: List<ApiKey>) {
+                if (slow) {
+                    entered.complete(Unit)
+                    gate.await()
+                }
+                inner.save(keys)
+            }
+        }
+        val store = ApiKeyStore(persistence, { 1_000L })
+        store.init()
+        val created = store.create("Laptop")
+        repeat(5) { store.recordUse(created.key.id) }
+        slow = true
+        val flush = launch { store.flushUsage() }
+        entered.await()
+        assertEquals(5, store.list().single().requests)
+        assertEquals(5, store.authenticate(created.secret)?.requests)
+        store.recordUse(created.key.id) // arrives during the save
+        assertEquals(6, store.list().single().requests)
+        gate.complete(Unit)
+        flush.join()
+        assertEquals(6, store.list().single().requests) // 5 saved + 1 pending, not 11
+        assertEquals(5, inner.saved.single().requests)
+        store.flushUsage()
+        assertEquals(6, inner.saved.single().requests)
+    }
+
+    @Test
+    fun `flush for a deleted key saves nothing`() = runTest {
+        val persistence = InMemoryKeyPersistence()
+        val store = newStore(persistence)
+        val key = store.create("Laptop").key
+        store.recordUse(key.id)
+        store.delete(key.id)
+        val saves = persistence.saveCount
+        store.flushUsage()
+        assertEquals(saves, persistence.saveCount)
     }
 
     private fun assertNotEquals(a: String, b: String) = assertTrue(a != b)

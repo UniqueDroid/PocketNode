@@ -1,5 +1,6 @@
 package com.pocketnode.server.admin
 
+import com.pocketnode.server.api.ServerLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -64,11 +65,15 @@ fun sha256Hex(text: String): String =
 class ApiKeyStore(
     private val persistence: ApiKeyPersistence,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val log: ServerLog = ServerLog.Stderr,
 ) {
     private class Usage(val requests: Long, val lastUsedAt: Long)
 
     private val random = SecureRandom()
     private val writeLock = Mutex()
+
+    /** Held briefly (never during a save) so readers see persisted counts and pending deltas as one consistent view. */
+    private val viewLock = Any()
 
     @Volatile
     private var keys: List<ApiKey> = emptyList()
@@ -81,7 +86,7 @@ class ApiKeyStore(
     suspend fun init() = writeLock.withLock { keys = persistence.load() }
 
     /** All keys sorted by creation time, with pending (not yet saved) usage merged in. */
-    fun list(): List<ApiKey> = keys.map { merged(it) }.sortedBy { it.createdAt }
+    fun list(): List<ApiKey> = synchronized(viewLock) { keys.map { merged(it) } }.sortedBy { it.createdAt }
 
     /** Number of keys that are not blocked. */
     fun activeCount(): Int = keys.count { !it.blocked }
@@ -132,7 +137,7 @@ class ApiKeyStore(
             if (MessageDigest.isEqual(hash, key.hash.toByteArray(Charsets.UTF_8)) && !key.blocked) found = key
         }
         val internal = MessageDigest.isEqual(hash, internalHash.toByteArray(Charsets.UTF_8))
-        return found?.let { merged(it) } ?: if (internal) {
+        return found?.let { synchronized(viewLock) { merged(it) } } ?: if (internal) {
             ApiKey("internal", "App test chat", internalHash, internalSecret.take(7), 0)
         } else {
             null
@@ -143,22 +148,27 @@ class ApiKeyStore(
     fun recordUse(id: String) {
         if (keys.none { it.id == id }) return
         val now = clock()
-        usage.compute(id) { _, old -> Usage((old?.requests ?: 0) + 1, now) }
+        usage.compute(id) { _, old -> Usage((old?.requests ?: 0) + 1, maxOf(old?.lastUsedAt ?: 0L, now)) }
     }
 
-    /** Saves pending usage; does nothing without deltas. A failed save keeps the deltas for the next try. */
+    /**
+     * Saves pending usage; does nothing without deltas. The deltas stay visible while the save runs and are
+     * subtracted only after the new keys are published, so counts never dip. A failed save keeps them.
+     */
     suspend fun flushUsage() = writeLock.withLock {
-        if (usage.isEmpty()) return@withLock
-        val drained = usage.keys.mapNotNull { id -> usage.remove(id)?.let { id to it } }.toMap()
-        if (drained.isEmpty()) return@withLock
-        val updated = keys.map { key -> drained[key.id]?.let { merge(key, it) } ?: key }
-        try {
-            persistence.save(updated)
-        } catch (e: Throwable) {
-            drained.forEach { (id, delta) -> restore(id, delta) }
-            throw e
+        val snapshot = usage.entries.associate { it.key to it.value }
+        if (snapshot.isEmpty()) return@withLock
+        val updated = keys.map { key -> snapshot[key.id]?.let { merge(key, it) } ?: key }
+        if (snapshot.keys.any { id -> keys.any { it.id == id } }) persistence.save(updated)
+        synchronized(viewLock) {
+            keys = updated
+            snapshot.forEach { (id, saved) ->
+                usage.compute(id) { _, current ->
+                    val left = (current?.requests ?: 0) - saved.requests
+                    if (current == null || left <= 0) null else Usage(left, current.lastUsedAt)
+                }
+            }
         }
-        keys = updated
     }
 
     /** Flushes usage every [intervalMs] (only when something changed) until [scope] ends. */
@@ -169,8 +179,9 @@ class ApiKeyStore(
                 flushUsage()
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 // Keep going; the deltas stay in memory and the next tick retries.
+                log.log(ServerLog.Level.WARN, "Saving API key usage failed; will retry in $intervalMs ms", e)
             }
         }
     }
@@ -179,10 +190,6 @@ class ApiKeyStore(
         key.copy(requests = key.requests + delta.requests, lastUsedAt = maxOf(key.lastUsedAt ?: 0L, delta.lastUsedAt))
 
     private fun merged(key: ApiKey): ApiKey = usage[key.id]?.let { merge(key, it) } ?: key
-
-    private fun restore(id: String, delta: Usage) {
-        usage.merge(id, delta) { a, b -> Usage(a.requests + b.requests, maxOf(a.lastUsedAt, b.lastUsedAt)) }
-    }
 
     private suspend fun commit(updated: List<ApiKey>) {
         persistence.save(updated)
