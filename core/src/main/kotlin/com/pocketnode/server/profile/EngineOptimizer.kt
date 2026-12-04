@@ -48,6 +48,13 @@ private const val BENCHMARK_MAX_TOKENS = 64
 private const val MAX_ERROR_LENGTH = 200
 
 private const val MIB = 1024L * 1024
+
+/** Settle: at most this many readings, [SETTLE_DELAY_MS] apart (bounded to well below 1 s of waiting). */
+private const val SETTLE_READINGS = 3
+private const val SETTLE_DELAY_MS = 300L
+
+/** Two consecutive free-memory readings closer than this count as settled. */
+private const val SETTLE_TOLERANCE_BYTES = 32L * MIB
 private const val NANOS_PER_MS = 1_000_000L
 private const val NANOS_PER_SECOND = 1_000_000_000.0
 
@@ -92,6 +99,10 @@ class EngineOptimizer(
     private val nanoTime: () -> Long = System::nanoTime,
     private val thermalPollMs: Long = 5_000,
     private val thermalMaxWaitMs: Long = 120_000,
+    /** Free-memory readings taken before a candidate loads, to let the previous unload settle (at least 1). */
+    private val settleReadings: Int = SETTLE_READINGS,
+    /** Pause between two settle readings. */
+    private val settleDelayMs: Long = SETTLE_DELAY_MS,
 ) {
     /** Result of a candidate plus memory growth on load, if measured. */
     private class Measured(val result: CandidateResult, val growthBytes: Long?)
@@ -153,7 +164,7 @@ class EngineOptimizer(
     private suspend fun measure(backend: InferenceBackend, model: ModelFile, candidate: Candidate): Measured {
         // The thread count is only a measurement dimension for the CPU.
         val threads = candidate.cpuThreads.takeIf { candidate.accelerator == Accelerator.CPU }
-        val freeBefore = availableMemoryBytes()
+        val freeBefore = settledFreeMemory()
         val required = requiredMemoryBytes(model)
         if (freeBefore != null && required > freeBefore) {
             val error = CandidateErrors.insufficientMemory(required / MIB, freeBefore / MIB)
@@ -166,10 +177,12 @@ class EngineOptimizer(
             val start = nanoTime()
             backend.load(model, candidate.accelerator, candidate.cpuThreads, strict = true)
             loadMs = (nanoTime() - start) / NANOS_PER_MS
-            val freeAfter = availableMemoryBytes()
-            growth = if (freeBefore != null && freeAfter != null) freeBefore - freeAfter else null
+            val freeAfterLoad = availableMemoryBytes()
+            growth = growthOf(freeBefore, freeAfterLoad, null)
             benchmarkRun(backend) // Warm-up (kernel caches), does not count.
             val rates = benchmarkRun(backend)
+            // LiteRT maps CPU weights lazily, so much of the memory is only touched during the run.
+            growth = growthOf(freeBefore, freeAfterLoad, availableMemoryBytes())
             if (rates.decodeTps != null) {
                 Measured(
                     CandidateResult(
@@ -188,6 +201,36 @@ class EngineOptimizer(
         }
         unloadQuietly(backend)
         return measured
+    }
+
+    /**
+     * Memory growth: the larger of "before − after load" and "before − after the measured run", never negative;
+     * `null` if [before] or [afterLoad] is missing. Without [afterRun] (run not reached) only the load counts.
+     * With conversation reuse the benchmark conversation stays allocated after the run; that is intended,
+     * because serving with reuse holds it too.
+     */
+    private fun growthOf(before: Long?, afterLoad: Long?, afterRun: Long?): Long? {
+        if (before == null || afterLoad == null) return null
+        val atLoad = before - afterLoad
+        val atRun = afterRun?.let { before - it } ?: atLoad
+        return maxOf(atLoad, atRun).coerceAtLeast(0)
+    }
+
+    /**
+     * Free memory before a candidate loads. Right after the previous unload its pages may still be returning to
+     * the system, so reads up to [settleReadings] times, [settleDelayMs] apart, until two consecutive readings
+     * differ by less than [SETTLE_TOLERANCE_BYTES]. Returns the last reading; `null` if a reading is `null`.
+     */
+    private suspend fun settledFreeMemory(): Long? {
+        var previous = availableMemoryBytes() ?: return null
+        repeat(settleReadings - 1) {
+            delay(settleDelayMs)
+            val current = availableMemoryBytes() ?: return null
+            val settled = kotlin.math.abs(current - previous) < SETTLE_TOLERANCE_BYTES
+            previous = current
+            if (settled) return current
+        }
+        return previous
     }
 
     private fun failed(candidate: Candidate, threads: Int?, loadMs: Long?, growth: Long?, error: String) = Measured(

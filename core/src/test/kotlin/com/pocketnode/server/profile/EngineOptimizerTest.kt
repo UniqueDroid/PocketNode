@@ -53,6 +53,7 @@ class EngineOptimizerTest {
         engine: EngineManager,
         heat: () -> HeatReading = { HeatReading(ThermalLevel.NONE, null) },
         free: () -> Long? = { 16_000 * mib },
+        settleDelayMs: Long = 0,
     ) = EngineOptimizer(
         engine,
         heat,
@@ -60,6 +61,7 @@ class EngineOptimizerTest {
         litertlmVersion = "0.9.0",
         today = { "2026-11-30" },
         nanoTime = { testScheduler.currentTime * 1_000_000 },
+        settleDelayMs = settleDelayMs,
     )
 
     private fun ModelMeasurement.result(accelerator: Accelerator, threads: Int? = null) =
@@ -298,6 +300,74 @@ class EngineOptimizerTest {
     }
 
     @Test
+    fun `memory growth uses the larger of after load and after the measured run`() = runTest {
+        // Lazily mapped weights: little at load, most of it touched during the run.
+        val backend = LazyMemoryBackend(FakeBackend(tokenDelayMsFor = speeds), 16_000 * mib, loadBytes = mapOf(CPU to 100 * mib), runBytes = mapOf(CPU to 800 * mib))
+        val measurement = assertIs<OptimizationResult.Done>(
+            optimizer(engine(backend), free = { backend.free }).optimize(model, listOf(cpu), emptyList()) {},
+        ).measurement
+        assertEquals(900L, measurement.result(CPU).memoryMb)
+        // Memory that is already returned after the run does not hide the growth at load.
+        val shrinking = LazyMemoryBackend(FakeBackend(tokenDelayMsFor = speeds), 16_000 * mib, loadBytes = mapOf(CPU to 700 * mib), runBytes = mapOf(CPU to -200 * mib))
+        val second = assertIs<OptimizationResult.Done>(
+            optimizer(engine(shrinking), free = { shrinking.free }).optimize(model, listOf(cpu), emptyList()) {},
+        ).measurement
+        assertEquals(700L, second.result(CPU).memoryMb)
+    }
+
+    @Test
+    fun `memory growth is never negative`() = runTest {
+        val backend = LazyMemoryBackend(FakeBackend(tokenDelayMsFor = speeds), 16_000 * mib, loadBytes = mapOf(CPU to -300 * mib), runBytes = mapOf(CPU to -100 * mib))
+        val measurement = assertIs<OptimizationResult.Done>(
+            optimizer(engine(backend), free = { backend.free }).optimize(model, listOf(cpu), emptyList()) {},
+        ).measurement
+        assertEquals(0L, measurement.result(CPU).memoryMb)
+    }
+
+    @Test
+    fun `memory factor reflects the larger growth`() = runTest {
+        val backend = LazyMemoryBackend(FakeBackend(tokenDelayMsFor = speeds), 16_000 * mib, loadBytes = mapOf(CPU to 200 * mib), runBytes = mapOf(CPU to 1_300 * mib))
+        val measurement = assertIs<OptimizationResult.Done>(
+            optimizer(engine(backend), free = { backend.free }).optimize(model, listOf(cpu), emptyList()) {},
+        ).measurement
+        assertEquals(1.5, measurement.choice?.memoryFactor)
+        assertEquals(1_500L, measurement.result(CPU).memoryMb)
+    }
+
+    @Test
+    fun `first candidate after an unload is not 0 when memory grows during the run`() = runTest {
+        val backend = LazyMemoryBackend(FakeBackend(tokenDelayMsFor = speeds), 16_000 * mib, loadBytes = mapOf(CPU to 0L), runBytes = mapOf(CPU to 800 * mib))
+        // The serving model was just unloaded: its pages are still returning to the system.
+        val returning = ArrayDeque(listOf(10_000 * mib, 13_000 * mib, 16_000 * mib))
+        val measurement = assertIs<OptimizationResult.Done>(
+            optimizer(engine(backend), free = { returning.removeFirstOrNull() ?: backend.free }).optimize(model, listOf(cpu), emptyList()) {},
+        ).measurement
+        assertEquals(800L, measurement.result(CPU).memoryMb)
+    }
+
+    @Test
+    fun `settling stops as soon as two readings are close`() = runTest {
+        val readings = ArrayDeque(listOf(10_000 * mib, 16_000 * mib, 16_010 * mib))
+        val times = mutableListOf<Long>()
+        val backend = LazyMemoryBackend(FakeBackend(tokenDelayMsFor = speeds), 16_000 * mib, loadBytes = mapOf(CPU to 0L), runBytes = mapOf(CPU to 0L))
+        optimizer(engine(backend), free = { times += testScheduler.currentTime; readings.removeFirstOrNull() ?: backend.free }, settleDelayMs = 300)
+            .optimize(model, listOf(cpu), emptyList()) {}
+        assertEquals(3 + 2, times.size) // 3 settle readings (the third is close to the second) + after load + after run.
+        assertEquals(600L, times[2] - times[0])
+    }
+
+    @Test
+    fun `settling is bounded per candidate`() = runTest {
+        val times = mutableListOf<Long>()
+        val backend = LazyMemoryBackend(FakeBackend(tokenDelayMsFor = speeds), 16_000 * mib, loadBytes = mapOf(CPU to 0L), runBytes = mapOf(CPU to 0L))
+        // Free memory keeps moving by 100 MiB on every read: it never settles.
+        optimizer(engine(backend), free = { times += testScheduler.currentTime; 16_000 * mib + times.size * 100 * mib }, settleDelayMs = 300)
+            .optimize(model, listOf(cpu), emptyList()) {}
+        assertEquals(3 + 2, times.size)
+        assertTrue(times[2] - times[0] <= 1_000, "${times[2] - times[0]} ms")
+    }
+
+    @Test
     fun `without a memory source the default factor is used`() = runTest {
         val backend = FakeBackend(tokenDelayMsFor = speeds)
         val result = optimizer(engine(backend), free = { null }).optimize(model, listOf(cpu, gpu), emptyList()) {}
@@ -412,6 +482,48 @@ class EngineOptimizerTest {
                 used = (size * growth.getValue(preferred)).roundToLong()
                 free -= used
             }
+        }
+
+        override suspend fun unload() {
+            fake.unload()
+            free += used
+            used = 0
+        }
+    }
+
+    /**
+     * Memory that is consumed lazily: [loadBytes] on load, [runBytes] during the first generation after a load
+     * (negative = memory returns). Unload gives everything back.
+     */
+    private class LazyMemoryBackend(
+        private val fake: FakeBackend,
+        startFree: Long,
+        private val loadBytes: Map<Accelerator, Long>,
+        private val runBytes: Map<Accelerator, Long>,
+    ) : InferenceBackend by fake {
+        var free = startFree
+            private set
+        private var used = 0L
+        private var accelerator = CPU
+        private var ran = false
+
+        override suspend fun load(model: ModelFile, preferred: Accelerator, cpuThreads: Int, strict: Boolean): LoadedModel =
+            fake.load(model, preferred, cpuThreads, strict).also {
+                accelerator = preferred
+                ran = false
+                val bytes = loadBytes.getValue(preferred)
+                used += bytes
+                free -= bytes
+            }
+
+        override fun generate(request: GenerationRequest): Flow<GenerationEvent> = flow {
+            if (!ran) {
+                ran = true
+                val bytes = runBytes.getValue(accelerator)
+                used += bytes
+                free -= bytes
+            }
+            fake.generate(request).collect { emit(it) }
         }
 
         override suspend fun unload() {
