@@ -1,0 +1,222 @@
+package com.pocketnode.server.admin
+
+import java.io.File
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+import kotlin.test.fail
+
+/**
+ * Static checks of the web admin files under `src/main/resources/web/admin`: no broken or remote references,
+ * no HTML injection sinks, a strict content security policy and a complete German/English dictionary.
+ * Files in a `vendor` folder are third-party code and only checked for existing references.
+ */
+class WebAssetsTest {
+    private val root = File("src/main/resources/web/admin").canonicalFile
+
+    private fun files(): List<File> {
+        assertTrue(root.isDirectory, "web admin folder missing: $root")
+        return root.walkTopDown().filter { it.isFile && it.extension in TEXT_EXTENSIONS }.sortedBy { it.path }.toList()
+    }
+
+    private fun File.rel(): String = relativeTo(root).invariantSeparatorsPath
+
+    private fun File.isVendor(): Boolean = rel().split('/').contains("vendor")
+
+    private fun ownFiles() = files().filterNot { it.isVendor() }
+
+    /** Text with block and line comments removed, so commented-out code neither hides nor fakes a finding. */
+    private fun File.code(): String {
+        val text = readText()
+        return when (extension) {
+            "js" -> text.replace(BLOCK_COMMENT, " ").lines().joinToString("\n") { it.replace(LINE_COMMENT, "") }
+            "css" -> text.replace(BLOCK_COMMENT, " ")
+            "html" -> text.replace(HTML_COMMENT, " ")
+            else -> text
+        }
+    }
+
+    private fun references(file: File): List<String> {
+        val text = file.code()
+        val patterns = when (file.extension) {
+            "html" -> listOf(HTML_REF)
+            "js" -> listOf(JS_IMPORT, JS_DYNAMIC_IMPORT)
+            "css" -> listOf(CSS_URL)
+            else -> emptyList()
+        }
+        return patterns.flatMap { p -> p.findAll(text).map { it.groupValues[1].trim() } }
+            .filterNot { it.startsWith("#") || it.startsWith("data:") || it.isEmpty() }
+    }
+
+    @Test
+    fun `every src, href and import in admin files exists`() {
+        val index = File(root, "index.html")
+        val indexRefs = references(index)
+        assertTrue(indexRefs.any { it.endsWith(".js") }, "index.html loads no script: $indexRefs")
+        assertTrue(indexRefs.any { it.endsWith(".css") }, "index.html loads no stylesheet: $indexRefs")
+        val problems = mutableListOf<String>()
+        for (file in files()) {
+            for (ref in references(file)) {
+                if (ref.startsWith("/") || ref.contains("//")) {
+                    problems += "${file.rel()}: '$ref' is not a relative path"
+                    continue
+                }
+                val target = File(file.parentFile, ref.substringBefore('?').substringBefore('#')).canonicalFile
+                if (!target.path.startsWith(root.path + File.separator) || !target.isFile) {
+                    problems += "${file.rel()}: '$ref' does not exist"
+                }
+            }
+        }
+        assertEquals(emptyList(), problems)
+    }
+
+    @Test
+    fun `no remote url in admin files outside vendor`() {
+        val problems = ownFiles().flatMap { file ->
+            file.readLines().mapIndexedNotNull { i, line ->
+                if (REMOTE.containsMatchIn(line)) "${file.rel()}:${i + 1}: ${line.trim()}" else null
+            }
+        }
+        assertEquals(emptyList(), problems)
+    }
+
+    @Test
+    fun `web files never assign innerHTML outside the markdown module`() {
+        val problems = ownFiles().filterNot { it.rel() == MARKDOWN_MODULE }.flatMap { file ->
+            HTML_SINKS.findAll(file.code()).map { "${file.rel()}: ${it.value}" }.toList()
+        }
+        assertEquals(emptyList(), problems)
+    }
+
+    @Test
+    fun `web files never use alert, confirm or prompt`() {
+        val problems = ownFiles().filter { it.extension == "js" || it.extension == "html" }.flatMap { file ->
+            BROWSER_DIALOGS.findAll(file.code()).map { "${file.rel()}: ${it.value}" }.toList()
+        }
+        assertEquals(emptyList(), problems)
+    }
+
+    @Test
+    fun `index html sets a content security policy with default-src self`() {
+        val html = File(root, "index.html").readText()
+        val policy = CSP_META.find(html)?.groupValues?.get(1) ?: fail("index.html has no Content-Security-Policy meta tag")
+        val directives = policy.split(';').map { it.trim() }.filter { it.isNotEmpty() }
+            .associate { d -> d.substringBefore(' ') to d.substringAfter(' ', "").trim() }
+        assertEquals("'self'", directives["default-src"], policy)
+        directives["script-src"]?.let { assertEquals("'self'", it, policy) }
+        for ((name, value) in directives) {
+            for (bad in listOf("'unsafe-inline'", "'unsafe-eval'", "*")) {
+                assertTrue(value.split(' ').none { it == bad }, "$name allows $bad: $policy")
+            }
+        }
+    }
+
+    @Test
+    fun `index html has no inline script, style or event handler`() {
+        val html = File(root, "index.html").code()
+        val scripts = SCRIPT_TAG.findAll(html).toList()
+        assertTrue(scripts.isNotEmpty(), "index.html has no script tag")
+        for (s in scripts) {
+            assertTrue(SRC_ATTR.containsMatchIn(s.groupValues[1]), "inline script: ${s.value}")
+            assertTrue(s.groupValues[2].isBlank(), "script with body: ${s.value}")
+        }
+        assertTrue(!Regex("<style", RegexOption.IGNORE_CASE).containsMatchIn(html), "inline <style> block")
+        assertEquals(emptyList(), INLINE_STYLE.findAll(html).map { it.value }.toList(), "inline style attributes")
+        assertEquals(emptyList(), INLINE_HANDLER.findAll(html).map { it.value }.toList(), "inline event handlers")
+    }
+
+    @Test
+    fun `every i18n key used exists in de and en`() {
+        val dictionary = parseDictionary(File(root, "js/i18n.js").readLines())
+        val de = dictionary["de"] ?: fail("no de dictionary")
+        val en = dictionary["en"] ?: fail("no en dictionary")
+        assertTrue(de.isNotEmpty(), "empty de dictionary")
+        assertEquals(de.keys.sorted(), en.keys.sorted(), "de and en must have the same keys")
+        for ((key, text) in de) {
+            assertEquals(placeholders(text), placeholders(en.getValue(key)), "placeholders of '$key' differ")
+        }
+
+        val used = mutableSetOf<String>()
+        val problems = mutableListOf<String>()
+        for (file in ownFiles()) {
+            val code = file.code()
+            when (file.extension) {
+                "html" -> I18N_ATTR.findAll(code).forEach { used += it.groupValues[1] }
+                "js" -> T_CALL.findAll(code).forEach { call ->
+                    val key = LITERAL_KEY.find(code, call.range.last + 1)?.takeIf { it.range.first == call.range.last + 1 }
+                    if (key == null) problems += "${file.rel()}: t() without a literal key near '${code.substring(call.range.first).take(40)}'"
+                    else used += key.groupValues[1]
+                }
+            }
+        }
+        assertTrue(used.isNotEmpty(), "no i18n key used anywhere")
+        for (key in used.sorted()) {
+            if (key !in de) problems += "'$key' missing in de"
+            if (key !in en) problems += "'$key' missing in en"
+        }
+        assertEquals(emptyList(), problems)
+    }
+
+    /** Reads `de: { 'key': 'text', … }` and `en: { … }` blocks: one entry per line, single-quoted key and text. */
+    private fun parseDictionary(lines: List<String>): Map<String, Map<String, String>> {
+        val result = mutableMapOf<String, MutableMap<String, String>>()
+        var current: MutableMap<String, String>? = null
+        for (line in lines) {
+            val start = LANG_START.matchEntire(line)
+            val map = current
+            when {
+                start != null -> current = result.getOrPut(start.groupValues[1]) { mutableMapOf() }
+                map == null -> Unit
+                LANG_END.matches(line) -> current = null
+                line.isBlank() || line.trimStart().startsWith("//") -> Unit
+                else -> {
+                    val entry = DICT_ENTRY.matchEntire(line) ?: fail("unreadable dictionary line: $line")
+                    assertTrue(entry.groupValues[1] !in map, "duplicate key '${entry.groupValues[1]}'")
+                    map[entry.groupValues[1]] = entry.groupValues[2]
+                }
+            }
+        }
+        return result
+    }
+
+    private fun placeholders(text: String) = PLACEHOLDER.findAll(text).map { it.value }.toSortedSet()
+
+    private companion object {
+        val TEXT_EXTENSIONS = setOf("html", "css", "js", "mjs", "json", "svg", "txt")
+        const val MARKDOWN_MODULE = "js/markdown.js"
+
+        val BLOCK_COMMENT = Regex("""/\*[\s\S]*?\*/""")
+
+        /** A `//` comment: not inside a string (crude: not preceded by a quote or colon, as in `'http://'`). */
+        val LINE_COMMENT = Regex("""(?<![:'"\\])//.*$""")
+        val HTML_COMMENT = Regex("""<!--[\s\S]*?-->""")
+
+        val HTML_REF = Regex("""\b(?:src|href)\s*=\s*["']([^"']*)["']""", RegexOption.IGNORE_CASE)
+        val JS_IMPORT = Regex("""\bimport\s+(?:[^'";]*?\s+from\s+)?['"]([^'"]+)['"]""")
+        val JS_DYNAMIC_IMPORT = Regex("""\bimport\(\s*['"]([^'"]+)['"]\s*\)""")
+        val CSS_URL = Regex("""url\(\s*['"]?([^'")]+)['"]?\s*\)""")
+
+        val REMOTE = Regex("""\b(?:https?|wss?)://""", RegexOption.IGNORE_CASE)
+        val HTML_SINKS = Regex("""\.(?:inner|outer)HTML\s*\+?=(?!=)|\binsertAdjacentHTML\b|\bdocument\.write(?:ln)?\b|\bcreateContextualFragment\b""")
+        val BROWSER_DIALOGS = Regex("""(?<![\w.$])(?:window\.)?(?:alert|confirm|prompt)\s*\(""")
+
+        val CSP_META = Regex(
+            """<meta\s+http-equiv\s*=\s*["']Content-Security-Policy["']\s+content\s*=\s*"([^"]+)"""",
+            RegexOption.IGNORE_CASE,
+        )
+        val SCRIPT_TAG = Regex("""<script\b([^>]*)>([\s\S]*?)</script>""", RegexOption.IGNORE_CASE)
+        val SRC_ATTR = Regex("""\bsrc\s*=""", RegexOption.IGNORE_CASE)
+        val INLINE_STYLE = Regex("""<[^>]*\sstyle\s*=[^>]*>""", RegexOption.IGNORE_CASE)
+        val INLINE_HANDLER = Regex("""<[^>]*\son[a-z]+\s*=[^>]*>""", RegexOption.IGNORE_CASE)
+
+        val LANG_START = Regex("""^\s*(de|en):\s*\{\s*$""")
+        val LANG_END = Regex("""^\s*},?\s*$""")
+        val DICT_ENTRY = Regex("""^\s*'([a-z0-9_.]+)':\s*'((?:[^'\\]|\\.)*)',\s*$""")
+        val PLACEHOLDER = Regex("""\{[a-z_]+}""")
+        val I18N_ATTR = Regex("""\bdata-i18n(?:-[a-z]+)?\s*=\s*"([^"]+)"""")
+
+        /** A call of the translation function `t(`, not `x.t(`, `split(` or its own declaration. */
+        val T_CALL = Regex("""(?<![\w.$])(?<!function )t\(""")
+        val LITERAL_KEY = Regex("""\s*'([a-z0-9_.]+)'""")
+    }
+}

@@ -3,10 +3,72 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- connect-src also allows other ports of this host: after a port change the page polls the new address. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' http: https:; object-src 'none'; base-uri 'none'; form-action 'self'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light">
 <title>PocketNode admin</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="css/app.css">
+<script type="module" src="js/app.js"></script>
 </head>
 <body>
-<h1>PocketNode admin</h1>
-<p>The web admin is being built. / Die Web-Verwaltung wird gerade gebaut.</p>
+<p id="boot" class="boot">PocketNode …</p>
+
+<section id="login-view" class="login" hidden>
+  <form id="login-form" class="login-card" novalidate>
+    <div class="brand">
+      <svg class="brand-logo" width="32" height="32" viewBox="0 0 28 28" aria-hidden="true"><rect x="6" y="2" width="16" height="24" rx="4" fill="none" stroke="#2BD67B" stroke-width="2"/><circle cx="14" cy="12" r="3" fill="#2BD67B"/><circle cx="10" cy="18" r="1.6" fill="#2BD67B"/><circle cx="18" cy="18" r="1.6" fill="#2BD67B"/><circle cx="25" cy="7" r="2.2" fill="#FFB020"/></svg>
+      <span class="brand-name brand-name-large">Pocket<span class="brand-accent">Node</span></span>
+    </div>
+    <h1 class="login-title" data-i18n="login.title">Admin</h1>
+    <p class="login-sub"><span id="login-version"></span> · <span id="login-host" class="mono"></span></p>
+    <p id="login-no-password" class="login-no-password" data-i18n="login.no_password" hidden>Set an admin password in the app first.</p>
+    <div id="login-fields" class="login-fields">
+      <!-- For password managers: the admin has no user name, but they expect a field. -->
+      <input type="text" name="username" autocomplete="username" value="admin" hidden>
+      <label for="login-password" class="label" data-i18n="login.password">Admin password</label>
+      <input id="login-password" class="input input-dark" type="password" autocomplete="current-password" required>
+      <button id="login-submit" type="submit" class="btn btn-bright" data-i18n="login.submit">Sign in</button>
+    </div>
+    <p id="login-message" class="login-message" role="alert" hidden></p>
+    <p id="login-note" class="login-note" data-i18n="login.note">Unencrypted connection.</p>
+  </form>
+</section>
+
+<div id="app-view" class="shell" hidden>
+  <nav class="side" data-i18n-label="nav.menu" aria-label="Main menu">
+    <div class="brand side-brand">
+      <svg class="brand-logo" width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><rect x="6" y="2" width="16" height="24" rx="4" fill="none" stroke="#2BD67B" stroke-width="2"/><circle cx="14" cy="12" r="3" fill="#2BD67B"/><circle cx="10" cy="18" r="1.6" fill="#2BD67B"/><circle cx="18" cy="18" r="1.6" fill="#2BD67B"/><circle cx="25" cy="7" r="2.2" fill="#FFB020"/></svg>
+      <span class="brand-name">Pocket<span class="brand-accent">Node</span></span>
+    </div>
+    <div class="side-links">
+      <a class="side-link" href="#overview" data-page="overview" data-i18n="nav.overview">Overview</a>
+      <a class="side-link" href="#chat" data-page="chat" data-i18n="nav.chat">Chat</a>
+      <a class="side-link" href="#models" data-page="models" data-i18n="nav.models">Models</a>
+      <a class="side-link" href="#keys" data-page="keys" data-i18n="nav.keys">API keys</a>
+      <a class="side-link" href="#settings" data-page="settings" data-i18n="nav.settings">Settings</a>
+      <a class="side-link" href="#optimize" data-page="optimize" data-i18n="nav.optimize">Optimization</a>
+      <a class="side-link" href="#log" data-page="log" data-i18n="nav.log">Log</a>
+    </div>
+    <div class="side-spacer"></div>
+    <div id="side-version" class="side-version"></div>
+    <button id="logout" type="button" class="side-link side-logout" data-i18n="nav.logout">Sign out</button>
+  </nav>
+  <div class="content">
+    <p id="conn-banner" class="banner banner-warn conn-banner" role="status" hidden><span id="conn-text"></span></p>
+    <main id="page" class="page" tabindex="-1"></main>
+  </div>
+</div>
+
+<div id="overlay" class="overlay" role="alertdialog" aria-modal="true" aria-labelledby="overlay-text" hidden>
+  <div class="overlay-card">
+    <span class="spinner" aria-hidden="true"></span>
+    <p id="overlay-text" class="overlay-text"></p>
+    <p id="overlay-detail" class="overlay-detail"></p>
+  </div>
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 </body>
 </html>
