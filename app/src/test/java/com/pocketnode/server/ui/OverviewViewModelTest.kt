@@ -47,7 +47,7 @@ class OverviewViewModelTest {
     @AfterTest
     fun tearDown() = Dispatchers.resetMain()
 
-    private val settings = Settings(apiKey = "pn-key")
+    private val settings = Settings()
     private val device = DeviceSnapshot(
         socModel = "Tensor G2", cpuCores = 8, recommendedThreads = 4, totalRamMb = 11_500, availableRamMb = 5_100,
         addresses = listOf(NetworkAddress("Tailscale", "100.101.102.103"), NetworkAddress("WLAN", "192.168.1.5")),
@@ -66,7 +66,12 @@ class OverviewViewModelTest {
         assertEquals(14.2, state.tokensPerSecond)
         assertEquals(2, state.queue)
         assertEquals(5_100, state.ramAvailableMb)
-        assertEquals("pn-key", state.apiKey)
+        assertEquals(0, state.activeKeys)
+    }
+
+    @Test
+    fun `the overview counts active keys and shows no secret`() {
+        assertEquals(3, overviewState(running(Accelerator.GPU), settings, device, activeKeys = 3).activeKeys)
     }
 
     @Test

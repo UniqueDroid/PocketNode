@@ -92,6 +92,7 @@ class MainActivity : ComponentActivity() {
                 heat = app.thermalMonitor.heat,
                 heatAction = app.controller.heatAction,
                 batteryOptimized = { !BatteryExemption.isExempt(appContext) },
+                activeKeys = { app.adminState.keys.activeCount() },
                 profile = app.profiles.status,
                 charge = app.thermalMonitor.charge,
                 chargeHintDismissed = { app.chargeHintPrefs.dismissed },
@@ -104,7 +105,7 @@ class MainActivity : ComponentActivity() {
                 stopServer = { PocketNodeService.stop(appContext) },
                 readRss = ::readOwnRssBytes,
             )
-            DiagnosisViewModel::class.java -> TestChatClient({ app.settingsStore.current() }).let { testChat -> DiagnosisViewModel(
+            DiagnosisViewModel::class.java -> TestChatClient({ app.settingsStore.current() }, app.adminState.keys.internalSecret).let { testChat -> DiagnosisViewModel(
                 ask = { testChat.ask(it) },
                 askWithTool = { testChat.ask(it, useTool = true) },
                 log = app.eventLog,
@@ -134,8 +135,7 @@ class MainActivity : ComponentActivity() {
             )
             SettingsViewModel::class.java -> SettingsViewModel(
                 store = app.settingsStore,
-                status = app.controller.status,
-                restart = { app.controller.restartInBackground() },
+                changes = app.settingsChanges,
             )
             else -> error("Unknown ViewModel $modelClass")
         } as T

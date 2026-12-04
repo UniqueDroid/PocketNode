@@ -1,6 +1,9 @@
 package com.pocketnode.server.service
 
 import com.pocketnode.server.hardware.readOwnRssBytes
+import com.pocketnode.server.admin.AdminBackend
+import com.pocketnode.server.admin.AdminDeps
+import com.pocketnode.server.admin.AdminState
 import com.pocketnode.server.api.ApiDeps
 import com.pocketnode.server.api.PocketNodeServer
 import com.pocketnode.server.api.ServerLog
@@ -74,6 +77,11 @@ class ServerController(
     private val cpuThreads: () -> Int,
     private val log: ServerLog,
     private val scope: CoroutineScope,
+    /**
+     * The process-wide API keys, request log and admin sessions. Every server started here gets the same instance,
+     * so keys, sessions and counters survive a restart.
+     */
+    private val adminState: AdminState,
     private val host: String = "0.0.0.0",
     private val heat: StateFlow<HeatReading> = MutableStateFlow(HeatReading(ThermalLevel.NONE, null)),
     private val availableMemoryBytes: () -> Long? = { null },
@@ -84,6 +92,10 @@ class ServerController(
      * An optimization records the state of the backend it actually measured with.
      */
     private val usedLibraries: (InferenceBackend) -> String = { "" },
+    /** The web admin, read at every start; `null` leaves it out of the server. */
+    private val adminBackend: () -> AdminBackend? = { null },
+    /** Awaited before a server listens: the key store must be loaded (and migrated) before the first request. */
+    private val adminReady: suspend () -> Unit = {},
 ) {
     private val mutableStatus = MutableStateFlow<ServerStatus>(ServerStatus.Stopped)
     val status: StateFlow<ServerStatus> = mutableStatus.asStateFlow()
@@ -209,6 +221,7 @@ class ServerController(
             if (standaloneOptimization) return
         }
         mutableStatus.value = ServerStatus.Starting
+        adminReady()
         val settings = settingsStore.current()
         // The factory may hash large libraries: on IO, never on the calling thread.
         val (newBackend, newLibraries) = withContext(Dispatchers.IO) { backendFactory().let { it to usedLibraries(it) } }
@@ -229,14 +242,17 @@ class ServerController(
             choiceFor = { file -> profiles?.choiceFor(file, settings.accelerator) },
             processMemoryBytes = ::readOwnRssBytes,
         )
-        // Key and auth switch are read fresh on every request: a new key applies immediately.
+        // Keys and the auth switch are read on every request: a new or blocked key and the switch apply immediately.
         val current = java.util.concurrent.atomic.AtomicReference(settings)
         val settingsJob = scope.launch { settingsStore.settings.collect { current.set(it) } }
         val newServer = PocketNodeServer(
             ApiDeps(
                 engine = newEngine,
                 catalog = catalog,
-                apiKey = { current.get().let { if (it.authDisabled) null else it.apiKey } },
+                keys = adminState.keys,
+                authDisabled = { current.get().authDisabled },
+                requests = adminState.requests,
+                admin = adminBackend()?.let { AdminDeps(adminState, it) },
                 corsEnabled = { settings.corsEnabled },
                 thermal = { heat.value.level.name.lowercase() },
                 log = log,
@@ -302,7 +318,10 @@ class ServerController(
         if (!standaloneOptimization) optimization?.cancelAndJoin()
         jobs.forEach { it.cancel() }
         jobs = emptyList()
-        server?.let { withContext(Dispatchers.IO) { it.stop() } }
+        server?.let {
+            withContext(Dispatchers.IO) { it.stop() }
+            saveKeyUsage()
+        }
         engine?.let { runCatching { it.unload() } }
         server = null
         engine = null
@@ -341,6 +360,27 @@ class ServerController(
         // EngineManager.load looks the model up in the catalog (lists the model folders): never on the calling (main) thread.
         withContext(Dispatchers.IO) { active.load(id) }
         settingsStore.update { it.copy(selectedModel = id) }
+    }
+
+    /** Unloads the model of the running server; the selection stays for the next start. No effect when stopped. */
+    suspend fun unloadModel() {
+        val active = lifecycle.withLock { engine } ?: return
+        // Freeing a large model takes a moment: never on the calling thread.
+        withContext(Dispatchers.IO) { active.unload() }
+    }
+
+    /** True while an optimization job runs (also before the measurement itself has begun). */
+    val optimizationRunning: Boolean get() = optimization?.isActive == true
+
+    /** Saves the counted key usage; a failure is logged, the counts stay in memory for the next save. */
+    private suspend fun saveKeyUsage() {
+        try {
+            adminState.keys.flushUsage()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log.log(ServerLog.Level.WARN, "Saving API key usage failed", e)
+        }
     }
 
     /**

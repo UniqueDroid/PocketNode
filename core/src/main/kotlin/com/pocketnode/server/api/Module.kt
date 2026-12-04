@@ -46,11 +46,9 @@ import java.util.UUID
 class ApiDeps(
     val engine: EngineManager,
     val catalog: ModelCatalog,
-    /** Legacy single key, used only without [keys]; `null` turns auth off. Goes away once the app uses [keys]. */
-    val apiKey: () -> String? = { null },
-    /** The API keys `/v1` accepts. `null` falls back to [apiKey]. */
-    val keys: ApiKeyStore? = null,
-    /** True turns auth off for `/v1` (with [keys]). */
+    /** The API keys `/v1` accepts; read on every request, so a new or blocked key applies at once. */
+    val keys: ApiKeyStore,
+    /** True turns auth off for `/v1`. */
     val authDisabled: () -> Boolean = { false },
     /** The newest chat requests, for the web admin. */
     val requests: RequestLog = RequestLog(),
@@ -79,7 +77,7 @@ const val MAX_BODY_BYTES: Long = 4L * 1024 * 1024
 
 fun Application.pocketNodeModule(deps: ApiDeps) {
     deps.admin?.state?.let { state ->
-        require(state.requests === deps.requests && (deps.keys == null || deps.keys === state.keys)) {
+        require(state.requests === deps.requests && deps.keys === state.keys) {
             "AdminState must hold the same key store and request log as ApiDeps"
         }
     }
@@ -167,13 +165,8 @@ private fun ApiDeps.requireAuth(call: ApplicationCall) {
 
 private fun ApiDeps.authenticate(header: String?): Caller {
     fun rejected(): Nothing = throw ApiError(401, "authentication_error", "invalid_api_key", "Missing or invalid API key")
-    val store = keys
-    if (store == null) {
-        val expected = apiKey() ?: return Caller(CallerKind.OPEN, null, null)
-        return if (checkBearer(header, expected)) Caller(CallerKind.KEY, null, null) else rejected()
-    }
     if (authDisabled()) return Caller(CallerKind.OPEN, null, null)
-    val key = bearerToken(header)?.let(store::authenticate) ?: rejected()
+    val key = bearerToken(header)?.let(keys::authenticate) ?: rejected()
     return if (key.id == ApiKeyStore.INTERNAL_ID) Caller(CallerKind.APP_TEST, null, null) else Caller(CallerKind.KEY, key.id, key.name)
 }
 
@@ -186,7 +179,7 @@ internal suspend fun ApplicationCall.handleChatCompletion(deps: ApiDeps, caller:
     val startedAt = deps.requests.clock()
     val startNanos = System.nanoTime()
     val completionId = "chatcmpl-${UUID.randomUUID()}"
-    if (caller.kind == CallerKind.KEY) caller.keyId?.let { deps.keys?.recordUse(it) }
+    if (caller.kind == CallerKind.KEY) caller.keyId?.let { deps.keys.recordUse(it) }
     val progress = ChatProgress()
     var outcome = RequestRecord.OK
     try {

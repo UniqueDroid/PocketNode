@@ -3,9 +3,9 @@ package com.pocketnode.server.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.pocketnode.server.models.pickedFolderPath
-import com.pocketnode.server.service.ServerStatus
 import com.pocketnode.server.settings.AcceleratorPreference
 import com.pocketnode.server.settings.Settings
+import com.pocketnode.server.settings.SettingsChanges
 import com.pocketnode.server.settings.SettingsStore
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,13 +22,12 @@ sealed interface SettingsMessage {
 }
 
 /**
- * Changes to port, accelerator, model switch and CORS restart a running server.
- * API key and auth switch apply without a restart.
+ * Every change goes through [SettingsChanges], like the web admin's: port, accelerator, model switch, CORS and idle
+ * unload restart a running server; the auth switch and the rest apply without a restart.
  */
 class SettingsViewModel(
-    private val store: SettingsStore,
-    private val status: StateFlow<ServerStatus>,
-    private val restart: suspend () -> Unit,
+    store: SettingsStore,
+    private val changes: SettingsChanges,
 ) : ViewModel() {
     val settings: StateFlow<Settings?> = store.settings.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
@@ -42,25 +41,25 @@ class SettingsViewModel(
             return@launch
         }
         mutableMessage.value = null
-        changeAndRestart { it.copy(port = port) }
+        change { it.copy(port = port) }
     }
 
-    fun setAccelerator(value: AcceleratorPreference): Job = viewModelScope.launch { changeAndRestart { it.copy(accelerator = value) } }
+    fun setAccelerator(value: AcceleratorPreference): Job = viewModelScope.launch { change { it.copy(accelerator = value) } }
 
-    fun setAutoSwitch(value: Boolean): Job = viewModelScope.launch { changeAndRestart { it.copy(autoSwitch = value) } }
+    fun setAutoSwitch(value: Boolean): Job = viewModelScope.launch { change { it.copy(autoSwitch = value) } }
 
-    fun setCors(value: Boolean): Job = viewModelScope.launch { changeAndRestart { it.copy(corsEnabled = value) } }
+    fun setCors(value: Boolean): Job = viewModelScope.launch { change { it.copy(corsEnabled = value) } }
 
-    fun setIdleUnloadMinutes(minutes: Int): Job = viewModelScope.launch { changeAndRestart { it.copy(idleUnloadMinutes = minutes) } }
+    fun setIdleUnloadMinutes(minutes: Int): Job = viewModelScope.launch { change { it.copy(idleUnloadMinutes = minutes) } }
 
-    fun setAutostart(value: Boolean): Job = viewModelScope.launch { store.update { it.copy(autostart = value) } }
+    fun setAutostart(value: Boolean): Job = viewModelScope.launch { change { it.copy(autostart = value) } }
 
-    fun setServerModeOnStart(value: Boolean): Job = viewModelScope.launch { store.update { it.copy(serverModeOnStart = value) } }
+    fun setServerModeOnStart(value: Boolean): Job = viewModelScope.launch { change { it.copy(serverModeOnStart = value) } }
 
     /** No server restart: the engine reads the switch per request. */
-    fun setConversationReuse(value: Boolean): Job = viewModelScope.launch { store.update { it.copy(conversationReuse = value) } }
+    fun setConversationReuse(value: Boolean): Job = viewModelScope.launch { change { it.copy(conversationReuse = value) } }
 
-    fun setAuthDisabled(value: Boolean): Job = viewModelScope.launch { store.update { it.copy(authDisabled = value) } }
+    fun setAuthDisabled(value: Boolean): Job = viewModelScope.launch { change { it.copy(authDisabled = value) } }
 
     /**
      * Saves the folder of a picker result; a provider or document id that is not on the device storage saves nothing and
@@ -73,19 +72,15 @@ class SettingsViewModel(
             return@launch
         }
         mutableMessage.value = null
-        store.update { it.copy(modelFolder = path) }
+        change { it.copy(modelFolder = path) }
     }
 
     fun clearFolder(): Job = viewModelScope.launch {
         mutableMessage.value = null
-        store.update { it.copy(modelFolder = null) }
+        change { it.copy(modelFolder = null) }
     }
 
-    fun regenerateApiKey(): Job = viewModelScope.launch { store.regenerateApiKey() }
-
-    private suspend fun changeAndRestart(transform: (Settings) -> Settings) {
-        val before = store.current()
-        store.update(transform)
-        if (store.current() != before && status.value is ServerStatus.Running) restart()
+    private suspend fun change(transform: (Settings) -> Settings) {
+        changes.apply(transform)
     }
 }

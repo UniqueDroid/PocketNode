@@ -132,14 +132,11 @@ fun SettingsScreen(viewModel: SettingsViewModel, modifier: Modifier = Modifier) 
         }
         HorizontalDivider()
         ModelFolderSection(current.modelFolder, message == SettingsMessage.FolderNotOnDevice, viewModel)
-        HorizontalDivider()
-        OutlinedButton(onClick = { confirm = Confirm.NewKey }) { Text(stringResource(R.string.settings_new_key)) }
     }
 
     confirm?.let { kind ->
         val (title, text) = when (kind) {
             Confirm.AuthOff -> R.string.settings_auth_off to R.string.settings_auth_off_text
-            Confirm.NewKey -> R.string.settings_new_key to R.string.settings_new_key_text
         }
         AlertDialog(
             onDismissRequest = { confirm = null },
@@ -149,7 +146,6 @@ fun SettingsScreen(viewModel: SettingsViewModel, modifier: Modifier = Modifier) 
                 TextButton(onClick = {
                     when (kind) {
                         Confirm.AuthOff -> viewModel.setAuthDisabled(true)
-                        Confirm.NewKey -> viewModel.regenerateApiKey()
                     }
                     confirm = null
                 }) { Text(stringResource(R.string.confirm)) }
@@ -159,7 +155,7 @@ fun SettingsScreen(viewModel: SettingsViewModel, modifier: Modifier = Modifier) 
     }
 }
 
-private enum class Confirm { AuthOff, NewKey }
+private enum class Confirm { AuthOff }
 
 @Composable
 private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {

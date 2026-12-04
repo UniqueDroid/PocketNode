@@ -11,7 +11,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
-import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -190,15 +189,5 @@ class PocketNodeServerTest {
         } finally {
             socket.close()
         }
-    }
-
-    @Test
-    fun `generateApiKey has prefix and is unique`() {
-        val a = generateApiKey()
-        val b = generateApiKey()
-        assertTrue(a.startsWith("pn-"))
-        assertTrue(a.length >= 40)
-        assertTrue(a.matches(Regex("pn-[A-Za-z0-9_-]+")))
-        assertNotEquals(a, b)
     }
 }

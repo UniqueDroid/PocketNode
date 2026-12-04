@@ -65,7 +65,8 @@ data class ToolCallData(val id: String, val name: String, val arguments: String)
 const val SAMPLE_TOOL_NAME = "get_current_time"
 
 /**
- * Queries the own API via 127.0.0.1, exactly like a client on the Wi-Fi: API key, JSON, streaming.
+ * Queries the own API via 127.0.0.1, exactly like a client on the Wi-Fi: API key, JSON, streaming. The key is the
+ * key store's internal [secret], which is never listed or saved, so the test chat works without any user key.
  * Cancelling the flow closes the connection; the server then ends the generation on its own.
  *
  * With `useTool` the request carries the sample tool [SAMPLE_TOOL_NAME]. If the model calls it, the call is answered
@@ -73,6 +74,7 @@ const val SAMPLE_TOOL_NAME = "get_current_time"
  */
 class TestChatClient(
     private val settings: suspend () -> Settings,
+    private val secret: String,
     private val host: String = "127.0.0.1",
     private val nanoTime: () -> Long = System::nanoTime,
     private val clock: Clock = Clock.systemDefaultZone(),
@@ -193,7 +195,8 @@ class TestChatClient(
         connection.connectTimeout = CONNECT_TIMEOUT_MS
         connection.readTimeout = READ_TIMEOUT_MS
         connection.setRequestProperty("Content-Type", "application/json")
-        if (!current.authDisabled) connection.setRequestProperty("Authorization", "Bearer ${current.apiKey}")
+        // Sent with auth off too: the server ignores it then.
+        connection.setRequestProperty("Authorization", "Bearer $secret")
         val status = try {
             connection.outputStream.use { it.write(body(messages, useTool).toByteArray()) }
             connection.responseCode

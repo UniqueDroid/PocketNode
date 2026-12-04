@@ -6,21 +6,17 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
-import com.pocketnode.server.api.generateApiKey
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 
-/** App settings in the Preferences DataStore. The API key is generated on first read. */
-class SettingsStore(
-    private val dataStore: DataStore<Preferences>,
-    private val newKey: () -> String = ::generateApiKey,
-) {
+/**
+ * App settings in the Preferences DataStore. The same file holds the API keys and the admin password
+ * (see `AdminStore`); [update] writes only the keys below and leaves those alone.
+ */
+class SettingsStore(private val dataStore: DataStore<Preferences>) {
     private object Keys {
         val port = intPreferencesKey("port")
-        val apiKey = stringPreferencesKey("api_key")
         val authDisabled = booleanPreferencesKey("auth_disabled")
         val selectedModel = stringPreferencesKey("selected_model")
         val accelerator = stringPreferencesKey("accelerator")
@@ -34,23 +30,17 @@ class SettingsStore(
         val conversationReuse = booleanPreferencesKey("conversation_reuse")
     }
 
-    val settings: Flow<Settings> = flow {
-        ensureApiKey()
-        emitAll(dataStore.data.map { it.toSettings() })
-    }
+    val settings: Flow<Settings> = dataStore.data.map { it.toSettings() }
 
     suspend fun current(): Settings = settings.first()
 
     /** Throws [IllegalArgumentException] for a port outside 1024 to 65535 or idle minutes outside 0 to 240. Nothing is saved then. */
     suspend fun update(transform: (Settings) -> Settings) {
-        ensureApiKey()
         dataStore.edit { prefs ->
             val next = transform(prefs.toSettings())
             require(next.port in Settings.PORT_RANGE) { "The port must be between 1024 and 65535" }
-            require(next.apiKey.isNotBlank()) { "The API key must not be empty" }
             require(next.idleUnloadMinutes in Settings.IDLE_UNLOAD_RANGE) { "Idle unload: 0 to 240 minutes" }
             prefs[Keys.port] = next.port
-            prefs[Keys.apiKey] = next.apiKey
             prefs[Keys.authDisabled] = next.authDisabled
             if (next.selectedModel != null) prefs[Keys.selectedModel] = next.selectedModel else prefs.remove(Keys.selectedModel)
             prefs[Keys.accelerator] = next.accelerator.name
@@ -65,21 +55,8 @@ class SettingsStore(
         }
     }
 
-    suspend fun regenerateApiKey(): String {
-        val key = newKey()
-        dataStore.edit { it[Keys.apiKey] = key }
-        return key
-    }
-
-    private suspend fun ensureApiKey() {
-        if (dataStore.data.first()[Keys.apiKey].isNullOrBlank()) {
-            dataStore.edit { prefs -> if (prefs[Keys.apiKey].isNullOrBlank()) prefs[Keys.apiKey] = newKey() }
-        }
-    }
-
     private fun Preferences.toSettings() = Settings(
         port = this[Keys.port] ?: Settings.DEFAULT_PORT,
-        apiKey = this[Keys.apiKey].orEmpty(),
         authDisabled = this[Keys.authDisabled] ?: false,
         selectedModel = this[Keys.selectedModel],
         accelerator = this[Keys.accelerator]

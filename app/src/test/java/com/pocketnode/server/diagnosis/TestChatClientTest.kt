@@ -1,6 +1,10 @@
 package com.pocketnode.server.diagnosis
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import com.pocketnode.server.admin.AdminState
+import com.pocketnode.server.admin.ApiKeyStore
+import com.pocketnode.server.admin.CallerKind
+import com.pocketnode.server.admin.InMemoryKeyPersistence
 import com.pocketnode.server.api.ServerLog
 import com.pocketnode.server.engine.FakeBackend
 import com.pocketnode.server.engine.InMemoryModelCatalog
@@ -47,9 +51,10 @@ class TestChatClientTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val catalog = InMemoryModelCatalog(listOf(ModelFile("m1", "/m1", 1)))
     private val controllers = mutableListOf<ServerController>()
-    private val store by lazy {
-        SettingsStore(PreferenceDataStoreFactory.create(scope = scope) { File(dir, "s.preferences_pb") }) { "pn-test" }
-    }
+    private val store by lazy { SettingsStore(PreferenceDataStoreFactory.create(scope = scope) { File(dir, "s.preferences_pb") }) }
+
+    /** The app's admin state with no API key at all: the test chat must work without one. */
+    private val admin = AdminState(ApiKeyStore(InMemoryKeyPersistence()))
 
     private fun freePort(): Int = ServerSocket(0).use { it.localPort }
 
@@ -57,7 +62,8 @@ class TestChatClientTest {
     private suspend fun server(backend: FakeBackend = FakeBackend()): Pair<ServerController, Int> {
         val port = freePort()
         store.update { it.copy(port = port) }
-        val controller = ServerController(store, catalog, { backend }, { 2 }, ServerLog { _, _, _ -> }, scope, host = "127.0.0.1")
+        admin.keys.init()
+        val controller = ServerController(store, catalog, { backend }, { 2 }, ServerLog { _, _, _ -> }, scope, admin, host = "127.0.0.1")
         controllers += controller
         controller.start()
         return controller to port
@@ -65,8 +71,8 @@ class TestChatClientTest {
 
     private val fixedClock = java.time.Clock.fixed(java.time.Instant.parse("2026-12-03T10:15:30Z"), java.time.ZoneOffset.ofHours(1))
 
-    private fun client(override: (Settings) -> Settings = { it }) =
-        TestChatClient({ override(store.current()) }, clock = fixedClock)
+    private fun client(secret: String = admin.keys.internalSecret, override: (Settings) -> Settings = { it }) =
+        TestChatClient({ override(store.current()) }, secret, clock = fixedClock)
 
     /** Records request bodies and answers each with the next canned SSE payload. */
     private fun scripted(vararg responses: String): Pair<com.sun.net.httpserver.HttpServer, MutableList<String>> {
@@ -136,21 +142,32 @@ class TestChatClientTest {
     }
 
     @Test
+    fun `uses the internal secret and works with zero keys`() = runBlocking {
+        server()
+        assertEquals(0, admin.keys.list().size)
+        val events = client().ask("Hi").toList()
+        assertEquals(200, assertIs<TestChatEvent.Finished>(events.last()).metrics.httpStatus)
+        // The server records the request once its handler has finished, just after the client read the end.
+        withTimeout(5_000) { while (admin.requests.recent().isEmpty()) delay(10) }
+        assertEquals(CallerKind.APP_TEST, admin.requests.recent().single().caller)
+    }
+
+    @Test
     fun `wrong api key yields invalid_api_key`() = runBlocking {
         server()
-        val events = client { it.copy(apiKey = "falsch") }.ask("Hi").toList()
+        val events = client(secret = "falsch").ask("Hi").toList()
         val failed = assertIs<TestChatEvent.Failed>(events.single())
         assertEquals("invalid_api_key", failed.code)
         assertEquals(401, failed.httpStatus)
     }
 
     @Test
-    fun `auth disabled sends no key`() = runBlocking {
+    fun `auth disabled accepts the test chat whatever its key`() = runBlocking {
         // Before the start: the running server picks up settings changes asynchronously, so changing the switch
         // after the start raced with the request (it could still demand the key and answer 401).
         store.update { it.copy(authDisabled = true) }
         server()
-        val events = client { it.copy(apiKey = "falsch") }.ask("Hi").toList()
+        val events = client(secret = "falsch").ask("Hi").toList()
         assertEquals(200, assertIs<TestChatEvent.Finished>(events.last()).metrics.httpStatus)
     }
 
@@ -312,7 +329,7 @@ class TestChatClientTest {
         }
         val events = java.util.Collections.synchronizedList(mutableListOf<TestChatEvent>())
         job = launch(Dispatchers.Default) {
-            TestChatClient({ store.current() }, clock = stopping).ask("Hi", useTool = true).collect { events += it }
+            TestChatClient({ store.current() }, admin.keys.internalSecret, clock = stopping).ask("Hi", useTool = true).collect { events += it }
         }
         job.join()
         Thread.sleep(300)
@@ -328,7 +345,7 @@ class TestChatClientTest {
         // start, first token of round 2, end
         val times = java.util.concurrent.atomic.AtomicInteger()
         val ticks = longArrayOf(0, 1_000_000_000, 3_000_000_000)
-        val timed = TestChatClient({ store.current() }, nanoTime = { ticks[minOf(times.getAndIncrement(), 2)] }, clock = fixedClock)
+        val timed = TestChatClient({ store.current() }, admin.keys.internalSecret, nanoTime = { ticks[minOf(times.getAndIncrement(), 2)] }, clock = fixedClock)
         val finished = timed.ask("Hi", useTool = true).toList().last() as TestChatEvent.Finished
         assertEquals(10, finished.metrics.completionTokens)
         assertEquals(5.0, finished.metrics.tokensPerSecond!!, 0.001)

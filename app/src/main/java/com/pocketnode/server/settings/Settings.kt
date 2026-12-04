@@ -5,8 +5,7 @@ enum class AcceleratorPreference { AUTO, GPU, CPU }
 
 data class Settings(
     val port: Int = DEFAULT_PORT,
-    /** Generated and saved on first read. */
-    val apiKey: String,
+    /** Turns off the API key check for `/v1` (never for the web admin). */
     val authDisabled: Boolean = false,
     val selectedModel: String? = null,
     val accelerator: AcceleratorPreference = AcceleratorPreference.AUTO,

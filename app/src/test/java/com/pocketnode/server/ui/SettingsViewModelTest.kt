@@ -5,6 +5,7 @@ import com.pocketnode.server.engine.EngineState
 import com.pocketnode.server.models.EXTERNAL_STORAGE_AUTHORITY
 import com.pocketnode.server.service.ServerStatus
 import com.pocketnode.server.settings.AcceleratorPreference
+import com.pocketnode.server.settings.SettingsChanges
 import com.pocketnode.server.settings.SettingsStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,7 +24,6 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNotEquals
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SettingsViewModelTest {
@@ -43,7 +43,8 @@ class SettingsViewModelTest {
         scope.coroutineContext[Job]!!.cancelAndJoin()
     }
 
-    private fun viewModel() = SettingsViewModel(store, status, restart = { restarts++ })
+    private fun viewModel() =
+        SettingsViewModel(store, SettingsChanges(store, isRunning = { status.value is ServerStatus.Running }, restart = { restarts++ }))
 
     @Test
     fun `invalid port is rejected with a message and not saved`() = runBlocking {
@@ -109,11 +110,10 @@ class SettingsViewModelTest {
     }
 
     @Test
-    fun `new api key needs no restart`() = runBlocking {
+    fun `auth switch needs no restart`() = runBlocking {
         status.value = ServerStatus.Running(8080, EngineState())
-        val old = store.current().apiKey
-        viewModel().regenerateApiKey().join()
-        assertNotEquals(old, store.current().apiKey)
+        viewModel().setAuthDisabled(true).join()
+        assertEquals(true, store.current().authDisabled)
         assertEquals(0, restarts)
     }
 

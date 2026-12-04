@@ -44,7 +44,17 @@ import com.pocketnode.server.profile.NpuLibraryStore
 import com.pocketnode.server.profile.ProfileStore
 import com.pocketnode.server.profile.cpuThreadOptions
 import com.pocketnode.server.profile.readBundledProfiles
+import com.pocketnode.server.settings.SettingsChanges
 import com.pocketnode.server.settings.SettingsStore
+import com.pocketnode.server.admin.AdminState
+import com.pocketnode.server.admin.AdminStore
+import com.pocketnode.server.admin.ApiKeyStore
+import com.pocketnode.server.admin.AppAdminBackend
+import com.pocketnode.server.hardware.readOwnRssBytes
+import com.pocketnode.server.service.ServerStatus
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.stateIn
 import java.io.File
 import java.time.LocalDate
 
@@ -52,9 +62,10 @@ import java.time.LocalDate
 class AppContainer(context: Context) {
     private val appContext = context.applicationContext
 
-    val settingsStore = SettingsStore(
-        PreferenceDataStoreFactory.create { appContext.preferencesDataStoreFile("settings") },
-    )
+    /** One DataStore for the settings, the API keys and the admin password (DataStore allows one instance per file). */
+    private val settingsData = PreferenceDataStoreFactory.create { appContext.preferencesDataStoreFile("settings") }
+
+    val settingsStore = SettingsStore(settingsData)
 
     /** `Android/data/com.pocketnode.server/files/models`, reachable via `adb push`. */
     val modelsDir: File = File(appContext.getExternalFilesDir(null) ?: appContext.filesDir, "models").apply { mkdirs() }
@@ -66,6 +77,33 @@ class AppContainer(context: Context) {
 
     /** Lives as long as the process. Service and UI control the server through it. */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /** API keys and admin password; a password change ends every admin session. */
+    private val adminStore: AdminStore = AdminStore(settingsData, onPasswordChanged = { adminState.sessions.clear() })
+
+    /** Keys, request log, sessions and sign-in throttle for the whole process: every server start gets this one. */
+    val adminState: AdminState = AdminState(ApiKeyStore(adminStore, log = eventLog))
+
+    /** The encoded admin password, following the DataStore; set by [adminReady] before any server starts. */
+    @Volatile
+    private var adminPasswordHash: StateFlow<String?>? = null
+
+    /**
+     * Reads the admin password, loads the keys and moves the plain key of an older version into them: once per
+     * process, awaited before any server listens.
+     */
+    private val adminReady = scope.async {
+        try {
+            adminPasswordHash = adminStore.passwordHash.stateIn(scope)
+            adminState.keys.init()
+            adminStore.migrateLegacyKey(adminState.keys)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Without keys /v1 rejects every key (unless auth is off); the next app start reads them again.
+            eventLog.log(ServerLog.Level.ERROR, "API keys could not be read or migrated", e)
+        }
+    }
 
     /** Read by the engine per request; follows the setting without blocking on DataStore. */
     private val conversationReuse = ConversationReuseSwitch()
@@ -80,6 +118,7 @@ class AppContainer(context: Context) {
     private val loggedDuplicates: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     init {
+        adminState.keys.startUsageFlush(scope)
         conversationReuse.follow(scope, settingsStore.settings.map { it.conversationReuse }.distinctUntilChanged())
         // Never block the main thread on DataStore: the field is filled asynchronously.
         scope.launch {
@@ -192,17 +231,43 @@ class AppContainer(context: Context) {
             UNKNOWN_LIBRARIES
         }
 
-    val controller = ServerController(
+    val controller: ServerController = ServerController(
         settingsStore = settingsStore,
         catalog = catalog,
         backendFactory = { createBackend() },
         cpuThreads = { deviceInfo.recommendedThreads() },
         log = eventLog,
         scope = scope,
+        adminState = adminState,
         heat = thermalMonitor.heat,
         availableMemoryBytes = { deviceInfo.availableMemoryBytes() },
         profiles = profiles,
         usedLibraries = { backendLibraries[it] ?: UNKNOWN_LIBRARIES },
+        adminBackend = { adminBackend },
+        adminReady = { adminReady.await() },
+    )
+
+    /** Settings changes from the app and from the web admin: one rule for when the server restarts. */
+    val settingsChanges: SettingsChanges = SettingsChanges(
+        settingsStore,
+        isRunning = { controller.status.value is ServerStatus.Running },
+        restart = { controller.restartInBackground() },
+    )
+
+    private val adminBackend: AppAdminBackend = AppAdminBackend(
+        controller = controller,
+        settingsStore = settingsStore,
+        settingsChanges = settingsChanges,
+        catalog = catalog,
+        state = adminState,
+        eventLog = eventLog,
+        passwordHash = { adminPasswordHash?.value },
+        heat = thermalMonitor.heat,
+        scope = scope,
+        profiles = profiles,
+        addresses = { deviceInfo.addresses().map { it.ip } },
+        freeMemoryBytes = { deviceInfo.availableMemoryBytes() },
+        processMemoryBytes = ::readOwnRssBytes,
     )
 
     private companion object {

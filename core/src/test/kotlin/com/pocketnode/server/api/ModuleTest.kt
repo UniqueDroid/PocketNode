@@ -41,24 +41,11 @@ import kotlin.test.assertTrue
 
 class ModuleTest {
     @Test
-    fun `checkBearer compares scheme case-insensitively and token exactly`() {
-        assertTrue(checkBearer("Bearer abc", "abc"))
-        assertTrue(checkBearer("bearer    abc", "abc"))
-        assertTrue(checkBearer("  BEARER abc  ", "abc"))
-        assertFalse(checkBearer(null, "abc"))
-        assertFalse(checkBearer("", "abc"))
-        assertFalse(checkBearer("abc", "abc"))
-        assertFalse(checkBearer("Basic abc", "abc"))
-        assertFalse(checkBearer("Bearer ", "abc"))
-        assertFalse(checkBearer("Bearer abcd", "abc"))
-        assertFalse(checkBearer("Bearer ABC", "abc"))
-        assertFalse(checkBearer("Bearer", ""))
-    }
-
-    @Test
-    fun `bearerToken extracts the token with the same parsing as checkBearer`() {
+    fun `bearerToken matches the scheme case-insensitively and keeps the token exact`() {
         assertEquals("abc", bearerToken("Bearer abc"))
         assertEquals("abc", bearerToken("  bearer    abc  "))
+        assertEquals("abc", bearerToken("  BEARER abc  "))
+        assertEquals("ABC", bearerToken("Bearer ABC"))
         for (header in listOf(null, "", "abc", "Basic abc", "Bearer ", "Bearer")) assertNull(bearerToken(header), header)
     }
 
@@ -133,23 +120,6 @@ class ModuleTest {
     fun `chat requires token`() = ApiFixture().run {
         val response = client.post("/v1/chat/completions") { setBody(CHAT_BODY) }
         response.assertError(401, "authentication_error", "invalid_api_key")
-    }
-
-    @Test
-    fun `auth disabled when apiKey is null`() = ApiFixture(legacy = true, authDisabled = true).run {
-        assertEquals(200, client.get("/v1/models").status.value)
-    }
-
-    @Test
-    fun `without a key store the legacy single key applies`() {
-        val fixture = ApiFixture(legacy = true)
-        fixture.run {
-            assertEquals(200, client.post("/v1/chat/completions") { chat() }.status.value)
-            client.get("/v1/models") { auth("pn_other") }.assertError(401, "authentication_error", "invalid_api_key")
-            val record = fixture.requests.recent().single()
-            assertEquals(CallerKind.KEY, record.caller)
-            assertNull(record.keyName)
-        }
     }
 
     @Test

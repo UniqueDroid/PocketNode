@@ -24,7 +24,7 @@ import java.util.concurrent.atomic.AtomicReference
  * [source], [deviceName], [measuredOn] and [engineOutdated] describe the profile that applies to this device.
  * [lastResult] is the last measurement, including an incomplete or failed one (for the result table).
  * [lastProblem] says why the last optimization yielded no profile; `null` after success.
- * The UI translates it into a text.
+ * The UI translates it into a text. [optimizingModel] is the id of the model being measured, `null` when none is.
  */
 data class ProfileStatus(
     val source: ProfileSource,
@@ -34,6 +34,7 @@ data class ProfileStatus(
     val lastResult: ModelMeasurement?,
     val engineOutdated: Boolean,
     val lastProblem: OptimizationProblem?,
+    val optimizingModel: String? = null,
 )
 
 /** Why an optimization yielded no profile. */
@@ -212,6 +213,7 @@ class ProfileCoordinator(
             if (automatic) store.setAttempt(identity, name, file.sizeBytes, AttemptRecord(outcome, counted))
         }
         try {
+            mutableStatus.update { it.copy(optimizingModel = file.id) }
             val gpu = capabilities.gpuAvailable()
             val npu = capabilities.npuAvailable()
             val candidates = candidates(gpu, npu, threadOptions)
@@ -286,9 +288,14 @@ class ProfileCoordinator(
             throw e
         } finally {
             running.compareAndSet(run, null)
-            mutableStatus.update { it.copy(optimizing = null) }
+            mutableStatus.update { it.copy(optimizing = null, optimizingModel = null) }
         }
     }
+
+    /** True when this device has its own measurement of [file] with a winner. */
+    fun measured(file: ModelFile): Boolean =
+        profiles.local?.tasks?.get(TASK_CHAT)?.models
+            ?.any { it.modelName == file.fileName && it.sizeBytes == file.sizeBytes && it.choice != null } == true
 
     /** Cancels the running optimization as a user cancel. No effect without a running optimization. */
     fun cancel() {

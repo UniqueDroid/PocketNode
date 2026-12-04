@@ -36,14 +36,13 @@ const val CHAT_BODY = """{"model":"m1","messages":[{"role":"user","content":"Hi"
 
 /**
  * Test setup: FakeBackend, catalog m1/m2 and the API module in a Ktor test application. Auth goes through an
- * [ApiKeyStore] holding one key whose secret is [TEST_KEY]; with [legacy] it uses the old single-key check instead.
+ * [ApiKeyStore] holding one key whose secret is [TEST_KEY].
  */
 class ApiFixture(
     val backend: FakeBackend = FakeBackend(),
     config: EngineConfig = EngineConfig(),
     gate: AdmissionGate = AdmissionGate.Open,
     authDisabled: Boolean = false,
-    legacy: Boolean = false,
     /** Lets a test change what the engine sees, e.g. to report reused tokens. */
     wrapBackend: (FakeBackend) -> InferenceBackend = { it },
     cors: Boolean = false,
@@ -66,8 +65,7 @@ class ApiFixture(
     val deps = ApiDeps(
         engine,
         catalog,
-        apiKey = { if (authDisabled) null else TEST_KEY },
-        keys = keys.takeUnless { legacy },
+        keys = keys,
         authDisabled = { authDisabled },
         requests = requests,
         corsEnabled = { cors },

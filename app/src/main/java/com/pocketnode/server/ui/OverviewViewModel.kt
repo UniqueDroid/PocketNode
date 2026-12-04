@@ -72,7 +72,8 @@ data class OverviewUiState(
     val ramAvailableMb: Long,
     val ramTotalMb: Long,
     val socModel: String,
-    val apiKey: String,
+    /** API keys that are not blocked. The secrets are not stored, so the overview can only count them. */
+    val activeKeys: Int,
     val authDisabled: Boolean,
     /** The "Local network" permission is missing: devices on the same network cannot reach the server. */
     val localNetworkWarning: Boolean = false,
@@ -98,6 +99,7 @@ fun overviewState(
     batteryOptimized: Boolean = false,
     profile: ProfileStatus? = null,
     chargeHint: Boolean = false,
+    activeKeys: Int = 0,
 ): OverviewUiState {
     val running = status as? ServerStatus.Running
     val engine = running?.engine
@@ -118,7 +120,7 @@ fun overviewState(
         ramAvailableMb = device.availableRamMb,
         ramTotalMb = device.totalRamMb,
         socModel = device.socModel,
-        apiKey = settings.apiKey,
+        activeKeys = activeKeys,
         authDisabled = settings.authDisabled,
         localNetworkWarning = !localNetworkGranted,
         thermalLevel = thermalLevel,
@@ -136,6 +138,7 @@ private data class DevicePoll(
     val device: DeviceSnapshot,
     val localNetwork: Boolean,
     val batteryOptimized: Boolean,
+    val activeKeys: Int,
 )
 
 class OverviewViewModel(
@@ -146,6 +149,8 @@ class OverviewViewModel(
     heat: StateFlow<HeatReading> = MutableStateFlow(HeatReading(ThermalLevel.NONE, null)),
     heatAction: StateFlow<ThermalAction> = MutableStateFlow(ThermalAction.ADMIT),
     batteryOptimized: () -> Boolean = { false },
+    /** Number of active API keys; polled with the device data. */
+    activeKeys: () -> Int = { 0 },
     profile: StateFlow<ProfileStatus> = MutableStateFlow(noProfileStatus()),
     charge: StateFlow<ChargeState> = MutableStateFlow(ChargeState(charging = false, levelPercent = null, limited = null)),
     chargeHintDismissed: () -> Boolean = { false },
@@ -157,10 +162,10 @@ class OverviewViewModel(
     private val startServer: suspend () -> Unit,
     private val stopServer: suspend () -> Unit,
 ) : ViewModel() {
-    /** Device, network, permission and battery data every 5 s, as long as someone is watching. */
+    /** Device, network, permission, battery and key data every 5 s, as long as someone is watching. */
     private val device = flow {
         while (true) {
-            emit(DevicePoll(snapshot(), localNetworkGranted(), batteryOptimized()))
+            emit(DevicePoll(snapshot(), localNetworkGranted(), batteryOptimized(), activeKeys()))
             delay(DEVICE_REFRESH_MS)
         }
     }.flowOn(Dispatchers.IO)
@@ -172,10 +177,11 @@ class OverviewViewModel(
 
     val state: StateFlow<OverviewUiState?> = combine(status, settings, device, heat, heatAction, profile, chargeHint) { values ->
         val reading = values[3] as HeatReading
+        val poll = values[2] as DevicePoll
         overviewState(
-            values[0] as ServerStatus, values[1] as Settings, (values[2] as DevicePoll).device, (values[2] as DevicePoll).localNetwork,
-            reading.level, reading.batteryC, values[4] as ThermalAction, (values[2] as DevicePoll).batteryOptimized, values[5] as ProfileStatus,
-            values[6] as Boolean,
+            values[0] as ServerStatus, values[1] as Settings, poll.device, poll.localNetwork,
+            reading.level, reading.batteryC, values[4] as ThermalAction, poll.batteryOptimized, values[5] as ProfileStatus,
+            values[6] as Boolean, poll.activeKeys,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 

@@ -20,9 +20,6 @@
     <string name="status_blocked_by_optimization">Server wartet: Eine Optimierung läuft. Er startet danach von selbst.</string>
     <string name="action_start">Server starten</string>
     <string name="action_start_short">Starten</string>
-    <string name="action_show_key">API-Key zeigen</string>
-    <string name="action_copy">Kopieren</string>
-    <string name="action_close">Schließen</string>
     <string name="overview_no_address">Keine WLAN- oder Tailscale-Adresse gefunden</string>
     <string name="overview_model">Modell: %1$s</string>
     <string name="overview_no_model">Modell: keines geladen</string>
@@ -34,8 +31,10 @@
     <string name="overview_fallback">%1$s nicht verfügbar, rechnet auf der %2$s</string>
     <string name="overview_last_error">Letzter Fehler: %1$s</string>
     <string name="overview_auth_off">Achtung: Authentifizierung ist aus</string>
-    <string name="key_title">API-Key</string>
-    <string name="key_copied">API-Key kopiert</string>
+    <plurals name="overview_keys_active">
+        <item quantity="one">%d API-Schlüssel aktiv</item>
+        <item quantity="other">%d API-Schlüssel aktiv</item>
+    </plurals>
     <string name="models_empty">Noch keine Modelle. Importiere eine .litertlm-Datei oder kopiere sie mit:\nadb push modell.litertlm %1$s/\nDu kannst auch in den Einstellungen einen Modellordner festlegen.</string>
     <string name="models_import">Modell importieren</string>
     <string name="models_importing">Importiere … %1$d MB</string>
@@ -82,8 +81,6 @@
     <string name="settings_conversation_reuse">Gespräch weiterverwenden</string>
     <string name="settings_conversation_reuse_hint">Hält das letzte Gespräch im Speicher, damit Folgenachrichten nicht den ganzen Verlauf neu lesen. Ausschalten, wenn ein Modell sich seltsam verhält.</string>
     <string name="settings_cors">Browser-Clients erlauben (CORS)</string>
-    <string name="settings_new_key">Neuen API-Key erzeugen</string>
-    <string name="settings_new_key_text">Clients mit dem alten Key funktionieren dann nicht mehr.</string>
     <string name="settings_auth_off">Authentifizierung abschalten</string>
     <string name="settings_auth_off_text">Dann kann jeder in deinem Netz den Server nutzen. Nur in einem vertrauenswürdigen Netz.</string>
     <string name="settings_restart_hint">Änderungen starten einen laufenden Server neu.</string>
