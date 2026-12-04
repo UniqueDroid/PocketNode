@@ -10,6 +10,7 @@ import com.pocketnode.server.hardware.loadProgressFlow
 import com.pocketnode.server.hardware.loadStart
 import kotlinx.coroutines.flow.map
 import com.pocketnode.server.hardware.DeviceSnapshot
+import com.pocketnode.server.hardware.NetworkAddress
 import com.pocketnode.server.hardware.chargeHintVisible
 import com.pocketnode.server.hardware.ThermalAction
 import com.pocketnode.server.hardware.ThermalLevel
@@ -75,6 +76,8 @@ data class OverviewUiState(
     /** API keys that are not blocked. The secrets are not stored, so the overview can only count them. */
     val activeKeys: Int,
     val authDisabled: Boolean,
+    /** No key exists yet and authentication is on: the overview offers to create the first key. */
+    val noKeyCard: Boolean = false,
     /** The "Local network" permission is missing: devices on the same network cannot reach the server. */
     val localNetworkWarning: Boolean = false,
     val thermalLevel: ThermalLevel = ThermalLevel.NONE,
@@ -88,6 +91,10 @@ data class OverviewUiState(
     val chargeHint: Boolean = false,
 )
 
+/** Wi-Fi first, then Ethernet, then the rest (Tailscale). */
+fun orderedAddresses(addresses: List<NetworkAddress>): List<NetworkAddress> =
+    addresses.sortedBy { if (it.label == "WLAN") 0 else if (it.label == "Ethernet") 1 else 2 }
+
 fun overviewState(
     status: ServerStatus,
     settings: Settings,
@@ -100,11 +107,13 @@ fun overviewState(
     profile: ProfileStatus? = null,
     chargeHint: Boolean = false,
     activeKeys: Int = 0,
+    /** All keys, blocked or not; -1 while the keys are not loaded yet (no card then). */
+    totalKeys: Int = -1,
 ): OverviewUiState {
     val running = status as? ServerStatus.Running
     val engine = running?.engine
     val loaded = engine?.loaded
-    val ordered = device.addresses.sortedBy { if (it.label == "WLAN") 0 else if (it.label == "Ethernet") 1 else 2 }
+    val ordered = orderedAddresses(device.addresses)
     return OverviewUiState(
         status = status,
         addresses = if (running == null) emptyList() else ordered.map { "http://${it.ip}:${running.port}" },
@@ -122,6 +131,7 @@ fun overviewState(
         socModel = device.socModel,
         activeKeys = activeKeys,
         authDisabled = settings.authDisabled,
+        noKeyCard = totalKeys == 0 && !settings.authDisabled,
         localNetworkWarning = !localNetworkGranted,
         thermalLevel = thermalLevel,
         thermalWarning = heatAction != ThermalAction.ADMIT,
@@ -139,6 +149,7 @@ private data class DevicePoll(
     val localNetwork: Boolean,
     val batteryOptimized: Boolean,
     val activeKeys: Int,
+    val totalKeys: Int,
 )
 
 class OverviewViewModel(
@@ -151,6 +162,8 @@ class OverviewViewModel(
     batteryOptimized: () -> Boolean = { false },
     /** Number of active API keys; polled with the device data. */
     activeKeys: () -> Int = { 0 },
+    /** Number of all API keys, -1 while they are not loaded; polled with the device data. */
+    totalKeys: () -> Int = { -1 },
     profile: StateFlow<ProfileStatus> = MutableStateFlow(noProfileStatus()),
     charge: StateFlow<ChargeState> = MutableStateFlow(ChargeState(charging = false, levelPercent = null, limited = null)),
     chargeHintDismissed: () -> Boolean = { false },
@@ -165,7 +178,7 @@ class OverviewViewModel(
     /** Device, network, permission, battery and key data every 5 s, as long as someone is watching. */
     private val device = flow {
         while (true) {
-            emit(DevicePoll(snapshot(), localNetworkGranted(), batteryOptimized(), activeKeys()))
+            emit(DevicePoll(snapshot(), localNetworkGranted(), batteryOptimized(), activeKeys(), totalKeys()))
             delay(DEVICE_REFRESH_MS)
         }
     }.flowOn(Dispatchers.IO)
@@ -181,7 +194,7 @@ class OverviewViewModel(
         overviewState(
             values[0] as ServerStatus, values[1] as Settings, poll.device, poll.localNetwork,
             reading.level, reading.batteryC, values[4] as ThermalAction, poll.batteryOptimized, values[5] as ProfileStatus,
-            values[6] as Boolean, poll.activeKeys,
+            values[6] as Boolean, poll.activeKeys, poll.totalKeys,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 

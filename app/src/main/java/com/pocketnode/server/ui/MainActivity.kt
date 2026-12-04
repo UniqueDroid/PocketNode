@@ -93,6 +93,8 @@ class MainActivity : ComponentActivity() {
                 heatAction = app.controller.heatAction,
                 batteryOptimized = { !BatteryExemption.isExempt(appContext) },
                 activeKeys = { app.adminState.keys.activeCount() },
+                // -1 until the keys are loaded: an empty list before that must not look like "no key yet".
+                totalKeys = { if (app.adminIsReady) app.adminState.keys.list().size else -1 },
                 profile = app.profiles.status,
                 charge = app.thermalMonitor.charge,
                 chargeHintDismissed = { app.chargeHintPrefs.dismissed },
@@ -136,7 +138,11 @@ class MainActivity : ComponentActivity() {
             SettingsViewModel::class.java -> SettingsViewModel(
                 store = app.settingsStore,
                 changes = app.settingsChanges,
+                passwordHash = app.adminPasswordStored,
+                setPassword = { app.setAdminPassword(it) },
+                addresses = { app.deviceInfo.addresses() },
             )
+            KeysViewModel::class.java -> KeysViewModel(app.adminState.keys, ready = { app.awaitAdminReady() })
             else -> error("Unknown ViewModel $modelClass")
         } as T
     }
@@ -149,9 +155,14 @@ private enum class Tab(val label: Int, val icon: Int) {
     Diagnosis(R.string.tab_diagnosis, android.R.drawable.ic_menu_manage),
 }
 
+/** Opens the keys screen; [createFirst] shows the create dialog straight away. */
+private data class KeysEntry(val createFirst: Boolean)
+
 @Composable
 private fun PocketNodeUi(factory: ViewModelProvider.Factory, openServerMode: () -> Unit) {
     var tab by remember { mutableStateOf(Tab.Overview) }
+    // The keys screen is a sub-screen of Overview and Settings, not a tab; null = closed.
+    var keysEntry by remember { mutableStateOf<KeysEntry?>(null) }
     val context = LocalContext.current
     val askPermissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {}
     LaunchedEffect(Unit) {
@@ -169,7 +180,10 @@ private fun PocketNodeUi(factory: ViewModelProvider.Factory, openServerMode: () 
                 Tab.entries.forEach {
                     NavigationBarItem(
                         selected = tab == it,
-                        onClick = { tab = it },
+                        onClick = {
+                            tab = it
+                            keysEntry = null
+                        },
                         icon = { Icon(painterResource(it.icon), contentDescription = null) },
                         label = { Text(stringResource(it.label)) },
                     )
@@ -178,10 +192,18 @@ private fun PocketNodeUi(factory: ViewModelProvider.Factory, openServerMode: () 
         },
     ) { padding ->
         val modifier = Modifier.padding(padding)
+        val entry = keysEntry
+        if (entry != null) {
+            KeysScreen(viewModel(factory = factory), modifier, entry.createFirst) { keysEntry = null }
+            return@Scaffold
+        }
         when (tab) {
-            Tab.Overview -> OverviewScreen(viewModel(factory = factory), modifier, openServerMode)
+            Tab.Overview -> OverviewScreen(
+                viewModel(factory = factory), modifier, openServerMode,
+                onOpenKeys = { createFirst -> keysEntry = KeysEntry(createFirst) },
+            )
             Tab.Models -> ModelsScreen(viewModel(factory = factory), modifier)
-            Tab.Settings -> SettingsScreen(viewModel(factory = factory), modifier)
+            Tab.Settings -> SettingsScreen(viewModel(factory = factory), modifier, onOpenKeys = { keysEntry = KeysEntry(false) })
             Tab.Diagnosis -> DiagnosisScreen(viewModel(factory = factory), modifier)
         }
     }

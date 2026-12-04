@@ -13,6 +13,7 @@ import com.pocketnode.server.engine.CombinedModelCatalog
 import com.pocketnode.server.engine.DirectoryModelCatalog
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -128,6 +129,15 @@ class AppContainer(context: Context) {
      * for it; screens that change keys wait for it before their first write.
      */
     suspend fun awaitAdminReady() = adminReady.await()
+
+    /** [awaitAdminReady] without waiting: `true` once the keys are loaded (or failed to load). */
+    val adminIsReady: Boolean get() = adminReady.isCompleted
+
+    /** The stored admin password hash; emits only real values (no `null` before the first read). */
+    val adminPasswordStored: Flow<String?> get() = adminStore.passwordHash
+
+    /** Sets, changes (`password`) or removes (`null`) the admin password; ends all web sessions. Hashing is CPU-heavy but runs off the calling thread. */
+    suspend fun setAdminPassword(password: String?) = adminStore.setPassword(password)
 
     /** Read by the engine per request; follows the setting without blocking on DataStore. */
     private val conversationReuse = ConversationReuseSwitch()

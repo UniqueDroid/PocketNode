@@ -44,7 +44,13 @@ import com.pocketnode.server.service.ServerStatus
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun OverviewScreen(viewModel: OverviewViewModel, modifier: Modifier = Modifier, onOpenServerMode: () -> Unit = {}) {
+fun OverviewScreen(
+    viewModel: OverviewViewModel,
+    modifier: Modifier = Modifier,
+    onOpenServerMode: () -> Unit = {},
+    /** Opens the keys screen; `true` opens its create dialog straight away. */
+    onOpenKeys: (createFirst: Boolean) -> Unit = {},
+) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val loadProgress by viewModel.loadProgress.collectAsStateWithLifecycle()
     val current = state ?: return
@@ -114,7 +120,24 @@ fun OverviewScreen(viewModel: OverviewViewModel, modifier: Modifier = Modifier, 
         if (current.authDisabled) {
             Text(stringResource(R.string.overview_auth_off), color = MaterialTheme.colorScheme.error)
         }
-        Text(pluralStringResource(R.plurals.overview_keys_active, current.activeKeys, current.activeKeys))
+        if (current.noKeyCard) {
+            Card(
+                onClick = { onOpenKeys(true) },
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+            ) {
+                Text(
+                    stringResource(R.string.overview_no_key),
+                    modifier = Modifier.padding(16.dp),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+            }
+        } else {
+            TextButton(onClick = { onOpenKeys(false) }) {
+                Text(pluralStringResource(R.plurals.overview_keys_active, current.activeKeys, current.activeKeys))
+            }
+        }
 
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

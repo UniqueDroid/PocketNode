@@ -46,7 +46,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -57,7 +62,7 @@ import com.pocketnode.server.R
 import com.pocketnode.server.settings.AcceleratorPreference
 
 @Composable
-fun SettingsScreen(viewModel: SettingsViewModel, modifier: Modifier = Modifier) {
+fun SettingsScreen(viewModel: SettingsViewModel, modifier: Modifier = Modifier, onOpenKeys: () -> Unit = {}) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
     val current = settings ?: return
@@ -130,6 +135,8 @@ fun SettingsScreen(viewModel: SettingsViewModel, modifier: Modifier = Modifier) 
         SwitchRow(stringResource(R.string.settings_auth_off), current.authDisabled) { off ->
             if (off) confirm = Confirm.AuthOff else viewModel.setAuthDisabled(false)
         }
+        HorizontalDivider()
+        WebAdminSection(viewModel, onOpenKeys)
         HorizontalDivider()
         ModelFolderSection(current.modelFolder, message == SettingsMessage.FolderNotOnDevice, viewModel)
     }
@@ -231,4 +238,131 @@ private fun openAllFilesAccessSettings(context: Context): Boolean {
             false
         }
     }
+}
+
+/** API keys, the admin password and the address of the web admin. */
+@Composable
+private fun WebAdminSection(viewModel: SettingsViewModel, onOpenKeys: () -> Unit) {
+    val passwordSet by viewModel.adminPasswordSet.collectAsStateWithLifecycle()
+    val address by viewModel.adminAddress.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    var dialog by remember { mutableStateOf<PasswordDialog?>(null) }
+    var showQr by remember { mutableStateOf(false) }
+
+    Text(stringResource(R.string.settings_web_admin), style = MaterialTheme.typography.titleMedium)
+    OutlinedButton(onClick = onOpenKeys) { Text(stringResource(R.string.settings_keys_manage)) }
+
+    Text(stringResource(R.string.settings_admin_password), style = MaterialTheme.typography.titleSmall)
+    // Not shown before the password state is read: no flash of "not set".
+    passwordSet?.let { set ->
+        Text(stringResource(if (set) R.string.settings_admin_password_set else R.string.settings_admin_password_unset))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = {
+                viewModel.clearPasswordMessage()
+                dialog = PasswordDialog.Set
+            }) { Text(stringResource(if (set) R.string.settings_admin_password_change else R.string.settings_admin_password_set_action)) }
+            if (set) {
+                OutlinedButton(onClick = { dialog = PasswordDialog.Remove }) {
+                    Text(stringResource(R.string.settings_admin_password_remove))
+                }
+            }
+        }
+        if (!set) {
+            Text(
+                stringResource(R.string.settings_admin_needs_password),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+
+    Text(stringResource(R.string.settings_admin_address), style = MaterialTheme.typography.titleSmall)
+    val url = address
+    if (url == null) {
+        Text(stringResource(R.string.overview_no_address))
+    } else {
+        SelectionContainer { Text(url, fontFamily = FontFamily.Monospace) }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { copyToClipboard(context, url) }) { Text(stringResource(R.string.keys_copy)) }
+            OutlinedButton(onClick = { showQr = !showQr }) {
+                Text(stringResource(if (showQr) R.string.settings_admin_qr_hide else R.string.settings_admin_qr_show))
+            }
+        }
+        if (showQr) QrCodeImage(url, size = 180.dp)
+    }
+
+    when (dialog) {
+        null -> Unit
+        PasswordDialog.Set -> PasswordSetDialog(viewModel, changing = passwordSet == true) { dialog = null }
+        PasswordDialog.Remove -> AlertDialog(
+            onDismissRequest = { dialog = null },
+            title = { Text(stringResource(R.string.settings_admin_password_remove)) },
+            text = { Text(stringResource(R.string.settings_admin_password_remove_text)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.removeAdminPassword()
+                    dialog = null
+                }) { Text(stringResource(R.string.settings_admin_password_remove)) }
+            },
+            dismissButton = { TextButton(onClick = { dialog = null }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+}
+
+private enum class PasswordDialog { Set, Remove }
+
+@Composable
+private fun PasswordSetDialog(viewModel: SettingsViewModel, changing: Boolean, onClose: () -> Unit) {
+    val message by viewModel.passwordMessage.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    var password by remember { mutableStateOf("") }
+    var repeat by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    val close = {
+        viewModel.clearPasswordMessage()
+        onClose()
+    }
+    AlertDialog(
+        onDismissRequest = { if (!busy) close() },
+        title = { Text(stringResource(if (changing) R.string.settings_admin_password_change else R.string.settings_admin_password_set_action)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text(stringResource(R.string.settings_admin_password_new)) },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    isError = message == PasswordMessage.TooShort,
+                )
+                OutlinedTextField(
+                    value = repeat,
+                    onValueChange = { repeat = it },
+                    label = { Text(stringResource(R.string.settings_admin_password_repeat)) },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    isError = message == PasswordMessage.Mismatch,
+                )
+                when (message) {
+                    PasswordMessage.TooShort -> Text(stringResource(R.string.settings_admin_password_short), color = MaterialTheme.colorScheme.error)
+                    PasswordMessage.Mismatch -> Text(stringResource(R.string.settings_admin_password_mismatch), color = MaterialTheme.colorScheme.error)
+                    PasswordMessage.Failed -> Text(stringResource(R.string.settings_admin_password_failed), color = MaterialTheme.colorScheme.error)
+                    null -> Text(stringResource(R.string.settings_admin_password_hint), style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = !busy, onClick = {
+                busy = true
+                scope.launch {
+                    viewModel.setAdminPassword(password, repeat).join()
+                    busy = false
+                    if (viewModel.passwordMessage.value == null) close()
+                }
+            }) { Text(stringResource(R.string.confirm)) }
+        },
+        dismissButton = { TextButton(enabled = !busy, onClick = close) { Text(stringResource(R.string.cancel)) } },
+    )
 }

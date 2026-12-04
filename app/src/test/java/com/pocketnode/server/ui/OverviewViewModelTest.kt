@@ -70,6 +70,20 @@ class OverviewViewModelTest {
     }
 
     @Test
+    fun `overview shows the no-key card with zero keys and the count otherwise`() {
+        fun state(totalKeys: Int, activeKeys: Int = 0, authDisabled: Boolean = false) =
+            overviewState(running(Accelerator.GPU), settings.copy(authDisabled = authDisabled), device, activeKeys = activeKeys, totalKeys = totalKeys)
+        assertEquals(true, state(totalKeys = 0).noKeyCard)
+        assertEquals(false, state(totalKeys = 2, activeKeys = 2).noKeyCard)
+        // Only blocked keys: the count line (0 active) stays, the keys exist.
+        assertEquals(false, state(totalKeys = 1, activeKeys = 0).noKeyCard)
+        // Not loaded yet: no card flashing up at startup.
+        assertEquals(false, state(totalKeys = -1).noKeyCard)
+        // Authentication off: keys are not needed.
+        assertEquals(false, state(totalKeys = 0, authDisabled = true).noKeyCard)
+    }
+
+    @Test
     fun `the overview counts active keys and shows no secret`() {
         assertEquals(3, overviewState(running(Accelerator.GPU), settings, device, activeKeys = 3).activeKeys)
     }
