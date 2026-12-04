@@ -24,7 +24,9 @@ const STRINGS = {
     'common.loading': 'Lädt …',
     'conn.lost': 'Keine Verbindung zum Server. Neuer Versuch läuft …',
     'restart.running': 'Server startet neu …',
-    'restart.new_address': 'Neue Adresse: {address}',
+    'restart.new_address_label': 'Neue Adresse:',
+    'restart.moving': 'Wechsle in {seconds} s zur neuen Adresse …',
+    'restart.port_failed': 'Port {port} konnte nicht übernommen werden. Der Server läuft unter der bisherigen Adresse weiter.',
     'restart.done': 'Server neu gestartet.',
     'restart.timeout': 'Der Server antwortet nicht. Sieh in der App nach oder öffne die Adresse von Hand:',
     'login.title': 'Verwaltung',
@@ -221,9 +223,16 @@ const STRINGS = {
     'error.insufficient_memory': 'Nicht genug freier Speicher für dieses Modell.',
     'error.unavailable': 'Gerade nicht verfügbar. Versuch es gleich noch einmal.',
     'error.key_not_found': 'Diesen Schlüssel gibt es nicht mehr.',
-    'error.invalid_settings': 'Ungültige Einstellung: {detail}',
+    'error.invalid_settings': 'Ungültige Einstellung. Prüfe die Werte.',
     'error.internal': 'Interner Fehler. Einzelheiten stehen im Log.',
-    'error.generic': 'Fehler: {detail}',
+    'error.model_not_loaded': 'Das Modell ist nicht geladen und das automatische Umschalten ist ausgeschaltet.',
+    'error.sign_in_locked': 'Zu viele Fehlversuche. Versuch es später noch einmal.',
+    'error.context_length': 'Die Eingabe ist länger als das Kontextfenster des Modells.',
+    'error.too_large': 'Die Anfrage ist zu groß.',
+    'error.invalid_request': 'Die Anfrage war ungültig. Lade die Seite neu.',
+    'error.not_found': 'Nicht gefunden.',
+    'error.stream_incomplete': 'Die Antwort brach vorzeitig ab.',
+    'error.generic': 'Das hat nicht geklappt (HTTP {status}, {code}).',
   },
   en: {
     'nav.menu': 'Main menu',
@@ -247,7 +256,9 @@ const STRINGS = {
     'common.loading': 'Loading …',
     'conn.lost': 'No connection to the server. Retrying …',
     'restart.running': 'Server restarting …',
-    'restart.new_address': 'New address: {address}',
+    'restart.new_address_label': 'New address:',
+    'restart.moving': 'Moving to the new address in {seconds} s …',
+    'restart.port_failed': 'Could not switch to port {port}. The server keeps running at the old address.',
     'restart.done': 'Server restarted.',
     'restart.timeout': 'The server does not answer. Check the app or open the address yourself:',
     'login.title': 'Admin',
@@ -444,9 +455,16 @@ const STRINGS = {
     'error.insufficient_memory': 'Not enough free memory for this model.',
     'error.unavailable': 'Not available right now. Try again in a moment.',
     'error.key_not_found': 'This key does not exist any more.',
-    'error.invalid_settings': 'Invalid setting: {detail}',
+    'error.invalid_settings': 'Invalid setting. Check the values.',
     'error.internal': 'Internal error. Details are in the log.',
-    'error.generic': 'Error: {detail}',
+    'error.model_not_loaded': 'The model is not loaded and automatic model switching is turned off.',
+    'error.sign_in_locked': 'Too many failed attempts. Try again later.',
+    'error.context_length': 'The input is longer than the model\'s context window.',
+    'error.too_large': 'The request is too large.',
+    'error.invalid_request': 'The request was invalid. Reload the page.',
+    'error.not_found': 'Not found.',
+    'error.stream_incomplete': 'The answer ended early.',
+    'error.generic': 'That did not work (HTTP {status}, {code}).',
   },
 };
 
@@ -580,23 +598,39 @@ export function levelText(level) {
   }
 }
 
-/** An ApiError (or anything thrown) as a sentence in the page's language. */
+/**
+ * An ApiError (or anything thrown) as a sentence in the page's language. Only the error code is read: the
+ * server's message is English and stays out of the page.
+ */
 export function errorText(error) {
   switch (error?.code) {
     case 'network': return t('error.network');
     case 'not_signed_in': return t('error.not_signed_in');
     case 'csrf_check_failed': return t('error.csrf');
+    case 'invalid_password': return t('login.wrong');
+    case 'sign_in_locked': return t('error.sign_in_locked');
+    case 'password_not_set': return t('login.no_password');
     case 'queue_full': return t('error.queue_full');
     case 'too_hot': return t('error.too_hot');
     case 'optimizing': return t('error.optimizing');
     case 'no_model': return t('error.no_model');
     case 'model_not_found': return t('error.model_not_found');
+    case 'model_not_loaded': return t('error.model_not_loaded');
     case 'model_load_failed': return t('error.model_load_failed');
     case 'insufficient_memory': return t('error.insufficient_memory');
     case 'unavailable': return t('error.unavailable');
+    case 'context_length_exceeded': return t('error.context_length');
+    case 'request_too_large': return t('error.too_large');
+    case 'invalid_json': return t('error.invalid_request');
+    case 'not_found':
+    case 'request_not_found': return t('error.not_found');
     case 'key_not_found': return t('error.key_not_found');
-    case 'invalid_settings': return t('error.invalid_settings', { detail: error.message });
+    case 'key_name_taken': return t('keys.name_taken');
+    case 'invalid_key_name': return t('keys.name_length');
+    case 'invalid_settings': return t('error.invalid_settings');
+    case 'optimization_not_started': return t('opt.not_started');
+    case 'stream_incomplete': return t('error.stream_incomplete');
     case 'internal_error': return t('error.internal');
-    default: return t('error.generic', { detail: error?.message || String(error) });
+    default: return t('error.generic', { status: error?.status ?? '–', code: error?.code ?? 'unknown' });
   }
 }

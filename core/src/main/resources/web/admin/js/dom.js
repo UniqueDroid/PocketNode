@@ -5,7 +5,7 @@ import { t } from './i18n.js';
 const PROPERTIES = new Set(['value', 'checked', 'disabled', 'selected', 'hidden', 'indeterminate']);
 
 /**
- * Builds an element. attrs: `class` (string or array), `on<event>` functions, the properties in PROPERTIES,
+ * Builds an element. attrs: `class` (string or array), `on<event>` functions (anything else throws), the properties in PROPERTIES,
  * anything else as an attribute (true = empty attribute; null, undefined and false are skipped).
  * Children: nodes, strings and numbers (as text), arrays (flattened); null, undefined and false are skipped.
  */
@@ -15,7 +15,9 @@ export function el(tag, attrs, ...children) {
   for (const [key, value] of Object.entries(attrs || {})) {
     if (value == null || value === false) continue;
     if (key === 'style') throw new Error('style attributes are blocked by the CSP; use a class');
-    if (key.startsWith('on') && typeof value === 'function') {
+    if (key.startsWith('on')) {
+      // Never as an attribute: a string handler would be inline script (and blocked by the CSP anyway).
+      if (typeof value !== 'function') throw new Error(`${key} must be a function`);
       node.addEventListener(key.slice(2).toLowerCase(), value);
     } else if (key === 'class') {
       node.className = Array.isArray(value) ? value.filter(Boolean).join(' ') : value;

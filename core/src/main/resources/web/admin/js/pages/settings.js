@@ -20,6 +20,8 @@ export function mount(root, ctx) {
 
   let saved = null;
   let saving = false;
+  /** True once the form was edited: polling then leaves it alone until it is saved. */
+  let touched = false;
   const fields = {};
 
   function check(name, label, hint) {
@@ -115,11 +117,14 @@ export function mount(root, ctx) {
     }
     saving = true;
     try {
+      const oldPort = saved.port;
       const answer = await api('settings', { method: 'PATCH', body: change });
       // Stored now: a later save must not send (and restart for) the same change again.
       saved = { ...saved, ...change };
+      touched = false;
       if (answer.restarting) {
-        ctx.restart(answer.port);
+        // The page moves only when the port setting itself changed.
+        ctx.restart({ oldPort, newPort: answer.port });
         return;
       }
       toast(t('settings.saved'));
@@ -135,24 +140,41 @@ export function mount(root, ctx) {
     const yes = await confirmDialog({ title: t('settings.restart_title'), text: t('settings.restart_text'), confirmLabel: t('settings.restart') });
     if (!yes) return;
     try {
-      const answer = await api('restart', { method: 'POST' });
-      ctx.restart(answer.port);
+      await api('restart', { method: 'POST' });
+      // A restart on request never changes the port: wait on this address.
+      ctx.restart();
     } catch (e) {
       if (e.status !== 401) toast(errorText(e), 'error');
     }
   }
 
   async function load() {
-    saved = await api('settings');
-    if (!fields.port) build(saved);
-    else fill(saved);
+    apply(await api('settings'));
+  }
+
+  function apply(fresh) {
+    // A value the idle select does not offer (changed in the app) needs the form built again.
+    const known = fields.idle_unload_minutes && [...fields.idle_unload_minutes.options].some((o) => o.value === String(fresh.idle_unload_minutes));
+    saved = fresh;
+    touched = false;
+    if (!known) build(fresh);
+    else fill(fresh);
   }
 
   form.addEventListener('submit', save);
+  form.addEventListener('input', () => { touched = true; });
+  form.addEventListener('change', () => { touched = true; });
   setChildren(form, el('p', { class: 'muted' }, t('common.loading')));
   load().catch((e) => {
     if (e.status !== 401) setChildren(form, el('p', { class: 'field-error' }, errorText(e)));
   });
-  // Settings are read once: polling must not overwrite what is being edited.
-  return {};
+  return {
+    /** Follows changes made in the app while the form is untouched; never overwrites an edit in progress. */
+    async refresh() {
+      if (touched || saving || !saved || document.querySelector('dialog[open]')) return;
+      const fresh = await api('settings');
+      if (touched || saving || JSON.stringify(fresh) === JSON.stringify(saved)) return;
+      apply(fresh);
+    },
+  };
 }

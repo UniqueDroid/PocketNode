@@ -106,12 +106,12 @@ class ApiKeyStoreTest {
     fun `names are trimmed, 1 to 40 chars and unique ignoring case`() = runTest {
         val store = newStore()
         assertEquals("Laptop", store.create("  Laptop ").key.name)
-        assertEquals("A key with this name exists", assertFailsWith<IllegalArgumentException> { store.create("LAPTOP") }.message)
+        assertEquals("A key with this name exists", assertFailsWith<KeyNameTakenException> { store.create("LAPTOP") }.message)
         assertEquals("Name must be 1 to 40 characters", assertFailsWith<IllegalArgumentException> { store.create("   ") }.message)
         assertFailsWith<IllegalArgumentException> { store.create("x".repeat(41)) }
         store.create("x".repeat(40))
         val other = store.create("Phone")
-        assertFailsWith<IllegalArgumentException> { store.rename(other.key.id, " laptop") }
+        assertFailsWith<KeyNameTakenException> { store.rename(other.key.id, " laptop") }
         store.rename(other.key.id, " Phone 2 ")
         assertTrue(store.list().any { it.name == "Phone 2" })
         store.rename(other.key.id, "PHONE 2") // renaming a key to its own name in another case is fine

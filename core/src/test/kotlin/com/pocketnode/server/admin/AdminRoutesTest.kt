@@ -438,7 +438,11 @@ class AdminRoutesTest {
             client.patch("/admin/api/keys/$id") {
                 page(cookie)
                 jsonBody("""{"name":"test KEY"}""")
-            }.assertError(400, "invalid_request_error", "invalid_key_name")
+            }.assertError(400, "invalid_request_error", "key_name_taken")
+            client.post("/admin/api/keys") {
+                page(cookie)
+                jsonBody("""{"name":"TEST key"}""")
+            }.assertError(400, "invalid_request_error", "key_name_taken")
             client.post("/admin/api/keys") {
                 page(cookie)
                 jsonBody("""{"name":"   "}""")

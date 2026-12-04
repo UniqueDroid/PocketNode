@@ -423,6 +423,7 @@ td .meter { margin-top: 6px; }
   gap: 12px;
 }
 .overlay-text { margin: 0; font-size: 18px; font-weight: 600; }
+.overlay-text:focus { outline: none; }
 .overlay-detail { margin: 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .spinner {
   width: 32px;

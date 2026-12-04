@@ -46,10 +46,6 @@ export function mount(root) {
     return null;
   }
 
-  function serverNameProblem(e) {
-    if (e.code !== 'invalid_key_name') return errorText(e);
-    return /exists/i.test(e.message) ? t('keys.name_taken') : t('keys.name_length');
-  }
 
   /** Dialog with one name field. save(name) returns an error text or null. */
   function nameDialog(dialogTitle, initial, actionLabel, save) {
@@ -94,7 +90,7 @@ export function mount(root) {
         await reload().catch(() => {});
         return null;
       } catch (e) {
-        return serverNameProblem(e);
+        return errorText(e);
       }
     });
   }
@@ -109,7 +105,7 @@ export function mount(root) {
         await reload().catch(() => {});
         return null;
       } catch (e) {
-        return serverNameProblem(e);
+        return errorText(e);
       }
     });
   }

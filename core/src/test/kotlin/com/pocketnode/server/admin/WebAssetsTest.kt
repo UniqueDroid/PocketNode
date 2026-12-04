@@ -104,11 +104,22 @@ class WebAssetsTest {
             .associate { d -> d.substringBefore(' ') to d.substringAfter(' ', "").trim() }
         assertEquals("'self'", directives["default-src"], policy)
         directives["script-src"]?.let { assertEquals("'self'", it, policy) }
+        // Only this origin: no scheme or host sources (no http:, no other ports), data: only for images.
         for ((name, value) in directives) {
-            for (bad in listOf("'unsafe-inline'", "'unsafe-eval'", "*")) {
-                assertTrue(value.split(' ').none { it == bad }, "$name allows $bad: $policy")
+            val allowed = if (name == "img-src") setOf("'self'", "data:") else setOf("'self'", "'none'")
+            for (source in value.split(' ').filter { it.isNotEmpty() }) {
+                assertTrue(source in allowed, "$name allows $source: $policy")
             }
         }
+    }
+
+    @Test
+    fun `pages show their own error texts, never the server's english message`() {
+        // api.js builds ApiError from the answer; everything else must turn error codes into dictionary texts.
+        val problems = ownFiles().filter { it.extension == "js" && it.rel() != "js/api.js" }.flatMap { file ->
+            SERVER_MESSAGE.findAll(file.code()).map { "${file.rel()}: ${it.value}" }.toList()
+        }
+        assertEquals(emptyList(), problems)
     }
 
     @Test
@@ -198,6 +209,7 @@ class WebAssetsTest {
 
         val REMOTE = Regex("""\b(?:https?|wss?)://""", RegexOption.IGNORE_CASE)
         val HTML_SINKS = Regex("""\.(?:inner|outer)HTML\s*\+?=(?!=)|\binsertAdjacentHTML\b|\bdocument\.write(?:ln)?\b|\bcreateContextualFragment\b""")
+        val SERVER_MESSAGE = Regex("""\b(?:e|err|error)\??\.message\b""")
         val BROWSER_DIALOGS = Regex("""(?<![\w.$])(?:window\.)?(?:alert|confirm|prompt)\s*\(""")
 
         val CSP_META = Regex(

@@ -3,8 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<!-- connect-src also allows other ports of this host: after a port change the page polls the new address. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' http: https:; object-src 'none'; base-uri 'none'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
 <meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="light">
 <title>PocketNode admin</title>
@@ -64,7 +63,7 @@
 <div id="overlay" class="overlay" role="alertdialog" aria-modal="true" aria-labelledby="overlay-text" hidden>
   <div class="overlay-card">
     <span class="spinner" aria-hidden="true"></span>
-    <p id="overlay-text" class="overlay-text"></p>
+    <p id="overlay-text" class="overlay-text" tabindex="-1"></p>
     <p id="overlay-detail" class="overlay-detail"></p>
   </div>
 </div>

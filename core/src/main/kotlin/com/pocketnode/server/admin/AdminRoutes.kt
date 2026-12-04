@@ -191,11 +191,12 @@ private fun Route.keyRoutes(keys: ApiKeyStore) {
     fun notFound() = ApiError(404, INVALID_REQUEST, "key_not_found", "No such key")
     fun requireKey(id: String) = keys.list().firstOrNull { it.id == id } ?: throw notFound()
 
-    /** Runs a store change; its [IllegalArgumentException]s become 404 (key gone) or 400 (bad name). */
+    /** Runs a store change; its [IllegalArgumentException]s become 404 (key gone) or 400 (name taken or bad name). */
     suspend fun <T> change(id: String?, block: suspend () -> T): T = try {
         block()
     } catch (e: IllegalArgumentException) {
         if (id != null && keys.list().none { it.id == id }) throw notFound()
+        if (e is KeyNameTakenException) throw ApiError.badRequest("key_name_taken", e.message ?: "A key with this name exists")
         throw ApiError.badRequest("invalid_key_name", e.message ?: "Invalid key name")
     }
 

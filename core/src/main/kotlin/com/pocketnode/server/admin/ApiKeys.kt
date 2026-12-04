@@ -57,6 +57,9 @@ fun sha256Hex(text: String): String =
     MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
         .joinToString("") { "%02x".format(it) }
 
+/** Another key already has this name (compared ignoring case); the web admin shows its own text for it. */
+class KeyNameTakenException : IllegalArgumentException("A key with this name exists")
+
 /**
  * Several API keys, stored as hashes. Reads ([authenticate], [list]) are lock-free and safe from many threads;
  * writes are serialised by a mutex. Request counts are kept as in-memory deltas (see [recordUse])
@@ -217,7 +220,7 @@ class ApiKeyStore(
     private fun validName(name: String, ownId: String?): String {
         val clean = name.trim()
         require(clean.length in 1..40) { "Name must be 1 to 40 characters" }
-        require(keys.none { it.id != ownId && it.name.equals(clean, ignoreCase = true) }) { "A key with this name exists" }
+        if (keys.any { it.id != ownId && it.name.equals(clean, ignoreCase = true) }) throw KeyNameTakenException()
         return clean
     }
 

@@ -39,7 +39,7 @@ const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 const ctx = {
   status: () => app.status,
   refreshNow: () => tick(),
-  restart: (port) => waitForRestart(port),
+  restart: (ports) => waitForRestart(ports),
 };
 
 async function boot() {
@@ -179,55 +179,104 @@ async function refreshSignedIn() {
   }
 }
 
-function sameOriginPort(port) {
-  const current = location.port || (location.protocol === 'https:' ? '443' : '80');
-  return String(port) === current;
+function showOverlay(text) {
+  $('overlay-text').textContent = text;
+  $('overlay-detail').replaceChildren();
+  $('overlay').hidden = false;
+  // Modal: nothing behind the overlay can be reached by keyboard or screen reader.
+  $('app-view').inert = true;
+  $('overlay-text').focus();
+}
+
+function hideOverlay() {
+  $('overlay').hidden = true;
+  $('app-view').inert = false;
+  app.restarting = false;
 }
 
 /**
- * After a settings change or restart request: overlay, wait until the server answers again (on the new port
- * after a port change), then carry on there. The session cookie is per host, not per port, so it still applies.
+ * After a settings change or restart request: overlay, wait for the server, carry on. ports: { oldPort, newPort }
+ * of the port setting; the page moves only when that setting changed. The page's own location.port is never compared:
+ * behind a forwarded port or proxy it differs from the server's port.
  */
-async function waitForRestart(port) {
+async function waitForRestart(ports = {}) {
   app.restarting = true;
   stopPolling();
-  const overlay = $('overlay');
-  $('overlay-text').textContent = t('restart.running');
-  $('overlay-detail').replaceChildren();
-  overlay.hidden = false;
-  const target = sameOriginPort(port) ? null : `${location.protocol}//${location.hostname}:${port}/admin/`;
-  if (target) $('overlay-detail').textContent = t('restart.new_address', { address: target });
+  showOverlay(t('restart.running'));
+  const moving = ports.newPort != null && ports.oldPort != null && ports.newPort !== ports.oldPort;
+  if (moving) await waitForPortChange(ports.newPort);
+  else await waitForSameAddress();
+}
 
+async function answers() {
+  try {
+    return await api('state', { signInOn401: false });
+  } catch {
+    return null;
+  }
+}
+
+/** Same address: wait until it answers again; the old server may still answer for a moment before it stops. */
+async function waitForSameAddress() {
   const started = Date.now();
   let sawDown = false;
   while (Date.now() - started < 90_000) {
     await sleep(1000);
-    try {
-      if (target) {
-        // Another port is another origin: no-cors gives an opaque answer, which is enough to know it is up.
-        await fetch(`${target}api/state`, { mode: 'no-cors', cache: 'no-store', credentials: 'include' });
-        location.assign(`${target}${location.hash}`);
-        return;
-      }
-      const state = await api('state', { signInOn401: false });
-      // The old server may still answer for a moment before it stops; trust an answer after a gap or after 4 s.
-      if (!sawDown && Date.now() - started < 4000) continue;
-      overlay.hidden = true;
-      app.restarting = false;
-      if (state.signed_in) {
-        toast(t('restart.done'));
-        tick();
-      } else {
-        showSignIn(state);
-      }
-      return;
-    } catch {
+    const state = await answers();
+    if (!state) {
       sawDown = true;
+      continue;
     }
+    // Trust an answer after a gap, or after 4 s (a quick restart may fall between two polls).
+    if (!sawDown && Date.now() - started < 4000) continue;
+    hideOverlay();
+    if (state.signed_in) {
+      toast(t('restart.done'));
+      tick();
+    } else {
+      showSignIn(state);
+    }
+    return;
   }
   $('overlay-text').textContent = t('restart.timeout');
-  const address = target || `${location.protocol}//${location.host}/admin/`;
+  const address = `${location.protocol}//${location.host}/admin/`;
   $('overlay-detail').replaceChildren(el('a', { href: address, class: 'mono' }, address));
+}
+
+/**
+ * New port: the CSP only allows this origin, so the page watches this address go down, then moves after a
+ * short countdown. If this address answers again, the server could not take the new port and came back on the old.
+ */
+async function waitForPortChange(port) {
+  const target = `${location.protocol}//${location.hostname}:${port}/admin/${location.hash}`;
+  const link = el('a', { href: target, class: 'mono' }, target);
+  $('overlay-detail').replaceChildren(t('restart.new_address_label'), ' ', link);
+
+  const started = Date.now();
+  let down = false;
+  while (!down && Date.now() - started < 15_000) {
+    await sleep(500);
+    down = (await answers()) == null;
+  }
+  if (!down) {
+    portFailed(port);
+    return;
+  }
+  for (let seconds = 3; seconds > 0; seconds--) {
+    $('overlay-text').textContent = t('restart.moving', { seconds });
+    await sleep(1000);
+    if (await answers()) {
+      portFailed(port);
+      return;
+    }
+  }
+  location.assign(target);
+}
+
+function portFailed(port) {
+  hideOverlay();
+  toast(t('restart.port_failed', { port }), 'error');
+  tick();
 }
 
 boot();
