@@ -602,7 +602,7 @@ class LiteRtLmBackendTest {
         backend.load(model, Accelerator.GPU, 4)
         backend.generate(firstTurn).toList()
         val events = backend.generate(secondTurn).toList()
-        assertEquals(listOf(Token("Hal"), Token("lo"), Done(FinishReason.STOP, Usage(16, 2))), events)
+        assertEquals(listOf(Token("Hal"), Token("lo"), Done(FinishReason.STOP, Usage(16, 2, reusedTokens = 9))), events)
         backend.generate(thirdTurn).toList()
         val session = runtime.sessions.single()
         assertEquals(1, session.conversations.size)
@@ -629,14 +629,14 @@ class LiteRtLmBackendTest {
     }
 
     @Test
-    fun `prompt tokens count kept plus new`() = runTest {
+    fun `prompt tokens count kept plus new and report the kept ones as reused`() = runTest {
         val runtime = FakeRuntime(usage = 7 to 2)
         val backend = backend(runtime, StandardTestDispatcher(testScheduler))
         backend.load(model, Accelerator.GPU, 4)
         assertEquals(Usage(7, 2), (backend.generate(firstTurn).toList().last() as Done).usage)
         // 9 tokens kept (7 read + 2 generated), 7 newly read.
-        assertEquals(Usage(16, 2), (backend.generate(secondTurn).toList().last() as Done).usage)
-        assertEquals(Usage(25, 2), (backend.generate(thirdTurn).toList().last() as Done).usage)
+        assertEquals(Usage(16, 2, reusedTokens = 9), (backend.generate(secondTurn).toList().last() as Done).usage)
+        assertEquals(Usage(25, 2, reusedTokens = 18), (backend.generate(thirdTurn).toList().last() as Done).usage)
     }
 
     @Test

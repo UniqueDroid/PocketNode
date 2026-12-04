@@ -1,9 +1,15 @@
 package com.pocketnode.server.api
 
+import com.pocketnode.server.admin.ApiKey
+import com.pocketnode.server.admin.ApiKeyStore
+import com.pocketnode.server.admin.InMemoryKeyPersistence
+import com.pocketnode.server.admin.RequestLog
+import com.pocketnode.server.admin.sha256Hex
 import com.pocketnode.server.engine.AdmissionGate
 import com.pocketnode.server.engine.EngineConfig
 import com.pocketnode.server.engine.EngineManager
 import com.pocketnode.server.engine.FakeBackend
+import com.pocketnode.server.engine.InferenceBackend
 import com.pocketnode.server.engine.InMemoryModelCatalog
 import com.pocketnode.server.engine.ModelFile
 import io.ktor.client.request.HttpRequestBuilder
@@ -14,6 +20,7 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -23,14 +30,22 @@ import kotlin.test.assertEquals
 data class LogEntry(val level: ServerLog.Level, val message: String, val error: Throwable?)
 
 const val TEST_KEY = "test-key"
+const val TEST_KEY_ID = "test"
+const val TEST_KEY_NAME = "Test key"
 const val CHAT_BODY = """{"model":"m1","messages":[{"role":"user","content":"Hi"}]}"""
 
-/** Test setup: FakeBackend, catalog m1/m2 and the API module in a Ktor test application. */
+/**
+ * Test setup: FakeBackend, catalog m1/m2 and the API module in a Ktor test application. Auth goes through an
+ * [ApiKeyStore] holding one key whose secret is [TEST_KEY]; with [legacy] it uses the old single-key check instead.
+ */
 class ApiFixture(
     val backend: FakeBackend = FakeBackend(),
     config: EngineConfig = EngineConfig(),
     gate: AdmissionGate = AdmissionGate.Open,
-    apiKey: String? = TEST_KEY,
+    authDisabled: Boolean = false,
+    legacy: Boolean = false,
+    /** Lets a test change what the engine sees, e.g. to report reused tokens. */
+    wrapBackend: (FakeBackend) -> InferenceBackend = { it },
     cors: Boolean = false,
     streamWriteTimeoutMs: Long = 30_000,
     availableMemoryBytes: () -> Long? = { null },
@@ -41,13 +56,20 @@ class ApiFixture(
     val catalog = InMemoryModelCatalog(
         listOf(ModelFile("m1", "/models/m1.litertlm", 1), ModelFile("m2", "/models/m2.litertlm", 1)),
     )
-    val engine = EngineManager(backend, catalog, config, gate, availableMemoryBytes = availableMemoryBytes)
+    val engine = EngineManager(wrapBackend(backend), catalog, config, gate, availableMemoryBytes = availableMemoryBytes)
     /** Everything the server has logged. */
     val logs = CopyOnWriteArrayList<LogEntry>()
+    val keys = ApiKeyStore(
+        InMemoryKeyPersistence(listOf(ApiKey(TEST_KEY_ID, TEST_KEY_NAME, sha256Hex(TEST_KEY), TEST_KEY.take(7), 0))),
+    ).also { runBlocking { it.init() } }
+    val requests = RequestLog()
     val deps = ApiDeps(
         engine,
         catalog,
-        apiKey = { apiKey },
+        apiKey = { if (authDisabled) null else TEST_KEY },
+        keys = keys.takeUnless { legacy },
+        authDisabled = { authDisabled },
+        requests = requests,
         corsEnabled = { cors },
         streamWriteTimeoutMs = streamWriteTimeoutMs,
         profile = profile,
@@ -64,8 +86,8 @@ class ApiFixture(
 
 fun HttpRequestBuilder.auth(key: String = TEST_KEY) = header(HttpHeaders.Authorization, "Bearer $key")
 
-fun HttpRequestBuilder.chat(body: String = CHAT_BODY) {
-    auth()
+fun HttpRequestBuilder.chat(body: String = CHAT_BODY, key: String = TEST_KEY) {
+    auth(key)
     header(HttpHeaders.ContentType, "application/json")
     setBody(body)
 }

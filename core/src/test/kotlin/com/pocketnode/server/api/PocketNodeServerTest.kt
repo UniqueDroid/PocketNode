@@ -12,6 +12,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class PocketNodeServerTest {
@@ -150,6 +151,26 @@ class PocketNodeServerTest {
         // The generation would still run for about 5 s.
         assertTrue(waitUntil(1_500) { fixture.backend.activeGenerations == 0 }, "Generation kept running after disconnect")
         assertFalse(fixture.engine.state.value.running)
+    }
+
+    @Test
+    fun `a client disconnect is recorded as cancelled`() {
+        val fixture = ApiFixture(FakeBackend(tokens = List(50) { "x" }, tokenDelayMs = 100))
+        val server = server(fixture)
+        server.start()
+        for ((index, body) in listOf(
+            """{"messages":[{"role":"user","content":"Hi"}]}""",
+            """{"stream":true,"messages":[{"role":"user","content":"Hi"}]}""",
+        ).withIndex()) {
+            val socket = openChat(server.boundPort, body)
+            assertTrue(waitUntil(2_000) { fixture.backend.activeGenerations == 1 })
+            socket.close()
+            assertTrue(waitUntil(2_000) { fixture.requests.recent().size == index + 1 }, "Request was not recorded: $body")
+            val record = fixture.requests.recent().first()
+            assertEquals("cancelled", record.outcome, body)
+            assertEquals("m1", record.model)
+            assertNull(record.completionTokens)
+        }
     }
 
     @Test
