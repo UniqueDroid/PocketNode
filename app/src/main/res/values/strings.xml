@@ -21,9 +21,6 @@
     <string name="status_blocked_by_optimization">Server waiting: an optimization is running. It starts by itself afterwards.</string>
     <string name="action_start">Start server</string>
     <string name="action_start_short">Start</string>
-    <string name="action_show_key">Show API key</string>
-    <string name="action_copy">Copy</string>
-    <string name="action_close">Close</string>
     <string name="overview_no_address">No Wi-Fi or Tailscale address found</string>
     <string name="overview_model">Model: %1$s</string>
     <string name="overview_no_model">Model: none loaded</string>
@@ -35,8 +32,10 @@
     <string name="overview_fallback">%1$s not available, running on the %2$s</string>
     <string name="overview_last_error">Last error: %1$s</string>
     <string name="overview_auth_off">Warning: authentication is off</string>
-    <string name="key_title">API key</string>
-    <string name="key_copied">API key copied</string>
+    <plurals name="overview_keys_active">
+        <item quantity="one">%d API key active</item>
+        <item quantity="other">%d API keys active</item>
+    </plurals>
     <string name="models_empty">No models yet. Import a .litertlm file or copy it with:\nadb push model.litertlm %1$s/\nYou can also set a model folder in Settings.</string>
     <string name="models_import">Import model</string>
     <string name="models_importing">Importing … %1$d MB</string>
@@ -83,8 +82,6 @@
     <string name="settings_conversation_reuse">Reuse conversation</string>
     <string name="settings_conversation_reuse_hint">Keeps the last conversation in memory so follow-up messages don\'t re-read the whole history. Turn off if a model behaves oddly.</string>
     <string name="settings_cors">Allow browser clients (CORS)</string>
-    <string name="settings_new_key">Generate new API key</string>
-    <string name="settings_new_key_text">Clients using the old key stop working.</string>
     <string name="settings_auth_off">Turn off authentication</string>
     <string name="settings_auth_off_text">Anyone on your network can then use the server. Only do this on a trusted network.</string>
     <string name="settings_restart_hint">Changes restart a running server.</string>
@@ -249,4 +246,50 @@
     <string name="settings_model_folder_no_settings">The system settings for All files access could not be opened.</string>
     <string name="load_progress" formatted="true">RAM %1$.1f / %2$.1f GB</string>
     <string name="load_progress_unknown" formatted="true">RAM %1$.1f GB</string>
+    <string name="overview_no_key">No API key yet – create one</string>
+    <string name="keys_back">‹ Back</string>
+    <string name="keys_title">API keys</string>
+    <string name="keys_hint">Clients need a key to use the API. A key is shown only once when you create it.</string>
+    <string name="keys_create">Create API key</string>
+    <string name="keys_name">Name</string>
+    <string name="keys_empty">No API keys yet.</string>
+    <string name="keys_blocked">blocked</string>
+    <string name="keys_last_used">Last used: %1$s</string>
+    <string name="keys_never_used">never</string>
+    <string name="keys_requests">Requests: %1$d</string>
+    <string name="keys_rename">Rename</string>
+    <string name="keys_block">Block</string>
+    <string name="keys_unblock">Unblock</string>
+    <string name="keys_delete">Delete</string>
+    <string name="keys_delete_text">Delete the key \"%1$s\"? Clients that use it are rejected from the next request on.</string>
+    <string name="keys_name_taken">A key with this name exists.</string>
+    <string name="keys_name_invalid">The name needs 1 to 40 characters.</string>
+    <string name="keys_unavailable">The stored key list cannot be read, so keys cannot be changed. If this stays after restarting the app, only clearing the app data helps: it resets the keys, but also deletes the admin password, the settings and imported models.</string>
+    <!-- Name of the key taken over from stage 8, set once at the update in the device language. -->
+    <string name="keys_legacy_name">Previous key</string>
+    <string name="keys_failed">Saving failed.</string>
+    <string name="keys_secret_title">New API key</string>
+    <string name="keys_secret_once">Shown only now – copy it now.</string>
+    <string name="keys_copy">Copy</string>
+    <string name="keys_copied">Copied</string>
+    <string name="keys_secret_done">Done</string>
+    <string name="settings_web_admin">Web admin</string>
+    <string name="settings_keys_manage">Manage API keys</string>
+    <string name="settings_admin_password">Admin password</string>
+    <string name="settings_admin_password_set">A password is set.</string>
+    <string name="settings_admin_password_unset">No password set.</string>
+    <string name="settings_admin_password_set_action">Set password</string>
+    <string name="settings_admin_password_change">Change password</string>
+    <string name="settings_admin_password_remove">Remove password</string>
+    <string name="settings_admin_password_remove_text">The web admin is then off and the page no longer opens. Signed-in browsers are signed out.</string>
+    <string name="settings_admin_password_new">New password</string>
+    <string name="settings_admin_password_repeat">Repeat password</string>
+    <string name="settings_admin_password_hint">At least 8 characters. Signed-in browsers are signed out.</string>
+    <string name="settings_admin_password_short">At least 8 characters</string>
+    <string name="settings_admin_password_mismatch">The passwords do not match.</string>
+    <string name="settings_admin_password_failed">Saving failed.</string>
+    <string name="settings_admin_needs_password">The web admin needs a password. Without one it stays off.</string>
+    <string name="settings_admin_address">Web admin address</string>
+    <string name="settings_admin_qr_show">Show QR code</string>
+    <string name="settings_admin_qr_hide">Hide QR code</string>
 </resources>

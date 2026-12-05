@@ -5,8 +5,6 @@ import io.ktor.server.cio.CIOApplicationEngine
 import io.ktor.server.engine.EmbeddedServer
 import io.ktor.server.engine.embeddedServer
 import kotlinx.coroutines.runBlocking
-import java.security.SecureRandom
-import java.util.Base64
 
 /** Starts and stops the HTTP server. An instance can be started again after [stop]. */
 class PocketNodeServer(
@@ -45,10 +43,4 @@ class PocketNodeServer(
         server?.stop(gracePeriodMillis = 1000, timeoutMillis = 3000)
         server = null
     }
-}
-
-/** Generates a new API key: `pn-` plus 32 random bytes as URL-safe Base64. */
-fun generateApiKey(): String {
-    val bytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
-    return "pn-" + Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
 }

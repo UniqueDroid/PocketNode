@@ -1,6 +1,13 @@
 package com.pocketnode.server.service
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import com.pocketnode.server.admin.AdminBackend
+import com.pocketnode.server.admin.AdminSettingsPatch
+import com.pocketnode.server.admin.AdminState
+import com.pocketnode.server.admin.ApiKey
+import com.pocketnode.server.admin.ApiKeyStore
+import com.pocketnode.server.admin.InMemoryKeyPersistence
+import com.pocketnode.server.admin.sha256Hex
 import com.pocketnode.server.api.ServerLog
 import com.pocketnode.server.engine.Accelerator
 import com.pocketnode.server.engine.EngineOptions
@@ -63,14 +70,11 @@ class ServerControllerTest {
     private val catalog = InMemoryModelCatalog(listOf(ModelFile("m1", "/m1", 1), ModelFile("m2", "/m2", 1)))
     private var backend = FakeBackend()
     private val controllers = mutableListOf<ServerController>()
-    private val settings by lazy {
-        run {
-            var first = true
-            SettingsStore(PreferenceDataStoreFactory.create(scope = scope) { File(dir, "s.preferences_pb") }) {
-                if (first) "pn-test".also { first = false } else "pn-new"
-            }
-        }
-    }
+    private val settings by lazy { SettingsStore(PreferenceDataStoreFactory.create(scope = scope) { File(dir, "s.preferences_pb") }) }
+
+    /** The app-wide admin state: one key whose secret is "pn-test". */
+    private val keyPersistence = InMemoryKeyPersistence(listOf(ApiKey("test", "Test", sha256Hex("pn-test"), "pn-test", 0)))
+    private val admin = AdminState(ApiKeyStore(keyPersistence)).also { runBlocking { it.keys.init() } }
 
     private fun freePort(): Int = ServerSocket(0).use { it.localPort }
 
@@ -102,14 +106,19 @@ class ServerControllerTest {
         catalog: ModelCatalog = this.catalog,
         backendFactory: () -> InferenceBackend = { backend },
         logHook: (String) -> Unit = {},
+        adminBackend: AdminBackend? = null,
+        adminReady: suspend () -> Unit = {},
     ): ServerController =
         ServerController(
             settings, catalog, backendFactory, { 2 }, ServerLog { level, message, _ -> logs += message; leveledLogs += level to message; logHook(message) }, scope,
+            admin,
             host = "127.0.0.1",
             heat = heat,
             availableMemoryBytes = { freeMemory },
             profiles = profiles,
             usedLibraries = usedLibraries,
+            adminBackend = { adminBackend },
+            adminReady = adminReady,
         )
             .also { controllers += it }
 
@@ -260,15 +269,98 @@ class ServerControllerTest {
     }
 
     @Test
-    fun `regenerated key applies without restart`() = runBlocking {
+    fun `a key created or blocked in the store applies without restart`() = runBlocking {
         val port = freePort()
         settings.update { it.copy(port = port) }
         val controller = controller()
         controller.start()
-        assertEquals(200, get(port, "/v1/models", key = "pn-test").statusCode())
-        val newKey = settings.regenerateApiKey()
+        val created = admin.keys.create("Laptop")
+        assertEquals(200, get(port, "/v1/models", key = created.secret).statusCode())
+        admin.keys.setBlocked("test", true)
         assertEquals(401, get(port, "/v1/models", key = "pn-test").statusCode())
-        assertEquals(200, get(port, "/v1/models", key = newKey).statusCode())
+        assertEquals(200, get(port, "/v1/models", key = created.secret).statusCode())
+    }
+
+    @Test
+    fun `the auth switch applies without restart`() = runBlocking {
+        val port = freePort()
+        settings.update { it.copy(port = port) }
+        val controller = controller()
+        controller.start()
+        assertEquals(401, get(port, "/v1/models", key = null).statusCode())
+        settings.update { it.copy(authDisabled = true) }
+        withTimeout(5_000) { while (get(port, "/v1/models", key = null).statusCode() != 200) delay(20) }
+    }
+
+    @Test
+    fun `key usage is saved when the server stops`() = runBlocking {
+        val port = freePort()
+        settings.update { it.copy(port = port) }
+        val controller = controller()
+        controller.start()
+        assertEquals(200, chat(port).statusCode())
+        assertEquals(200, chat(port).statusCode())
+        assertEquals(0, keyPersistence.saved.single().requests)
+        controller.stop()
+        assertEquals(2, keyPersistence.saved.single().requests)
+    }
+
+    @Test
+    fun `start waits until the keys are ready`() = runBlocking {
+        val port = freePort()
+        settings.update { it.copy(port = port) }
+        val ready = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val controller = controller(adminReady = { ready.await() })
+        val start = scope.async { controller.start() }
+        controller.awaitStatus { it == ServerStatus.Starting }
+        delay(200)
+        // Nothing listens yet, so no request can meet a key store that is still empty.
+        assertTrue(runCatching { ServerSocket(port).close() }.isSuccess)
+        ready.complete(Unit)
+        start.await()
+        assertEquals(200, get(port, "/v1/models").statusCode())
+    }
+
+    @Test
+    fun `every server shares the admin state, so sessions and request counts survive a restart`() = runBlocking {
+        val port = freePort()
+        settings.update { it.copy(port = port) }
+        val controller = controller(adminBackend = PasswordOnlyBackend)
+        controller.start()
+        assertEquals(200, chat(port).statusCode())
+        val token = admin.sessions.create(PasswordOnlyBackend.passwordHash())
+        controller.restart()
+        val response = http.send(
+            HttpRequest.newBuilder(URI("http://127.0.0.1:$port/admin/api/requests")).header("Cookie", "pn_admin=$token").build(),
+            HttpResponse.BodyHandlers.ofString(),
+        )
+        assertEquals(200, response.statusCode())
+        assertEquals(1, admin.requests.recent().size)
+        assertTrue("\"caller\":\"key\"" in response.body(), response.body())
+    }
+
+    @Test
+    fun `without an admin backend the server has no web admin`() = runBlocking {
+        val port = freePort()
+        settings.update { it.copy(port = port) }
+        controller().start()
+        assertEquals(404, get(port, "/admin/api/state", key = null).statusCode())
+    }
+
+    /** Has a password, so a session is enough to sign in; everything else is unused by these tests. */
+    private object PasswordOnlyBackend : AdminBackend {
+        override fun passwordHash() = "set"
+        override fun status() = error("unused")
+        override fun models() = error("unused")
+        override suspend fun load(modelId: String) = error("unused")
+        override suspend fun unload() = error("unused")
+        override fun settings() = error("unused")
+        override suspend fun updateSettings(patch: AdminSettingsPatch) = error("unused")
+        override fun restartInBackground() = error("unused")
+        override fun startOptimization(modelId: String?) = error("unused")
+        override fun cancelOptimization() = error("unused")
+        override fun optimization() = error("unused")
+        override fun log(afterSeq: Long) = error("unused")
     }
 
     @Test

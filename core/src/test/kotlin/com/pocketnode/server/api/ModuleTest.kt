@@ -1,8 +1,11 @@
 package com.pocketnode.server.api
 
+import com.pocketnode.server.admin.CallerKind
 import com.pocketnode.server.engine.EngineConfig
 import com.pocketnode.server.engine.EngineException
 import com.pocketnode.server.engine.FakeBackend
+import com.pocketnode.server.engine.GenerationEvent
+import com.pocketnode.server.engine.InferenceBackend
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.options
@@ -21,6 +24,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.double
@@ -31,27 +35,22 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ModuleTest {
     @Test
-    fun `checkBearer compares scheme case-insensitively and token exactly`() {
-        assertTrue(checkBearer("Bearer abc", "abc"))
-        assertTrue(checkBearer("bearer    abc", "abc"))
-        assertTrue(checkBearer("  BEARER abc  ", "abc"))
-        assertFalse(checkBearer(null, "abc"))
-        assertFalse(checkBearer("", "abc"))
-        assertFalse(checkBearer("abc", "abc"))
-        assertFalse(checkBearer("Basic abc", "abc"))
-        assertFalse(checkBearer("Bearer ", "abc"))
-        assertFalse(checkBearer("Bearer abcd", "abc"))
-        assertFalse(checkBearer("Bearer ABC", "abc"))
-        assertFalse(checkBearer("Bearer", ""))
+    fun `bearerToken matches the scheme case-insensitively and keeps the token exact`() {
+        assertEquals("abc", bearerToken("Bearer abc"))
+        assertEquals("abc", bearerToken("  bearer    abc  "))
+        assertEquals("abc", bearerToken("  BEARER abc  "))
+        assertEquals("ABC", bearerToken("Bearer ABC"))
+        for (header in listOf(null, "", "abc", "Basic abc", "Bearer ", "Bearer")) assertNull(bearerToken(header), header)
     }
 
     @Test
-    fun `health works without token and reports no_model`() = ApiFixture().run {
+    fun `health works without token and reports no_model`()= ApiFixture().run {
         val response = client.get("/health")
         assertEquals(200, response.status.value)
         val body = response.json()
@@ -121,11 +120,6 @@ class ModuleTest {
     fun `chat requires token`() = ApiFixture().run {
         val response = client.post("/v1/chat/completions") { setBody(CHAT_BODY) }
         response.assertError(401, "authentication_error", "invalid_api_key")
-    }
-
-    @Test
-    fun `auth disabled when apiKey is null`() = ApiFixture(apiKey = null).run {
-        assertEquals(200, client.get("/v1/models").status.value)
     }
 
     @Test
@@ -434,5 +428,203 @@ class ModuleTest {
                 """"usage":{"prompt_tokens":1,"completion_tokens":4,"total_tokens":5}}""",
             text,
         )
+    }
+
+    /** Reports [reused] kept tokens in every usage, like LiteRT-LM continuing a kept conversation. */
+    private fun reusing(reused: Int): (FakeBackend) -> InferenceBackend = { fake ->
+        object : InferenceBackend by fake {
+            override fun generate(request: com.pocketnode.server.engine.GenerationRequest) = fake.generate(request).map { event ->
+                if (event is GenerationEvent.Done) event.copy(usage = event.usage?.copy(reusedTokens = reused)) else event
+            }
+        }
+    }
+
+    private val followUpBody = """{"model":"m1","messages":[{"role":"user","content":"Hi"},""" +
+        """{"role":"assistant","content":"Hello."},{"role":"user","content":"More"}]}"""
+
+    @Test
+    fun `v1 accepts any active key and rejects a blocked one with 401`() {
+        val fixture = ApiFixture()
+        fixture.run {
+            val webui = fixture.keys.create("Open WebUI")
+            val script = fixture.keys.create("Script")
+            for (secret in listOf(TEST_KEY, webui.secret, script.secret)) {
+                assertEquals(200, client.get("/v1/models") { auth(secret) }.status.value, secret)
+            }
+            fixture.keys.setBlocked(webui.key.id, true)
+            val blocked = client.get("/v1/models") { auth(webui.secret) }
+            blocked.assertError(401, "authentication_error", "invalid_api_key")
+            assertEquals("Bearer", blocked.headers[HttpHeaders.WWWAuthenticate])
+            client.post("/v1/chat/completions") { chat(key = webui.secret) }.assertError(401, "authentication_error", "invalid_api_key")
+            assertEquals(200, client.get("/v1/models") { auth(script.secret) }.status.value)
+            // Rejected requests are not logged and not counted.
+            assertTrue(fixture.requests.recent().isEmpty())
+            assertEquals(0, fixture.keys.list().single { it.id == webui.key.id }.requests)
+        }
+    }
+
+    @Test
+    fun `an unknown key gets the same 401 as a blocked key`() {
+        val fixture = ApiFixture()
+        fixture.run {
+            val blocked = fixture.keys.create("Blocked")
+            fixture.keys.setBlocked(blocked.key.id, true)
+            val unknown = "pn_" + "0".repeat(32)
+            val requests = listOf<suspend (String) -> io.ktor.client.statement.HttpResponse>(
+                { key -> client.get("/v1/models") { auth(key) } },
+                { key -> client.post("/v1/chat/completions") { chat(key = key) } },
+            )
+            for (send in requests) {
+                val a = send(blocked.secret)
+                val b = send(unknown)
+                assertEquals(401, a.status.value)
+                assertEquals(a.status, b.status)
+                assertEquals(a.bodyAsText(), b.bodyAsText())
+                fun headers(r: io.ktor.client.statement.HttpResponse) =
+                    r.headers.entries().filter { it.key != HttpHeaders.Date }.associate { it.key to it.value }
+                assertEquals(headers(a), headers(b))
+                assertEquals("Bearer", a.headers[HttpHeaders.WWWAuthenticate])
+            }
+        }
+    }
+
+    @Test
+    fun `v1 with auth disabled accepts no header`() {
+        val fixture = ApiFixture(authDisabled = true)
+        fixture.run {
+            assertEquals(200, client.get("/v1/models").status.value)
+            val response = client.post("/v1/chat/completions") { setBody(CHAT_BODY) }
+            assertEquals(200, response.status.value)
+            val record = fixture.requests.recent().single()
+            assertEquals(CallerKind.OPEN, record.caller)
+            assertNull(record.keyName)
+            assertEquals(0, fixture.keys.list().single().requests)
+        }
+    }
+
+    @Test
+    fun `internal secret is accepted and recorded as APP_TEST`() {
+        val fixture = ApiFixture()
+        fixture.run {
+            val response = client.post("/v1/chat/completions") { chat(key = fixture.keys.internalSecret) }
+            assertEquals(200, response.status.value)
+            val record = fixture.requests.recent().single()
+            assertEquals(CallerKind.APP_TEST, record.caller)
+            assertNull(record.keyName)
+            assertEquals(response.json().getValue("id").jsonPrimitive.content, record.id)
+            assertEquals(0, fixture.keys.list().single().requests)
+        }
+    }
+
+    @Test
+    fun `a finished request is recorded with key name, tokens and reused tokens`() {
+        val fixture = ApiFixture(wrapBackend = reusing(3))
+        fixture.run {
+            val webui = fixture.keys.create("Open WebUI")
+            val response = client.post("/v1/chat/completions") { chat(followUpBody, key = webui.secret) }
+            assertEquals(200, response.status.value)
+            val body = response.json()
+            val usage = body.getValue("usage").jsonObject
+            val record = assertNotNull(fixture.requests.find(body.getValue("id").jsonPrimitive.content))
+            assertEquals(CallerKind.KEY, record.caller)
+            assertEquals("Open WebUI", record.keyName)
+            assertEquals("m1", record.model)
+            assertEquals(usage.getValue("prompt_tokens").jsonPrimitive.int, record.promptTokens)
+            assertEquals(4, record.completionTokens)
+            assertEquals(3, record.reusedTokens)
+            assertTrue(record.followUp)
+            assertEquals("ok", record.outcome)
+            assertTrue(record.durationMs >= 0)
+            assertTrue(record.timeMillis > 1_700_000_000_000)
+
+            val stream = client.post("/v1/chat/completions") {
+                chat("""{"stream":true,"messages":[{"role":"user","content":"Hi"}]}""", key = webui.secret)
+            }.bodyAsText()
+            assertTrue(stream.endsWith("data: [DONE]\n\n"), stream)
+            val streamed = fixture.requests.recent().first()
+            assertTrue(streamed.id in stream)
+            assertEquals("m1", streamed.model)
+            assertEquals(4, streamed.completionTokens)
+            assertEquals(3, streamed.reusedTokens)
+            assertFalse(streamed.followUp)
+            assertEquals("ok", streamed.outcome)
+            assertEquals(2, fixture.requests.todayCount())
+            assertEquals(2, fixture.keys.list().single { it.id == webui.key.id }.requests)
+        }
+    }
+
+    @Test
+    fun `failed and rejected requests are recorded as error`() {
+        val backend = FakeBackend(failAfterTokens = 2)
+        val fixture = ApiFixture(backend)
+        fixture.run {
+            client.post("/v1/chat/completions") { chat() }.assertError(500, "server_error", "internal_error")
+            val stream = client.post("/v1/chat/completions") {
+                chat("""{"model":"m1","stream":true,"messages":[{"role":"user","content":"Hi"}]}""")
+            }.bodyAsText()
+            assertTrue("internal_error" in stream, stream)
+            backend.failAfterTokens = null
+            client.post("/v1/chat/completions") { chat("""{"model":"fehlt","messages":[{"role":"user","content":"Hi"}]}""") }
+                .assertError(404, "invalid_request_error", "model_not_found")
+            client.post("/v1/chat/completions") { chat("""{"messages": [""") }
+                .assertError(400, "invalid_request_error", "invalid_json")
+            val records = fixture.requests.recent()
+            assertEquals(listOf("error", "error", "error", "error"), records.map { it.outcome })
+            assertEquals(listOf(null, "fehlt", "m1", "m1"), records.map { it.model })
+            assertEquals(4, fixture.keys.list().single().requests)
+        }
+    }
+
+    @Test
+    fun `a request rejected because the device is too hot is recorded as error`() {
+        val fixture = ApiFixture(gate = { EngineException.Unavailable("Device too hot", 30) })
+        fixture.run {
+            client.post("/v1/chat/completions") { chat() }.assertError(503, "server_error", "unavailable")
+            val record = fixture.requests.recent().single()
+            assertEquals("error", record.outcome)
+            assertEquals("m1", record.model)
+            assertNull(record.promptTokens)
+        }
+    }
+
+    @Test
+    fun `blocking a key during a stream lets the stream finish and rejects the next request`() {
+        val fixture = ApiFixture(FakeBackend(tokenDelayMs = 100))
+        fixture.run {
+            coroutineScope {
+                val webui = fixture.keys.create("Open WebUI")
+                val running = async {
+                    client.post("/v1/chat/completions") {
+                        chat("""{"stream":true,"messages":[{"role":"user","content":"Hi"}]}""", key = webui.secret)
+                    }
+                }
+                withTimeout(5_000) { while (!fixture.engine.state.value.running) delay(10) }
+                fixture.keys.setBlocked(webui.key.id, true)
+                val response = running.await()
+                assertEquals(200, response.status.value)
+                val text = response.bodyAsText()
+                assertTrue(text.endsWith("data: [DONE]\n\n"), text)
+                assertTrue("PocketNode" in text, text)
+                assertEquals("ok", fixture.requests.recent().single().outcome)
+                client.post("/v1/chat/completions") { chat(key = webui.secret) }
+                    .assertError(401, "authentication_error", "invalid_api_key")
+                assertEquals(1, fixture.requests.recent().size)
+            }
+        }
+    }
+
+    @Test
+    fun `wire usage object still has only prompt, completion and total tokens`() = ApiFixture(wrapBackend = reusing(3)).run {
+        val expected = setOf("prompt_tokens", "completion_tokens", "total_tokens")
+        val body = client.post("/v1/chat/completions") { chat(followUpBody) }.json()
+        assertEquals(expected, body.getValue("usage").jsonObject.keys)
+        val stream = client.post("/v1/chat/completions") {
+            chat("""{"stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"Hi"}]}""")
+        }.bodyAsText()
+        val usageChunk = stream.trimEnd().split("\n\n").map { it.removePrefix("data: ") }
+            .filter { it != "[DONE]" }.map { ApiJson.parseToJsonElement(it).jsonObject }
+            .single { it.containsKey("usage") }
+        assertEquals(expected, usageChunk.getValue("usage").jsonObject.keys)
+        assertFalse("reused" in stream)
     }
 }

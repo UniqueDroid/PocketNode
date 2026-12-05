@@ -70,7 +70,8 @@ suspend fun ApplicationCall.respondChatStream(
         ),
     )
 
-    response.header(HttpHeaders.CacheControl, "no-cache")
+    // The web chat's stream already has "no-store" from the admin headers; one Cache-Control is enough.
+    if (response.headers[HttpHeaders.CacheControl] == null) response.header(HttpHeaders.CacheControl, "no-cache")
     response.header("X-Accel-Buffering", "no")
     try {
         respondBytesWriter(contentType = ContentType.Text.EventStream) {

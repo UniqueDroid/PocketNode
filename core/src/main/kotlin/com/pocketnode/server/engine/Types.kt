@@ -55,7 +55,11 @@ data class GenerationRequest(
 
 enum class FinishReason { STOP, LENGTH, TOOL_CALLS }
 
-data class Usage(val promptTokens: Int, val completionTokens: Int)
+/**
+ * Token counts of one generation. [promptTokens] is the whole prompt; [reusedTokens] of it came from a kept
+ * conversation and were not read again. Only prompt and completion tokens go out on the wire.
+ */
+data class Usage(val promptTokens: Int, val completionTokens: Int, val reusedTokens: Int = 0)
 
 sealed interface GenerationEvent {
     /** First event of every generation via the EngineManager: the model is loaded, tokens follow shortly. */

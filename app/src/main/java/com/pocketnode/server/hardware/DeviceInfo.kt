@@ -58,7 +58,7 @@ class DeviceInfo(private val context: Context) {
     }
 
     /** IPv4 of the active Wi-Fi or Ethernet network, plus Tailscale addresses (100.64.0.0/10). No mobile-network addresses. */
-    private fun addresses(): List<NetworkAddress> {
+    fun addresses(): List<NetworkAddress> {
         val result = mutableListOf<NetworkAddress>()
         val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         runCatching {

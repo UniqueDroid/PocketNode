@@ -47,7 +47,7 @@ class OverviewViewModelTest {
     @AfterTest
     fun tearDown() = Dispatchers.resetMain()
 
-    private val settings = Settings(apiKey = "pn-key")
+    private val settings = Settings()
     private val device = DeviceSnapshot(
         socModel = "Tensor G2", cpuCores = 8, recommendedThreads = 4, totalRamMb = 11_500, availableRamMb = 5_100,
         addresses = listOf(NetworkAddress("Tailscale", "100.101.102.103"), NetworkAddress("WLAN", "192.168.1.5")),
@@ -66,7 +66,26 @@ class OverviewViewModelTest {
         assertEquals(14.2, state.tokensPerSecond)
         assertEquals(2, state.queue)
         assertEquals(5_100, state.ramAvailableMb)
-        assertEquals("pn-key", state.apiKey)
+        assertEquals(0, state.activeKeys)
+    }
+
+    @Test
+    fun `overview shows the no-key card with zero keys and the count otherwise`() {
+        fun state(totalKeys: Int, activeKeys: Int = 0, authDisabled: Boolean = false) =
+            overviewState(running(Accelerator.GPU), settings.copy(authDisabled = authDisabled), device, activeKeys = activeKeys, totalKeys = totalKeys)
+        assertEquals(true, state(totalKeys = 0).noKeyCard)
+        assertEquals(false, state(totalKeys = 2, activeKeys = 2).noKeyCard)
+        // Only blocked keys: the count line (0 active) stays, the keys exist.
+        assertEquals(false, state(totalKeys = 1, activeKeys = 0).noKeyCard)
+        // Not loaded yet: no card flashing up at startup.
+        assertEquals(false, state(totalKeys = -1).noKeyCard)
+        // Authentication off: keys are not needed.
+        assertEquals(false, state(totalKeys = 0, authDisabled = true).noKeyCard)
+    }
+
+    @Test
+    fun `the overview counts active keys and shows no secret`() {
+        assertEquals(3, overviewState(running(Accelerator.GPU), settings, device, activeKeys = 3).activeKeys)
     }
 
     @Test

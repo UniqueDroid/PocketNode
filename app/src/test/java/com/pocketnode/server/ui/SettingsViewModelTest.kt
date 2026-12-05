@@ -3,8 +3,10 @@ package com.pocketnode.server.ui
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.pocketnode.server.engine.EngineState
 import com.pocketnode.server.models.EXTERNAL_STORAGE_AUTHORITY
+import com.pocketnode.server.hardware.NetworkAddress
 import com.pocketnode.server.service.ServerStatus
 import com.pocketnode.server.settings.AcceleratorPreference
+import com.pocketnode.server.settings.SettingsChanges
 import com.pocketnode.server.settings.SettingsStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,8 +24,9 @@ import java.io.File
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
+import kotlinx.coroutines.flow.first
 import kotlin.test.assertEquals
-import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SettingsViewModelTest {
@@ -39,11 +42,22 @@ class SettingsViewModelTest {
 
     @AfterTest
     fun tearDown() = runBlocking {
-        Dispatchers.resetMain()
+        // Cancel first: collectors of the ViewModel resume on Main when the DataStore scope ends.
         scope.coroutineContext[Job]!!.cancelAndJoin()
+        Dispatchers.resetMain()
     }
 
-    private fun viewModel() = SettingsViewModel(store, status, restart = { restarts++ })
+    private val passwordHash = MutableStateFlow<String?>(null)
+    private val passwordWrites = mutableListOf<String?>()
+    private var addresses = listOf(NetworkAddress("Tailscale", "100.101.102.103"), NetworkAddress("WLAN", "192.168.1.5"))
+
+    private fun viewModel() = SettingsViewModel(
+        store,
+        SettingsChanges(store, isRunning = { status.value is ServerStatus.Running }, restart = { restarts++ }),
+        passwordHash = passwordHash,
+        setPassword = { passwordWrites += it; passwordHash.value = it?.let { _ -> "hash" } },
+        addresses = { addresses },
+    )
 
     @Test
     fun `invalid port is rejected with a message and not saved`() = runBlocking {
@@ -109,11 +123,10 @@ class SettingsViewModelTest {
     }
 
     @Test
-    fun `new api key needs no restart`() = runBlocking {
+    fun `auth switch needs no restart`() = runBlocking {
         status.value = ServerStatus.Running(8080, EngineState())
-        val old = store.current().apiKey
-        viewModel().regenerateApiKey().join()
-        assertNotEquals(old, store.current().apiKey)
+        viewModel().setAuthDisabled(true).join()
+        assertEquals(true, store.current().authDisabled)
         assertEquals(0, restarts)
     }
 
@@ -142,5 +155,71 @@ class SettingsViewModelTest {
         vm.setConversationReuse(true).join()
         assertEquals(true, store.current().conversationReuse)
         assertEquals(0, restarts)
+    }
+
+    @Test
+    fun `admin password shorter than 8 is refused with a message`() = runBlocking<Unit> {
+        val vm = viewModel()
+        vm.setAdminPassword("1234567", "1234567").join()
+        assertEquals(PasswordMessage.TooShort, vm.passwordMessage.value)
+        assertEquals(emptyList(), passwordWrites)
+    }
+
+    @Test
+    fun `admin password needs the same text twice`() = runBlocking<Unit> {
+        val vm = viewModel()
+        vm.setAdminPassword("longenough1", "longenough2").join()
+        assertEquals(PasswordMessage.Mismatch, vm.passwordMessage.value)
+        assertEquals(emptyList(), passwordWrites)
+        vm.setAdminPassword("longenough1", "longenough1").join()
+        assertNull(vm.passwordMessage.value)
+        assertEquals(listOf<String?>("longenough1"), passwordWrites)
+        assertEquals(true, vm.adminPasswordSet.first { it != null })
+    }
+
+    @Test
+    fun `removing the admin password writes null`() = runBlocking<Unit> {
+        passwordHash.value = "hash"
+        val vm = viewModel()
+        assertEquals(true, vm.adminPasswordSet.first { it != null })
+        vm.removeAdminPassword().join()
+        assertEquals(listOf<String?>(null), passwordWrites)
+        assertEquals(false, vm.adminPasswordSet.first { it == false })
+    }
+
+    @Test
+    fun `a failing password write shows a failure message`() = runBlocking<Unit> {
+        val vm = SettingsViewModel(
+            store,
+            SettingsChanges(store, isRunning = { false }, restart = {}),
+            setPassword = { throw java.io.IOException("disk full") },
+        )
+        vm.setAdminPassword("longenough1", "longenough1").join()
+        assertEquals(PasswordMessage.Failed, vm.passwordMessage.value)
+    }
+
+    @Test
+    fun `settings shows the admin address with the current port`() = runBlocking<Unit> {
+        val vm = viewModel()
+        assertEquals("http://192.168.1.5:8080/admin/", vm.adminAddress.first { it != null })
+        vm.setPort("9090").join()
+        assertEquals("http://192.168.1.5:9090/admin/", vm.adminAddress.first { it?.contains(":9090") == true })
+    }
+
+    @Test
+    fun `the admin address is absent without a network address`() {
+        assertNull(adminAddress(emptyList(), 8080))
+        assertEquals("http://10.0.0.2:8080/admin/", adminAddress(listOf(NetworkAddress("Ethernet", "10.0.0.2"), NetworkAddress("Tailscale", "100.1.1.1")), 8080))
+    }
+
+    @Test
+    fun `a failing password removal shows a failure message`() = runBlocking<Unit> {
+        val vm = SettingsViewModel(
+            store,
+            SettingsChanges(store, isRunning = { false }, restart = {}),
+            setPassword = { throw java.io.IOException("disk full") },
+        )
+        vm.removeAdminPassword().join()
+        assertEquals(PasswordMessage.Failed, vm.passwordMessage.value)
     }
 }

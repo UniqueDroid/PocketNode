@@ -168,7 +168,9 @@ class LiteRtLmBackend(
             try {
                 started.conversation.send(started.message, plan.toolChoice) { prompt, completion ->
                     // prompt_tokens is the whole prompt: what the kept conversation held plus what was read now.
-                    if (prompt != null && completion != null) usage = Usage(started.keptTokens + prompt, completion)
+                    if (prompt != null && completion != null) {
+                        usage = Usage(started.keptTokens + prompt, completion, reusedTokens = started.keptTokens)
+                    }
                 }.collect { output ->
                     // Channel content does not reach the client, so it is not output (see the retries below).
                     if (output != SessionOutput.ChannelContent) outputs++

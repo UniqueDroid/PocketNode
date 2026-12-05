@@ -1,0 +1,86 @@
+// Models: list with size, source and profile state; load, unload and the load progress.
+import { api } from '../api.js';
+import { badge, el, meter, pageHeader, setChildren, toast } from '../dom.js';
+import { errorText, fmtBytes, sourceText, t } from '../i18n.js';
+
+export const title = () => t('nav.models');
+
+export function mount(root, ctx) {
+  const body = el('div', { class: 'table-wrap' });
+  root.append(
+    pageHeader(t('nav.models')),
+    el('p', { class: 'lead' }, t('models.lead')),
+    el('section', { class: 'card' }, body),
+  );
+
+  let models = null;
+  let status = null;
+  let busy = false;
+  let renderedKey = '';
+
+  async function act(call) {
+    busy = true;
+    render(true);
+    // A load takes a while: poll at once so the progress shows, not only after the next 2 s tick.
+    const early = setTimeout(ctx.refreshNow, 300);
+    try {
+      await call();
+    } catch (e) {
+      if (e.status !== 401) toast(errorText(e), 'error');
+    } finally {
+      clearTimeout(early);
+      busy = false;
+      render(true);
+      ctx.refreshNow();
+    }
+  }
+
+  function render(force = false) {
+    if (!models) return;
+    const loading = status?.loading ?? null;
+    const progress = loading && status.load_progress != null ? Math.round(status.load_progress * 50) : null;
+    const key = JSON.stringify([models, loading, progress, busy]);
+    if (!force && key === renderedKey) return;
+    renderedKey = key;
+    if (models.length === 0) {
+      setChildren(body, el('p', { class: 'muted' }, t('models.empty')));
+      return;
+    }
+    setChildren(body, el('table', { class: 'table' },
+      el('thead', null, el('tr', null,
+        el('th', null, t('models.col_name')),
+        el('th', { class: 'num' }, t('models.col_size')),
+        el('th', null, t('models.col_source')),
+        el('th', null, t('models.col_profile')),
+        el('th', null, t('models.col_state')),
+        el('th', null, el('span', { class: 'sr-only' }, t('common.actions'))))),
+      el('tbody', null, models.map((m) => {
+        const isLoading = loading === m.id;
+        return el('tr', null,
+          el('td', { class: 'strong break' }, m.name, m.name !== m.id ? el('div', { class: 'muted tiny mono' }, m.id) : null),
+          el('td', { class: 'num nowrap' }, fmtBytes(m.size_bytes)),
+          el('td', null, sourceText(m.source)),
+          el('td', null, m.profiled ? t('models.profiled') : t('models.not_profiled')),
+          el('td', null,
+            m.loaded ? badge(t('models.loaded'), 'ok') : null,
+            isLoading ? [badge(t('models.loading'), 'warn'), meter(status.load_progress ?? null, t('overview.load_label'))] : null),
+          el('td', { class: 'actions' },
+            m.loaded
+              ? el('button', { type: 'button', class: 'btn btn-small', disabled: busy || Boolean(loading), onclick: () => act(() => api('unload', { method: 'POST' })) }, t('models.unload'))
+              : el('button', {
+                type: 'button',
+                class: 'btn btn-small btn-primary',
+                disabled: busy || Boolean(loading),
+                onclick: () => act(() => api(`models/${encodeURIComponent(m.id)}/load`, { method: 'POST' })),
+              }, t('models.load'))));
+      }))));
+  }
+
+  return {
+    async refresh(s) {
+      status = s;
+      models = await api('models');
+      render();
+    },
+  };
+}

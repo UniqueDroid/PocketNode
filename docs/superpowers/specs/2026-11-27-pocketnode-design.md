@@ -294,8 +294,10 @@ Four screens, texts in German and English **[Proposal]**:
 | 6 Model folder and polish | Model folder on the device storage, fixes from the device test (see [design](2026-12-02-pocketnode-model-folder-design.md)) | Large models without a second copy |
 | 7 Tool calling and load progress | `tools` / `tool_choice` / `tool_calls`, test chat tool switch, RAM progress bar while loading (see [design](2026-12-03-pocketnode-tool-calling-design.md)) | Open WebUI Native mode and web search work |
 | 8 Performance | Conversation reuse, memory measurement fix, optimizer tries speculative decoding and YNNPACK (see [design](2026-12-04-pocketnode-performance-design.md)) | Higher throughput, faster follow-up messages |
-| 9 Web admin | Web admin with several API keys | Manage the server from a browser |
-| 10 depending on result | `/v1/embeddings`, evaluate the LiteRT-LM embedding engine | Embeddings, side tasks on the NPU |
+| 9 Web admin | Web admin at `/admin/`, several named API keys, built-in chat with text and PDF attachments (see [design](2026-12-04-pocketnode-web-admin-design.md)) | Manage and try the server from a browser; one key per client |
+| 10 Images | Image input (vision) in the API and in the web chat | Pictures in chats |
+| 11 Web search and tools | Web search and tools in the web chat; decides whether PocketNode may go online | Chat with search without Open WebUI |
+| 12 depending on result | `/v1/embeddings`, evaluate the LiteRT-LM embedding engine (formerly stage 10) | Embeddings, side tasks on the NPU |
 
 Stage 4 builds on the engine (stage 2) and the thermal and memory checks (stage 3).
 

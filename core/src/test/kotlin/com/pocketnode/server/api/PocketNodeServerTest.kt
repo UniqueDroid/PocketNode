@@ -11,7 +11,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
-import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class PocketNodeServerTest {
@@ -153,6 +153,26 @@ class PocketNodeServerTest {
     }
 
     @Test
+    fun `a client disconnect is recorded as cancelled`() {
+        val fixture = ApiFixture(FakeBackend(tokens = List(50) { "x" }, tokenDelayMs = 100))
+        val server = server(fixture)
+        server.start()
+        for ((index, body) in listOf(
+            """{"messages":[{"role":"user","content":"Hi"}]}""",
+            """{"stream":true,"messages":[{"role":"user","content":"Hi"}]}""",
+        ).withIndex()) {
+            val socket = openChat(server.boundPort, body)
+            assertTrue(waitUntil(2_000) { fixture.backend.activeGenerations == 1 })
+            socket.close()
+            assertTrue(waitUntil(2_000) { fixture.requests.recent().size == index + 1 }, "Request was not recorded: $body")
+            val record = fixture.requests.recent().first()
+            assertEquals("cancelled", record.outcome, body)
+            assertEquals("m1", record.model)
+            assertNull(record.completionTokens)
+        }
+    }
+
+    @Test
     fun `stream to a client that stops reading is abandoned after the write timeout`() {
         val fixture = ApiFixture(
             FakeBackend(tokens = List(4_000) { "x".repeat(8_192) }),
@@ -169,15 +189,5 @@ class PocketNodeServerTest {
         } finally {
             socket.close()
         }
-    }
-
-    @Test
-    fun `generateApiKey has prefix and is unique`() {
-        val a = generateApiKey()
-        val b = generateApiKey()
-        assertTrue(a.startsWith("pn-"))
-        assertTrue(a.length >= 40)
-        assertTrue(a.matches(Regex("pn-[A-Za-z0-9_-]+")))
-        assertNotEquals(a, b)
     }
 }

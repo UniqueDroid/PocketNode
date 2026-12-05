@@ -20,9 +20,6 @@
     <string name="status_blocked_by_optimization">Server wartet: Eine Optimierung läuft. Er startet danach von selbst.</string>
     <string name="action_start">Server starten</string>
     <string name="action_start_short">Starten</string>
-    <string name="action_show_key">API-Key zeigen</string>
-    <string name="action_copy">Kopieren</string>
-    <string name="action_close">Schließen</string>
     <string name="overview_no_address">Keine WLAN- oder Tailscale-Adresse gefunden</string>
     <string name="overview_model">Modell: %1$s</string>
     <string name="overview_no_model">Modell: keines geladen</string>
@@ -34,8 +31,10 @@
     <string name="overview_fallback">%1$s nicht verfügbar, rechnet auf der %2$s</string>
     <string name="overview_last_error">Letzter Fehler: %1$s</string>
     <string name="overview_auth_off">Achtung: Authentifizierung ist aus</string>
-    <string name="key_title">API-Key</string>
-    <string name="key_copied">API-Key kopiert</string>
+    <plurals name="overview_keys_active">
+        <item quantity="one">%d API-Schlüssel aktiv</item>
+        <item quantity="other">%d API-Schlüssel aktiv</item>
+    </plurals>
     <string name="models_empty">Noch keine Modelle. Importiere eine .litertlm-Datei oder kopiere sie mit:\nadb push modell.litertlm %1$s/\nDu kannst auch in den Einstellungen einen Modellordner festlegen.</string>
     <string name="models_import">Modell importieren</string>
     <string name="models_importing">Importiere … %1$d MB</string>
@@ -82,8 +81,6 @@
     <string name="settings_conversation_reuse">Gespräch weiterverwenden</string>
     <string name="settings_conversation_reuse_hint">Hält das letzte Gespräch im Speicher, damit Folgenachrichten nicht den ganzen Verlauf neu lesen. Ausschalten, wenn ein Modell sich seltsam verhält.</string>
     <string name="settings_cors">Browser-Clients erlauben (CORS)</string>
-    <string name="settings_new_key">Neuen API-Key erzeugen</string>
-    <string name="settings_new_key_text">Clients mit dem alten Key funktionieren dann nicht mehr.</string>
     <string name="settings_auth_off">Authentifizierung abschalten</string>
     <string name="settings_auth_off_text">Dann kann jeder in deinem Netz den Server nutzen. Nur in einem vertrauenswürdigen Netz.</string>
     <string name="settings_restart_hint">Änderungen starten einen laufenden Server neu.</string>
@@ -245,4 +242,50 @@
     <string name="settings_model_folder_no_settings">Die Systemeinstellung für den Zugriff auf alle Dateien konnte nicht geöffnet werden.</string>
     <string name="load_progress" formatted="true">RAM %1$.1f / %2$.1f GB</string>
     <string name="load_progress_unknown" formatted="true">RAM %1$.1f GB</string>
+    <string name="overview_no_key">Noch kein API-Schlüssel – jetzt anlegen</string>
+    <string name="keys_back">‹ Zurück</string>
+    <string name="keys_title">API-Schlüssel</string>
+    <string name="keys_hint">Clients brauchen einen Schlüssel für die API. Ein Schlüssel wird nur beim Anlegen einmal angezeigt.</string>
+    <string name="keys_create">API-Schlüssel anlegen</string>
+    <string name="keys_name">Name</string>
+    <string name="keys_empty">Noch keine API-Schlüssel.</string>
+    <string name="keys_blocked">gesperrt</string>
+    <string name="keys_last_used">Zuletzt benutzt: %1$s</string>
+    <string name="keys_never_used">nie</string>
+    <string name="keys_requests">Anfragen: %1$d</string>
+    <string name="keys_rename">Umbenennen</string>
+    <string name="keys_block">Sperren</string>
+    <string name="keys_unblock">Entsperren</string>
+    <string name="keys_delete">Löschen</string>
+    <string name="keys_delete_text">Schlüssel \"%1$s\" löschen? Clients, die ihn nutzen, werden ab der nächsten Anfrage abgewiesen.</string>
+    <string name="keys_name_taken">Ein Schlüssel mit diesem Namen existiert schon.</string>
+    <string name="keys_name_invalid">Der Name braucht 1 bis 40 Zeichen.</string>
+    <string name="keys_unavailable">Die gespeicherte Schlüsselliste ist nicht lesbar, Schlüssel lassen sich daher nicht ändern. Bleibt das nach einem Neustart der App so, hilft nur das Löschen der App-Daten: Es setzt die Schlüssel zurück, löscht aber auch Admin-Passwort, Einstellungen und importierte Modelle.</string>
+    <!-- Name of the key taken over from stage 8, set once at the update in the device language. -->
+    <string name="keys_legacy_name">Bisheriger Schlüssel</string>
+    <string name="keys_failed">Speichern fehlgeschlagen.</string>
+    <string name="keys_secret_title">Neuer API-Schlüssel</string>
+    <string name="keys_secret_once">Nur jetzt sichtbar – kopiere ihn jetzt.</string>
+    <string name="keys_copy">Kopieren</string>
+    <string name="keys_copied">Kopiert</string>
+    <string name="keys_secret_done">Fertig</string>
+    <string name="settings_web_admin">Weboberfläche</string>
+    <string name="settings_keys_manage">API-Schlüssel verwalten</string>
+    <string name="settings_admin_password">Admin-Passwort</string>
+    <string name="settings_admin_password_set">Ein Passwort ist gesetzt.</string>
+    <string name="settings_admin_password_unset">Kein Passwort gesetzt.</string>
+    <string name="settings_admin_password_set_action">Passwort setzen</string>
+    <string name="settings_admin_password_change">Passwort ändern</string>
+    <string name="settings_admin_password_remove">Passwort entfernen</string>
+    <string name="settings_admin_password_remove_text">Die Weboberfläche ist dann aus und die Seite lässt sich nicht mehr öffnen. Angemeldete Browser werden abgemeldet.</string>
+    <string name="settings_admin_password_new">Neues Passwort</string>
+    <string name="settings_admin_password_repeat">Passwort wiederholen</string>
+    <string name="settings_admin_password_hint">Mindestens 8 Zeichen. Angemeldete Browser werden abgemeldet.</string>
+    <string name="settings_admin_password_short">Mindestens 8 Zeichen</string>
+    <string name="settings_admin_password_mismatch">Die Passwörter stimmen nicht überein.</string>
+    <string name="settings_admin_password_failed">Speichern fehlgeschlagen.</string>
+    <string name="settings_admin_needs_password">Die Weboberfläche braucht ein Passwort. Ohne bleibt sie aus.</string>
+    <string name="settings_admin_address">Adresse der Weboberfläche</string>
+    <string name="settings_admin_qr_show">QR-Code zeigen</string>
+    <string name="settings_admin_qr_hide">QR-Code ausblenden</string>
 </resources>

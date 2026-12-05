@@ -7,7 +7,7 @@ import kotlin.test.assertEquals
 class BootDecisionTest {
     @Test
     fun `boot starts only with autostart and server wanted`() {
-        val base = Settings(apiKey = "k")
+        val base = Settings()
         for (autostart in listOf(false, true)) for (wanted in listOf(false, true)) {
             assertEquals(
                 autostart && wanted,

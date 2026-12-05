@@ -15,7 +15,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
-import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 class SettingsStoreTest {
@@ -23,28 +22,19 @@ class SettingsStoreTest {
     lateinit var dir: File
     private val scopes = mutableListOf<CoroutineScope>()
 
-    private fun store(name: String = "settings", keys: Iterator<String> = generateSequence(1) { it + 1 }.map { "pn-key$it" }.iterator()): SettingsStore {
+    private fun store(name: String = "settings"): SettingsStore {
         val scope = CoroutineScope(Dispatchers.IO + SupervisorJob()).also { scopes += it }
         val dataStore = PreferenceDataStoreFactory.create(scope = scope) { File(dir, "$name.preferences_pb") }
-        return SettingsStore(dataStore) { keys.next() }
+        return SettingsStore(dataStore)
     }
 
     @AfterTest
     fun close() = scopes.forEach { it.cancel() }
 
     @Test
-    fun `first read creates and persists an api key`() = runTest {
-        val store = store()
-        val first = store.current().apiKey
-        assertEquals("pn-key1", first)
-        assertEquals(first, store.current().apiKey)
-    }
-
-    @Test
     fun `update persists across instances`() = runTest {
         val a = store("shared")
         a.update { it.copy(port = 9090, selectedModel = "gemma", accelerator = AcceleratorPreference.CPU, serverWanted = true) }
-        val key = a.current().apiKey
         // The first DataStore must be fully closed, otherwise DataStore reports two active instances for one file.
         scopes.forEach { it.coroutineContext[Job]!!.cancelAndJoin() }
         val b = store("shared")
@@ -53,7 +43,6 @@ class SettingsStoreTest {
         assertEquals("gemma", read.selectedModel)
         assertEquals(AcceleratorPreference.CPU, read.accelerator)
         assertTrue(read.serverWanted)
-        assertEquals(key, read.apiKey)
     }
 
     @Test
@@ -72,15 +61,6 @@ class SettingsStoreTest {
         assertEquals("/storage/emulated/0/AI-Modelle", store.current().modelFolder)
         store.update { it.copy(modelFolder = null) }
         assertEquals(null, store.current().modelFolder)
-    }
-
-    @Test
-    fun `regenerateApiKey changes the key`() = runTest {
-        val store = store()
-        val old = store.current().apiKey
-        val new = store.regenerateApiKey()
-        assertNotEquals(old, new)
-        assertEquals(new, store.current().apiKey)
     }
 
     @Test
