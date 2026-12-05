@@ -9,6 +9,7 @@ import com.pocketnode.server.engine.AdmissionGate
 import com.pocketnode.server.engine.EngineConfig
 import com.pocketnode.server.engine.EngineManager
 import com.pocketnode.server.engine.FakeBackend
+import com.pocketnode.server.engine.GenerationRequest
 import com.pocketnode.server.engine.InferenceBackend
 import com.pocketnode.server.engine.InMemoryModelCatalog
 import com.pocketnode.server.engine.ModelFile
@@ -51,6 +52,9 @@ class ApiFixture(
     profile: () -> String? = { null },
     batteryC: () -> Double? = { null },
     heat: () -> String = { "admit" },
+    /** Image links; without one set, a test that downloads fails loudly. */
+    imageFetcher: ImageFetcher = ImageFetcher { url, _, _, _ -> error("No image fetcher in this test ($url)") },
+    internetAccess: () -> Boolean = { true },
 ) {
     val catalog = InMemoryModelCatalog(
         listOf(ModelFile("m1", "/models/m1.litertlm", 1), ModelFile("m2", "/models/m2.litertlm", 1)),
@@ -73,12 +77,21 @@ class ApiFixture(
         profile = profile,
         batteryC = batteryC,
         heat = heat,
+        internetAccess = internetAccess,
+        imageFetcher = imageFetcher,
         log = { level, message, error -> logs += LogEntry(level, message, error) },
     )
 
     fun run(block: suspend ApplicationTestBuilder.() -> Unit) = testApplication {
         application { pocketNodeModule(deps) }
         block()
+    }
+}
+
+/** Wraps the backend so that every request the engine hands it lands in [into]. */
+fun capturing(into: MutableList<GenerationRequest>): (FakeBackend) -> InferenceBackend = { fake ->
+    object : InferenceBackend by fake {
+        override fun generate(request: GenerationRequest) = fake.generate(request.also { into += it })
     }
 }
 

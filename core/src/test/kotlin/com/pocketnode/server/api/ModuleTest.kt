@@ -5,6 +5,7 @@ import com.pocketnode.server.engine.EngineConfig
 import com.pocketnode.server.engine.EngineException
 import com.pocketnode.server.engine.FakeBackend
 import com.pocketnode.server.engine.GenerationEvent
+import com.pocketnode.server.engine.GenerationRequest
 import com.pocketnode.server.engine.InferenceBackend
 import io.ktor.client.request.get
 import io.ktor.client.request.header
@@ -32,6 +33,7 @@ import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -626,5 +628,117 @@ class ModuleTest {
             .single { it.containsKey("usage") }
         assertEquals(expected, usageChunk.getValue("usage").jsonObject.keys)
         assertFalse("reused" in stream)
+    }
+
+    private fun imagePart(url: String) = """{"type":"image_url","image_url":{"url":"$url"}}"""
+
+    @Test
+    fun `image request reaches the engine with resolved images first and text as before`() {
+        val seen = CopyOnWriteArrayList<GenerationRequest>()
+        val linked = jpegBytes(200)
+        val inline = pngBytes(100)
+        val fixture = ApiFixture(wrapBackend = capturing(seen), imageFetcher = { _, _, _, _ -> linked })
+        fixture.run {
+            val response = client.post("/v1/chat/completions") {
+                chat(
+                    """{"model":"m1","messages":[{"role":"user","content":[{"type":"text","text":"What is this?"},""" +
+                        imagePart("http://192.168.1.5/cat.jpg") + "," + imagePart(dataUrl(inline)) + "]}]}",
+                )
+            }
+            assertEquals(200, response.status.value)
+            val message = seen.single().messages.single()
+            assertEquals("What is this?", message.text)
+            assertEquals(listOf(sha256(linked) to "image/jpeg", sha256(inline) to "image/png"), message.images.map { it.sha256 to it.mime })
+        }
+    }
+
+    @Test
+    fun `five images over the whole request incl history are too_many_images and are recorded as error`() {
+        val fixture = ApiFixture()
+        fixture.run {
+            val image = imagePart(dataUrl(pngBytes()))
+            val response = client.post("/v1/chat/completions") {
+                chat(
+                    """{"messages":[{"role":"user","content":[$image,$image]},{"role":"assistant","content":"Two."},""" +
+                        """{"role":"user","content":[$image,$image,$image]}]}""",
+                )
+            }
+            val message = response.assertError(400, "invalid_request_error", "too_many_images")
+            assertTrue("5" in message && "4" in message, message)
+            assertEquals(0, fixture.backend.generateCalls)
+            assertEquals("error", fixture.requests.recent().single().outcome)
+        }
+    }
+
+    @Test
+    fun `image in a system or assistant message is image_not_allowed_here`() = ApiFixture().run {
+        val image = imagePart(dataUrl(pngBytes()))
+        client.post("/v1/chat/completions") {
+            chat("""{"messages":[{"role":"system","content":[$image]},{"role":"user","content":"Hi"}]}""")
+        }.assertError(400, "invalid_request_error", "image_not_allowed_here")
+    }
+
+    @Test
+    fun `link with internet off is internet_disabled and data images still work`() {
+        val fixture = ApiFixture(internetAccess = { false })
+        fixture.run {
+            client.post("/v1/chat/completions") {
+                chat("""{"messages":[{"role":"user","content":[${imagePart("https://example.org/a.png")}]}]}""")
+            }.assertError(400, "invalid_request_error", "internet_disabled")
+            val ok = client.post("/v1/chat/completions") {
+                chat("""{"messages":[{"role":"user","content":[${imagePart(dataUrl(pngBytes()))}]}]}""")
+            }
+            assertEquals(200, ok.status.value)
+        }
+    }
+
+    @Test
+    fun `unusable image bytes and failed downloads return their codes`() {
+        val fixture = ApiFixture(imageFetcher = { _, _, _, _ -> "<html></html>".toByteArray() })
+        fixture.run {
+            client.post("/v1/chat/completions") {
+                chat("""{"messages":[{"role":"user","content":[${imagePart("https://example.org/a.png")}]}]}""")
+            }.assertError(400, "invalid_request_error", "unsupported_image")
+            client.post("/v1/chat/completions") {
+                chat("""{"messages":[{"role":"user","content":[${imagePart("data:image/png;base64,%%%")}]}]}""")
+            }.assertError(400, "invalid_request_error", "unsupported_image")
+        }
+        ApiFixture(imageFetcher = { _, _, _, _ -> throw java.io.IOException("reset") }).run {
+            client.post("/v1/chat/completions") {
+                chat("""{"messages":[{"role":"user","content":[${imagePart("https://example.org/a.png")}]}]}""")
+            }.assertError(400, "invalid_request_error", "image_download_failed")
+        }
+    }
+
+    @Test
+    fun `a slow download does not block another client's text request`() {
+        val downloadStarted = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val fixture = ApiFixture(
+            imageFetcher = { _, _, _, _ ->
+                downloadStarted.complete(Unit)
+                release.await()
+                pngBytes()
+            },
+        )
+        fixture.run {
+            coroutineScope {
+                val imageRequest = async {
+                    client.post("/v1/chat/completions") {
+                        chat("""{"messages":[{"role":"user","content":[${imagePart("http://example.org/slow.png")}]}]}""")
+                    }
+                }
+                withTimeout(10_000) { downloadStarted.await() }
+                // The download is running and holds nothing of the engine.
+                assertEquals(0, fixture.engine.state.value.waiting)
+                assertFalse(fixture.engine.state.value.running)
+                val text = withTimeout(10_000) { client.post("/v1/chat/completions") { chat() } }
+                assertEquals(200, text.status.value)
+                assertFalse(imageRequest.isCompleted)
+                release.complete(Unit)
+                assertEquals(200, withTimeout(10_000) { imageRequest.await() }.status.value)
+                assertEquals(2, fixture.backend.generateCalls)
+            }
+        }
     }
 }

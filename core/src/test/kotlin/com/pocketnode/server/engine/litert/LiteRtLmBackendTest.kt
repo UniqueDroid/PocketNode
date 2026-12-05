@@ -1,15 +1,18 @@
 package com.pocketnode.server.engine.litert
 
 import com.pocketnode.server.api.ServerLog
+import com.pocketnode.server.api.toApiError
 import com.pocketnode.server.engine.Accelerator
 import com.pocketnode.server.engine.BackendLoadException
 import com.pocketnode.server.engine.ChatMessage
+import com.pocketnode.server.engine.EngineException
 import com.pocketnode.server.engine.EngineOptions
 import com.pocketnode.server.engine.FinishReason
 import com.pocketnode.server.engine.GenerationEvent
 import com.pocketnode.server.engine.GenerationEvent.Done
 import com.pocketnode.server.engine.GenerationEvent.Token
 import com.pocketnode.server.engine.GenerationRequest
+import com.pocketnode.server.engine.ImageInput
 import com.pocketnode.server.engine.LoadedModel
 import com.pocketnode.server.engine.ModelFile
 import com.pocketnode.server.engine.Role
@@ -469,6 +472,21 @@ class LiteRtLmBackendTest {
         val events = backend.generate(toolRequest.copy(toolChoice = ToolChoiceSpec.None)).toList()
         assertEquals(listOf(Token("Hal"), Token("lo"), Done(FinishReason.STOP, Usage(7, 2))), events)
         assertEquals(emptyList(), runtime.sessions.single().plans.single().tools)
+    }
+
+    @Test
+    fun `request with images is refused with images_not_supported until images are mapped`() = runTest {
+        val runtime = FakeRuntime()
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        val image = ImageInput.of(byteArrayOf(-1, -40, -1, 0), "image/jpeg")
+        val error = assertFailsWith<EngineException.ImagesNotSupported> {
+            backend.generate(GenerationRequest(listOf(ChatMessage(Role.USER, "What?", images = listOf(image))))).toList()
+        }
+        assertEquals("images_not_supported", error.toApiError().code)
+        assertEquals(400, error.toApiError().status)
+        // Nothing reached the engine, so no image was silently dropped.
+        assertTrue(runtime.sessions.single().plans.isEmpty())
     }
 
     @Test

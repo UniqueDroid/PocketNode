@@ -1,6 +1,7 @@
 package com.pocketnode.server.engine
 
 import kotlinx.serialization.Serializable
+import java.security.MessageDigest
 import kotlin.random.Random
 
 @Serializable
@@ -21,8 +22,28 @@ enum class Role { SYSTEM, USER, ASSISTANT, TOOL }
 data class ToolCall(val id: String, val name: String, val argumentsJson: String)
 
 /**
+ * An image as the engine gets it: its bytes, their SHA-256 (lowercase hex) and the MIME type from the magic bytes.
+ * Two images are equal when their hashes are, so messages compare by image content without comparing bytes.
+ */
+class ImageInput(val bytes: ByteArray, val sha256: String, val mime: String) {
+    override fun equals(other: Any?): Boolean = other is ImageInput && sha256 == other.sha256
+
+    override fun hashCode(): Int = sha256.hashCode()
+
+    override fun toString(): String = "ImageInput($mime, ${bytes.size} bytes, sha256=$sha256)"
+
+    companion object {
+        fun of(bytes: ByteArray, mime: String): ImageInput {
+            val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+            return ImageInput(bytes, digest.joinToString("") { "%02x".format(it) }, mime)
+        }
+    }
+}
+
+/**
  * One chat message. [toolCalls] is only set on assistant messages that request tool calls.
  * [toolCallId] and [toolName] are only set on [Role.TOOL] messages (the result of that call).
+ * [images] are only set on [Role.USER] messages, in the client's order; they go before [text].
  */
 data class ChatMessage(
     val role: Role,
@@ -30,6 +51,7 @@ data class ChatMessage(
     val toolCalls: List<ToolCall> = emptyList(),
     val toolCallId: String? = null,
     val toolName: String? = null,
+    val images: List<ImageInput> = emptyList(),
 )
 
 /** A function the client offers to the model. [parametersJson] is the JSON schema object as a string. */

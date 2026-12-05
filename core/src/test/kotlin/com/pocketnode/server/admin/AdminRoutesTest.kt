@@ -7,10 +7,15 @@ import com.pocketnode.server.api.LogEntry
 import com.pocketnode.server.api.ServerLog
 import com.pocketnode.server.api.TEST_KEY
 import com.pocketnode.server.api.assertError
+import com.pocketnode.server.api.capturing
 import com.pocketnode.server.api.chat
+import com.pocketnode.server.api.dataUrl
 import com.pocketnode.server.api.json
+import com.pocketnode.server.api.pngBytes
 import com.pocketnode.server.api.pocketNodeModule
+import com.pocketnode.server.api.sha256
 import com.pocketnode.server.engine.FakeBackend
+import com.pocketnode.server.engine.GenerationRequest
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
@@ -670,6 +675,25 @@ class AdminRoutesTest {
             assertEquals(CallerKind.KEY, v1Record.caller)
             // Web chat does not count as use of any key.
             assertEquals(1L, fixture.api.keys.list().single().requests)
+        }
+    }
+
+    @Test
+    fun `web chat accepts image parts and hands the images to the engine`() {
+        val seen = CopyOnWriteArrayList<GenerationRequest>()
+        val image = pngBytes(100)
+        val fixture = AdminFixture(api = ApiFixture(wrapBackend = capturing(seen)))
+        fixture.run {
+            val cookie = signIn()
+            val web = client.post("/admin/api/chat/completions") {
+                page(cookie)
+                jsonBody(
+                    """{"model":"m1","messages":[{"role":"user","content":[{"type":"text","text":"What?"},""" +
+                        """{"type":"image_url","image_url":{"url":"${dataUrl(image)}"}}]}]}""",
+                )
+            }
+            assertEquals(200, web.status.value)
+            assertEquals(listOf(sha256(image)), seen.single().messages.single().images.map { it.sha256 })
         }
     }
 

@@ -3,6 +3,7 @@ package com.pocketnode.server.engine.litert
 import com.pocketnode.server.api.ServerLog
 import com.pocketnode.server.engine.Accelerator
 import com.pocketnode.server.engine.BackendLoadException
+import com.pocketnode.server.engine.EngineException
 import com.pocketnode.server.engine.EngineOptions
 import com.pocketnode.server.engine.FinishReason
 import com.pocketnode.server.engine.GenerationEvent
@@ -130,6 +131,8 @@ class LiteRtLmBackend(
     }
 
     override fun generate(request: GenerationRequest): Flow<GenerationEvent> = flow {
+        // Images are not handed to LiteRT-LM yet: refuse them instead of answering as if they were not there.
+        if (request.messages.any { it.images.isNotEmpty() }) throw EngineException.ImagesNotSupported(modelId)
         val ticket = Any()
         // Set when Done reaches this point: every token before it was taken by the collector, nothing was cut.
         var finished = false

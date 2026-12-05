@@ -36,7 +36,7 @@ data class ChatCompletionRequest(
     /** String or array of strings. */
     val stop: JsonElement? = null,
     val n: Int? = null,
-    /** Array of `{"type":"function","function":{…}}`; validated in [toGenerationRequest]. */
+    /** Array of `{"type":"function","function":{…}}`; validated in [toParsedRequest]. */
     val tools: JsonElement? = null,
     /** `"auto"`, `"none"`, `"required"` or `{"type":"function","function":{"name":…}}`. */
     @SerialName("tool_choice") val toolChoice: JsonElement? = null,

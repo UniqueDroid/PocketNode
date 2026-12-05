@@ -71,6 +71,10 @@ class ApiDeps(
      * same [keys] and [requests] as this object.
      */
     val admin: AdminDeps? = null,
+    /** False: image links are refused with `internet_disabled`; `data:` images still work. Read on every request. */
+    val internetAccess: () -> Boolean = { true },
+    /** Downloads image links before a request is queued. */
+    val imageFetcher: ImageFetcher = HttpImageFetcher(),
 )
 
 /** Largest allowed request in bytes. */
@@ -243,7 +247,9 @@ private suspend fun ApplicationCall.respondChatCompletion(deps: ApiDeps, complet
     val request = ApiJson.decodeFromString<ChatCompletionRequest>(readLimitedBody())
     val modelId = request.model?.takeIf { it.isNotBlank() }
     progress.requestedModel = modelId
-    val generation = request.toGenerationRequest()
+    val parsed = request.toParsedRequest()
+    // Images are decoded and downloaded here, before the engine queue: a slow link never holds the engine.
+    val generation = ImageResolver(deps.imageFetcher, deps.internetAccess).resolve(parsed)
     progress.followUp = generation.messages.any { it.role == Role.ASSISTANT }
     val events = progress.track(deps.engine.generate(modelId, generation))
 

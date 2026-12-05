@@ -15,7 +15,9 @@ class RequestMapperTest {
     private val user = """{"role":"user","content":"Hi"}"""
 
     private fun map(json: String): GenerationRequest =
-        ApiJson.decodeFromString<ChatCompletionRequest>(json).toGenerationRequest()
+        ApiJson.decodeFromString<ChatCompletionRequest>(json).toParsedRequest().generation
+
+    private fun parse(json: String): ParsedChatRequest = ApiJson.decodeFromString<ChatCompletionRequest>(json).toParsedRequest()
 
     private fun assertBadRequest(json: String, code: String) {
         val error = assertFailsWith<ApiError> { map(json) }
@@ -75,10 +77,89 @@ class RequestMapperTest {
     }
 
     @Test
-    fun `image content is rejected`() = assertBadRequest(
-        """{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"http://x"}}]}]}""",
-        "unsupported_content",
-    )
+    fun `image_url parts become image sources as object or plain string and detail is ignored`() {
+        val parsed = parse(
+            """{"messages":[{"role":"user","content":[
+                {"type":"image_url","image_url":{"url":"http://x.example/a.png","detail":"high"}},
+                {"type":"image_url","image_url":"https://x.example/b.png"},
+                {"type":"image_url","image_url":{"url":"data:image/png;base64,AQID"}}]}]}""",
+        )
+        assertEquals(listOf(ChatMessage(Role.USER, "")), parsed.generation.messages)
+        assertEquals(
+            listOf(
+                listOf(
+                    ImageSource.Link("http://x.example/a.png"),
+                    ImageSource.Link("https://x.example/b.png"),
+                    ImageSource.Inline(byteArrayOf(1, 2, 3), "image/png"),
+                ),
+            ),
+            parsed.imageSources,
+        )
+        assertEquals(3, parsed.imageCount)
+    }
+
+    @Test
+    fun `text parts are joined as before and images come first`() {
+        val parsed = parse(
+            """{"messages":[{"role":"user","content":[
+                {"type":"text","text":"eins"},
+                {"type":"image_url","image_url":{"url":"http://x.example/1.png"}},
+                {"type":"text","text":"zwei"},
+                {"type":"image_url","image_url":{"url":"http://x.example/2.png"}}]}]}""",
+        )
+        // The text stays as it was without images; the images keep their order and go before it.
+        assertEquals("eins\nzwei", parsed.generation.messages.single().text)
+        assertEquals(
+            listOf(ImageSource.Link("http://x.example/1.png"), ImageSource.Link("http://x.example/2.png")),
+            parsed.imageSources.single(),
+        )
+    }
+
+    @Test
+    fun `a request without images has no image sources`() {
+        val parsed = parse("""{"messages":[{"role":"system","content":"S"},$user]}""")
+        assertEquals(listOf(emptyList<ImageSource>(), emptyList()), parsed.imageSources)
+        assertEquals(0, parsed.imageCount)
+    }
+
+    @Test
+    fun `unknown content part types stay unsupported_content`() {
+        assertBadRequest(
+            """{"messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"AAAA","format":"wav"}}]}]}""",
+            "unsupported_content",
+        )
+        assertBadRequest("""{"messages":[{"role":"user","content":[{"type":"text"}]}]}""", "unsupported_content")
+        assertBadRequest("""{"messages":[{"role":"user","content":["text"]}]}""", "unsupported_content")
+    }
+
+    @Test
+    fun `image in a system or assistant message is image_not_allowed_here`() {
+        val image = """{"type":"image_url","image_url":{"url":"http://x.example/a.png"}}"""
+        assertBadRequest("""{"messages":[{"role":"system","content":[$image]},$user]}""", "image_not_allowed_here")
+        assertBadRequest("""{"messages":[{"role":"developer","content":[$image]},$user]}""", "image_not_allowed_here")
+        assertBadRequest("""{"messages":[$user,{"role":"assistant","content":[$image]},$user]}""", "image_not_allowed_here")
+        assertBadRequest(
+            """{"messages":[$user,{"role":"assistant","content":[$image],"tool_calls":[{"id":"c1","type":"function","function":{"name":"f","arguments":"{}"}}]},
+               {"role":"tool","tool_call_id":"c1","content":"ok"}]}""",
+            "image_not_allowed_here",
+        )
+        assertBadRequest(
+            """{"messages":[$user,{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"f","arguments":"{}"}}]},
+               {"role":"tool","tool_call_id":"c1","content":[$image]}]}""",
+            "image_not_allowed_here",
+        )
+    }
+
+    @Test
+    fun `broken image parts are unsupported_image`() {
+        fun part(imageUrl: String) = """{"messages":[{"role":"user","content":[{"type":"image_url","image_url":$imageUrl}]}]}"""
+        assertBadRequest(part("""{"detail":"low"}"""), "unsupported_image")
+        assertBadRequest(part("""{"url":5}"""), "unsupported_image")
+        assertBadRequest(part("null"), "unsupported_image")
+        assertBadRequest(part(""""ftp://x.example/a.png""""), "unsupported_image")
+        assertBadRequest(part(""""data:image/png;base64,not base64!""""), "unsupported_image")
+        assertBadRequest(part(""""data:image/svg+xml,<svg/>""""), "unsupported_image")
+    }
 
     @Test
     fun `missing content is rejected`() =
