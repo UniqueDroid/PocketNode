@@ -28,6 +28,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import io.ktor.utils.io.writeFully
 import kotlinx.serialization.json.double
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
@@ -788,5 +789,42 @@ class ModuleTest {
             }.assertError(500, "server_error", "internal_error")
             assertTrue(fixture.logs.any { NO_FETCHER in (it.error?.message ?: "") }, fixture.logs.toString())
         }
+    }
+
+    @Test
+    fun `the parsed chat body keeps no reference to the body bytes`() {
+        var body: ByteArray? = (
+            """{"model":"m1","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":[""" +
+                imagePart(dataUrl(pngBytes(100_000))) + "]}]}"
+            ).toByteArray()
+        val bodyRef = java.lang.ref.WeakReference(body)
+        var model: String? = null
+        val input = parseChatBody(body!!) { model = it }
+        body = null
+        assertEquals("m1", model)
+        assertEquals("m1", input.modelId)
+        assertTrue(input.stream)
+        assertTrue(input.includeUsage)
+        assertEquals(1, input.parsed.imageCount)
+        // Best effort: a few collections, the body must be gone while the parsed input is still in use.
+        repeat(20) { if (bodyRef.get() != null) { System.gc(); Thread.sleep(20) } }
+        assertNull(bodyRef.get())
+        assertEquals(1, input.parsed.imageCount)
+    }
+
+    @Test
+    fun `a chat body without Content-Length is read and limited too`() = ApiFixture().run {
+        fun chunked(text: String) = object : io.ktor.http.content.OutgoingContent.WriteChannelContent() {
+            override val contentType = io.ktor.http.ContentType.Application.Json
+            override suspend fun writeTo(channel: io.ktor.utils.io.ByteWriteChannel) {
+                text.toByteArray().asList().chunked(1024).forEach { channel.writeFully(it.toByteArray()) }
+            }
+        }
+        val ok = client.post("/v1/chat/completions") { auth(); setBody(chunked(CHAT_BODY)) }
+        assertEquals(200, ok.status.value, ok.bodyAsText())
+        val prefix = """{"messages":[{"role":"user","content":""""
+        val big = prefix + "x".repeat(56 * 1024 * 1024 - prefix.length + 1) + """"}]}"""
+        client.post("/v1/chat/completions") { auth(); setBody(chunked(big)) }
+            .assertError(413, "invalid_request_error", "request_too_large")
     }
 }

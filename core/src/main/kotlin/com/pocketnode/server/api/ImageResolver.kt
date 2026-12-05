@@ -251,10 +251,13 @@ class HttpImageFetcher(private val userAgent: String = "PocketNode") : ImageFetc
 
         fun timeout() = imageDownloadFailed("it did not finish within ${timeoutMs / 1000.0} s (timeout)")
 
-        /** Closing may block until a stuck read gives up, so it happens off the caller's path. */
+        /**
+         * Closing may block until a stuck read gives up, so it happens off the caller's path. Whatever it throws is
+         * dropped: an exception escaping a launched job would reach the uncaught-exception handler (fatal on Android).
+         */
         fun abort() {
             aborted.set(true)
-            BLOCKING_DOWNLOADS.launch { connection.get()?.disconnect() }
+            BLOCKING_DOWNLOADS.launch { runCatching { connection.get()?.disconnect() } }
         }
 
         private fun checkDeadline() {
@@ -305,11 +308,27 @@ class HttpImageFetcher(private val userAgent: String = "PocketNode") : ImageFetc
         }
 
         /**
-         * Reads to the end, or throws `image_too_large` as soon as more than [maxBytes] arrived. A known
-         * [declaredLength] (at most [maxBytes] here) sizes the buffer up front.
+         * Reads to the end, or throws `image_too_large` as soon as more than [maxBytes] arrived. With a known
+         * [declaredLength] (at most [maxBytes] here) the bytes go straight into an array of that size.
          */
-        private fun InputStream.readLimited(maxBytes: Long, declaredLength: Long): ByteArray {
-            val out = ByteArrayOutputStream(if (declaredLength > 0) declaredLength.toInt() else READ_BUFFER_BYTES)
+        private fun InputStream.readLimited(maxBytes: Long, declaredLength: Long): ByteArray =
+            if (declaredLength > 0) readDeclared(declaredLength.toInt()) else readStreamed(maxBytes)
+
+        private fun InputStream.readDeclared(length: Int): ByteArray {
+            val bytes = ByteArray(length)
+            var total = 0
+            while (total < length) {
+                checkDeadline()
+                val n = read(bytes, total, minOf(READ_BUFFER_BYTES, length - total))
+                if (n < 0) return bytes.copyOf(total)
+                total += n
+            }
+            if (read() >= 0) throw imageDownloadFailed("the server sent more than it announced")
+            return bytes
+        }
+
+        private fun InputStream.readStreamed(maxBytes: Long): ByteArray {
+            val out = ByteArrayOutputStream(READ_BUFFER_BYTES)
             val buffer = ByteArray(READ_BUFFER_BYTES)
             var total = 0L
             while (true) {

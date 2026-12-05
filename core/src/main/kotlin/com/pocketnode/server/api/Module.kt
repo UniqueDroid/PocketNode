@@ -34,13 +34,20 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
 import io.ktor.util.AttributeKey
+import io.ktor.utils.io.exhausted
+import io.ktor.utils.io.readFully
 import io.ktor.utils.io.readRemaining
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.io.readByteArray
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.decodeFromStream
+import java.io.EOFException
 import java.util.UUID
 
 /** Everything the API needs from the outside. The lambdas are re-read on every request. */
@@ -75,6 +82,8 @@ class ApiDeps(
     val internetAccess: () -> Boolean = { true },
     /** Downloads image links before a request is queued. */
     val imageFetcher: ImageFetcher = HttpImageFetcher(),
+    /** Keeps the number of chat bodies over [MAX_BODY_BYTES] that are read and parsed at once small. */
+    val chatBodies: LargeBodyLimiter = LargeBodyLimiter(),
 )
 
 /** Largest allowed request in bytes, except for chat completions. */
@@ -247,22 +256,24 @@ private class ChatProgress {
 }
 
 private suspend fun ApplicationCall.respondChatCompletion(deps: ApiDeps, completionId: String, progress: ChatProgress) {
-    val request = ApiJson.decodeFromString<ChatCompletionRequest>(readLimitedBody(MAX_CHAT_BODY_BYTES))
-    val modelId = request.model?.takeIf { it.isNotBlank() }
-    progress.requestedModel = modelId
-    val parsed = request.toParsedRequest()
+    // The body bytes go straight into the parser and are never a local of this coroutine: once parsed, neither the
+    // bytes nor the DTO (with up to 56 MiB of base64) stay reachable while the request waits and generates.
+    val input = deps.chatBodies.withBody(request.contentLength()) {
+        parseChatBody(readLimitedBytes(MAX_CHAT_BODY_BYTES)) { progress.requestedModel = it }
+    }
+    val modelId = input.modelId
     // A request the engine would turn away anyway (too hot, measuring, queue full) downloads nothing first.
-    if (parsed.imageCount > 0) deps.engine.admissionCheck()?.let { throw it }
+    if (input.parsed.imageCount > 0) deps.engine.admissionCheck()?.let { throw it }
     // Images are decoded and downloaded here, before the engine queue: a slow link never holds the engine.
-    val generation = ImageResolver(deps.imageFetcher, deps.internetAccess).resolve(parsed)
+    val generation = ImageResolver(deps.imageFetcher, deps.internetAccess).resolve(input.parsed)
     progress.followUp = generation.messages.any { it.role == Role.ASSISTANT }
     val events = progress.track(deps.engine.generate(modelId, generation))
 
-    if (request.stream) {
+    if (input.stream) {
         respondChatStream(
             events = events,
             completionId = completionId,
-            includeUsage = request.streamOptions?.includeUsage == true,
+            includeUsage = input.includeUsage,
             writeTimeoutMs = deps.streamWriteTimeoutMs,
             log = deps.log,
         )
@@ -296,16 +307,60 @@ private suspend fun ApplicationCall.respondChatCompletion(deps: ApiDeps, complet
     respondJson(ApiJson.encodeToString(response))
 }
 
+/** What the chat handler needs from the request body. Holds neither the body nor its DTO. */
+internal class ChatInput(val modelId: String?, val parsed: ParsedChatRequest, val stream: Boolean, val includeUsage: Boolean)
+
+/**
+ * Parses a chat body straight from its bytes (no body String). Not suspending on purpose: the bytes and the DTO
+ * live only in this call. [onModel] gets the requested model before validation, so a rejected request records it.
+ */
+@OptIn(ExperimentalSerializationApi::class)
+internal fun parseChatBody(body: ByteArray, onModel: (String?) -> Unit): ChatInput {
+    val request = ApiJson.decodeFromStream<ChatCompletionRequest>(body.inputStream())
+    val modelId = request.model?.takeIf { it.isNotBlank() }
+    onModel(modelId)
+    return ChatInput(modelId, request.toParsedRequest(), request.stream, request.streamOptions?.includeUsage == true)
+}
+
+/**
+ * At most [permits] chat bodies over [threshold] bytes (or of unknown length) are read and parsed at the same
+ * time; the others wait, and stop waiting when their client goes away. Smaller bodies never wait.
+ */
+class LargeBodyLimiter(permits: Int = 2, private val threshold: Long = MAX_BODY_BYTES) {
+    private val slots = Semaphore(permits)
+
+    suspend fun <T> withBody(declaredLength: Long?, block: suspend () -> T): T =
+        if (declaredLength != null && declaredLength <= threshold) block() else slots.withPermit { block() }
+}
+
 /** Reads the body as text and aborts with 413 if it exceeds [maxBytes]. */
-internal suspend fun ApplicationCall.readLimitedBody(maxBytes: Long = MAX_BODY_BYTES): String {
+internal suspend fun ApplicationCall.readLimitedBody(maxBytes: Long = MAX_BODY_BYTES): String =
+    readLimitedBytes(maxBytes).toString(Charsets.UTF_8)
+
+/**
+ * Reads the body and aborts with 413 if it exceeds [maxBytes]. With a `Content-Length` the bytes are read straight
+ * into one array of that size; without one they are collected up to the limit first.
+ */
+internal suspend fun ApplicationCall.readLimitedBytes(maxBytes: Long = MAX_BODY_BYTES): ByteArray {
     fun tooLarge(): Nothing = throw ApiError(
         413, "invalid_request_error", "request_too_large", "The request is larger than ${maxBytes / (1024 * 1024)} MiB",
     )
     val declared = request.contentLength()
     if (declared != null && declared > maxBytes) tooLarge()
-    val bytes = receiveChannel().readRemaining(maxBytes + 1).readByteArray()
+    val channel = receiveChannel()
+    if (declared != null) {
+        val bytes = ByteArray(declared.toInt())
+        try {
+            channel.readFully(bytes)
+        } catch (e: EOFException) {
+            throw ApiError(400, "invalid_request_error", "invalid_json", "The request body is shorter than its Content-Length")
+        }
+        if (!channel.exhausted()) tooLarge()
+        return bytes
+    }
+    val bytes = channel.readRemaining(maxBytes + 1).readByteArray()
     if (bytes.size > maxBytes) tooLarge()
-    return bytes.toString(Charsets.UTF_8)
+    return bytes
 }
 
 internal suspend fun ApplicationCall.respondJson(json: String, status: HttpStatusCode = HttpStatusCode.OK) =
@@ -316,3 +371,4 @@ internal suspend fun ApplicationCall.respondError(error: ApiError) {
     if (error.status == 401) response.header(HttpHeaders.WWWAuthenticate, "Bearer")
     respondJson(ApiJson.encodeToString(error.toBody()), HttpStatusCode.fromValue(error.status))
 }
+
