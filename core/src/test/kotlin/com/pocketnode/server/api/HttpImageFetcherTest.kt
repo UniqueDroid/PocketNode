@@ -189,4 +189,32 @@ class HttpImageFetcherTest {
         }.exceptionOrNull()
         assertTrue(error is ApiError && error.code == "image_download_failed", "$error")
     }
+
+    @Test
+    fun `a body that ends before its announced Content-Length is image_download_failed`() {
+        java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { listener ->
+            val thread = Thread {
+                listener.accept().use { socket ->
+                    val input = socket.getInputStream()
+                    val buffer = ByteArray(4096)
+                    var seen = ""
+                    while ("\r\n\r\n" !in seen) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        seen += String(buffer, 0, n, Charsets.ISO_8859_1)
+                    }
+                    val out = socket.getOutputStream()
+                    out.write("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 5000\r\nConnection: close\r\n\r\n".toByteArray())
+                    out.write(pngBytes(1_000).copyOf(1_000))
+                    out.flush()
+                }
+            }
+            thread.start()
+            val message = assertFails("image_download_failed") {
+                runBlocking { HttpImageFetcher().fetch("http://127.0.0.1:${listener.localPort}/cut.png", 100_000, 5_000, 3) }
+            }
+            assertTrue("early" in message || "broke off" in message, message)
+            thread.join(2_000)
+        }
+    }
 }

@@ -76,7 +76,7 @@ class PocketNodeServerTest {
 
     @Test
     fun `client disconnect stops generation`() {
-        val fixture = ApiFixture(FakeBackend(tokens = List(50) { "x" }, tokenDelayMs = 100))
+        val fixture = ApiFixture(FakeBackend(tokens = List(300) { "x" }, tokenDelayMs = 100))
         val server = server(fixture)
         server.start()
         val body = """{"stream":true,"messages":[{"role":"user","content":"Hi"}]}"""
@@ -94,9 +94,12 @@ class PocketNodeServerTest {
             assertTrue(seen.startsWith("HTTP/1.1 200"), seen.toString())
             assertEquals(1, fixture.backend.activeGenerations)
         }
-        // The generation would still run for about 5 s. After disconnecting it must end promptly.
-        val deadline = System.currentTimeMillis() + 2_000
-        while (fixture.backend.activeGenerations > 0 && System.currentTimeMillis() < deadline) Thread.sleep(20)
+        // The generation would still run for about 30 s. After disconnecting it must end promptly.
+        // The backend counter drops before the engine flips running to false, so wait for both.
+        val deadline = System.currentTimeMillis() + 5_000
+        while ((fixture.backend.activeGenerations > 0 || fixture.engine.state.value.running) &&
+            System.currentTimeMillis() < deadline
+        ) Thread.sleep(20)
         assertEquals(0, fixture.backend.activeGenerations)
         assertFalse(fixture.engine.state.value.running)
     }
@@ -141,20 +144,22 @@ class PocketNodeServerTest {
 
     @Test
     fun `client disconnect stops a non-streaming generation`() {
-        val fixture = ApiFixture(FakeBackend(tokens = List(50) { "x" }, tokenDelayMs = 100))
+        val fixture = ApiFixture(FakeBackend(tokens = List(300) { "x" }, tokenDelayMs = 100))
         val server = server(fixture)
         server.start()
         val socket = openChat(server.boundPort, """{"messages":[{"role":"user","content":"Hi"}]}""")
         assertTrue(waitUntil(2_000) { fixture.backend.activeGenerations == 1 })
         socket.close()
-        // The generation would still run for about 5 s.
-        assertTrue(waitUntil(1_500) { fixture.backend.activeGenerations == 0 }, "Generation kept running after disconnect")
-        assertFalse(fixture.engine.state.value.running)
+        // The generation would still run for about 30 s.
+        assertTrue(
+            waitUntil(5_000) { fixture.backend.activeGenerations == 0 && !fixture.engine.state.value.running },
+            "Generation kept running after disconnect",
+        )
     }
 
     @Test
     fun `a client disconnect is recorded as cancelled`() {
-        val fixture = ApiFixture(FakeBackend(tokens = List(50) { "x" }, tokenDelayMs = 100))
+        val fixture = ApiFixture(FakeBackend(tokens = List(300) { "x" }, tokenDelayMs = 100))
         val server = server(fixture)
         server.start()
         for ((index, body) in listOf(

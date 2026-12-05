@@ -36,12 +36,11 @@ class ManifestTest {
     }
 
     @Test
-    fun `cleartext http is allowed only to localhost for the test chat`() {
+    fun `cleartext http is allowed for image links and the test chat`() {
         assertTrue("android:networkSecurityConfig=\"@xml/network_security_config\"" in manifest)
         val config = File("src/main/res/xml/network_security_config.xml").readText()
-        assertTrue(Regex("<base-config[^>]*cleartextTrafficPermitted=\"false\"").containsMatchIn(config), config)
-        assertTrue(Regex("<domain-config[^>]*cleartextTrafficPermitted=\"true\"").containsMatchIn(config), config)
-        assertTrue("<domain includeSubdomains=\"false\">127.0.0.1</domain>" in config, config)
+        assertTrue(Regex("<base-config[^>]*cleartextTrafficPermitted=\"true\"").containsMatchIn(config), config)
+        assertTrue("cleartextTrafficPermitted=\"false\"" !in config, config)
     }
 
     @Test

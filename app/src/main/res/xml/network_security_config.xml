@@ -1,9 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The test chat in the diagnosis tab talks to the own server via http://127.0.0.1.
-          Cleartext HTTP is allowed only there, everything else stays on HTTPS. -->
-<network-security-config>
-    <base-config cleartextTrafficPermitted="false" />
-    <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="false">127.0.0.1</domain>
-    </domain-config>
+<!-- Cleartext HTTP is allowed on purpose: image links in chat requests often point to devices in the
+          home network (http://192.168.x.x/...) that have no certificate, and web search will need it later.
+          HttpImageFetcher uses HttpURLConnection, which honours this config. The test chat in the
+          diagnosis tab also talks to the own server via http://127.0.0.1. -->
+<network-security-config xmlns:tools="http://schemas.android.com/tools">
+    <base-config cleartextTrafficPermitted="true" tools:ignore="InsecureBaseConfiguration" />
 </network-security-config>

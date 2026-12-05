@@ -320,7 +320,7 @@ class HttpImageFetcher(private val userAgent: String = "PocketNode") : ImageFetc
             while (total < length) {
                 checkDeadline()
                 val n = read(bytes, total, minOf(READ_BUFFER_BYTES, length - total))
-                if (n < 0) return bytes.copyOf(total)
+                if (n < 0) throw imageDownloadFailed("the server ended the image early (got $total of $length bytes)")
                 total += n
             }
             if (read() >= 0) throw imageDownloadFailed("the server sent more than it announced")
