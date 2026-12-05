@@ -317,6 +317,15 @@ class LiteRtLmBackend(
         } catch (e: Throwable) {
             current?.let { runCatching { it.conversation.close() } }
             if (reuse) previousNotKept = FreshReason.PREVIOUS_UNFINISHED
+            if (e is EngineException.ImagesNotSupported) {
+                // The engine has no working vision executor although the load started one (e.g. the encoder only
+                // loads at the first image): the session is text-only from now on, until the next load.
+                if (sessionVision) {
+                    sessionVision = false
+                    log.log(ServerLog.Level.WARN, "Model '$model': the engine cannot read images (${e.cause?.message ?: e.message}); text-only until it is loaded again", e)
+                }
+                throw EngineException.ImagesNotSupported(modelId)
+            }
             throw e
         }
         if (reason == FinishReason.TOOL_CALLS) {

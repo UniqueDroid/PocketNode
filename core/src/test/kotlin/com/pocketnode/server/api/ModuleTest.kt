@@ -807,6 +807,22 @@ class ModuleTest {
     }
 
     @Test
+    fun `a text follow-up whose history holds an image is refused for a text model`() {
+        val fixture = ApiFixture(backend = FakeBackend())
+        fixture.run {
+            val image = imagePart(dataUrl(pngBytes()))
+            client.post("/v1/chat/completions") {
+                chat(
+                    """{"model":"m1","messages":[{"role":"user","content":[{"type":"text","text":"What?"},$image]},""" +
+                        """{"role":"assistant","content":"No idea."},{"role":"user","content":"Look again."}]}""",
+                )
+            }.assertError(400, "invalid_request_error", "images_not_supported")
+            assertEquals(0, fixture.backend.generateCalls)
+            assertEquals(emptyList(), fixture.backend.loadCalls)
+        }
+    }
+
+    @Test
     fun `image request to a vision model is answered with the images`() = ApiFixture().run {
         val image = pngBytes()
         val body = client.post("/v1/chat/completions") {

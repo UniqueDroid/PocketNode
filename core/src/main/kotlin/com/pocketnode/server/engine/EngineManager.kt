@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
@@ -134,6 +135,13 @@ class EngineManager(
                 var firstTokenAt = 0L
                 backend.generate(request)
                     .withLimits(if (backend.enforcesMaxTokens) null else request.maxTokens, request.stop)
+                    .catch { e ->
+                        // The backend found at run time that the loaded model cannot read images after all.
+                        if (e is EngineException.ImagesNotSupported && model.vision) {
+                            mutableState.update { state -> state.copy(loaded = state.loaded?.takeIf { it.id == model.id }?.copy(vision = false) ?: state.loaded) }
+                        }
+                        throw e
+                    }
                     .collect { event ->
                         abortWith?.let { throw it }
                     when (event) {

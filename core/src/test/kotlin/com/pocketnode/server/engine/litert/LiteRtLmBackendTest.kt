@@ -55,6 +55,8 @@ private class FakeRuntime(
     @Volatile var failSend: Throwable? = null,
     /** Thrown before any output by a send to a conversation that already holds a turn (the engine refusing reuse). */
     @Volatile var failContinuedSend: Throwable? = null,
+    /** Thrown by every send before any output (e.g. an engine error about images). */
+    @Volatile var failBeforeOutput: Throwable? = null,
     /** Every reply carries channel content (reasoning) before its text, like a template that thinks by default. */
     @Volatile var channelContent: Boolean = false,
     /** Loads with any engine option fail (a stale profile, an option the model no longer supports). */
@@ -167,6 +169,7 @@ private class FakeConversation(val session: FakeSession, val plan: ConversationP
         sentImages += images
         toolChoices += toolChoice
         if (sent.size > 1) runtime.failContinuedSend?.let { throw it }
+        runtime.failBeforeOutput?.let { throw it }
         val reject = plan.tools.isNotEmpty() && session.rejected < runtime.rejectTools
         if (reject && !runtime.rejectAfterText) {
             session.rejected++
@@ -536,6 +539,46 @@ class LiteRtLmBackendTest {
         assertTrue(runtime.sessions.single().plans.isEmpty())
         // Text still works.
         assertEquals(Done(FinishReason.STOP, Usage(7, 2)), backend.generate(request).toList().last())
+    }
+
+    @Test
+    fun `a text follow-up whose history holds an image is refused by a text session`() = runTest {
+        val runtime = FakeRuntime(vision = false)
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        assertFailsWith<EngineException.ImagesNotSupported> {
+            backend.generate(
+                imageTurn(ChatMessage(Role.USER, "What?", images = listOf(cat)), ChatMessage(Role.ASSISTANT, "A cat."), ChatMessage(Role.USER, "Sure?")),
+            ).toList()
+        }
+        assertTrue(runtime.sessions.single().plans.isEmpty())
+    }
+
+    @Test
+    fun `a vision executor failure at run time makes the session text-only`() = runTest {
+        val runtime = FakeRuntime(vision = true)
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        // What RealConversation throws for "Vision executor ..." (it does not know the model id).
+        runtime.failBeforeOutput = EngineException.ImagesNotSupported(null)
+        val error = assertFailsWith<EngineException.ImagesNotSupported> {
+            backend.generate(imageTurn(ChatMessage(Role.USER, "What?", images = listOf(cat)))).toList()
+        }
+        assertEquals("gemma", error.modelId)
+        runtime.failBeforeOutput = null
+        val warnings = logs.filter { it.first == ServerLog.Level.WARN }
+        assertEquals(1, warnings.size, warnings.toString())
+        assertTrue("gemma" in warnings.single().second && "text-only" in warnings.single().second, warnings.toString())
+        // Later image requests are refused at once, without a conversation and without another warning.
+        val conversations = runtime.sessions.single().conversations.size
+        assertEquals("gemma", assertFailsWith<EngineException.ImagesNotSupported> {
+            backend.generate(imageTurn(ChatMessage(Role.USER, "And?", images = listOf(cat)))).toList()
+        }.modelId)
+        assertEquals(conversations, runtime.sessions.single().conversations.size)
+        assertEquals(1, logs.count { it.first == ServerLog.Level.WARN })
+        // Text still works; a new load tries vision again.
+        assertEquals(Done(FinishReason.STOP, Usage(7, 2)), backend.generate(request).toList().last())
+        assertEquals(true, backend.load(model, Accelerator.GPU, 4).vision)
     }
 
     @Test

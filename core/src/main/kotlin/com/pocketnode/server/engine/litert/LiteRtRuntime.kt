@@ -302,7 +302,7 @@ internal fun imageErrorOf(message: String?, cause: Throwable? = null): EngineExc
     if (message.isNullOrEmpty()) return null
     return when {
         IMAGE_UNREADABLE.any { it in message } -> EngineException.ImageUnreadable(cause)
-        "Vision executor" in message -> EngineException.ImagesNotSupported(null)
+        "Vision executor" in message -> EngineException.ImagesNotSupported(null, cause)
         else -> null
     }
 }

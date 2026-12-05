@@ -446,6 +446,33 @@ class LiteRtRealModelTest {
     }
 
     @Test
+    fun `an image in the history of a new conversation is read`() = runBlocking {
+        assumeTrue(vision, "the model has no vision")
+        val png = ImageInput.of(screenshot("Invoice number: RE-2026-04711"), "image/png")
+        val question = ChatMessage(Role.USER, "What is the invoice number in this image? Answer with the number only.", images = listOf(png))
+        fun turn(vararg messages: ChatMessage) = ask(*messages, maxTokens = 32, sampling = Sampling(topK = 1))
+        val first = backend.generate(turn(question)).toList()
+        // Without reuse the follow-up opens a new conversation: the image goes in with the replayed history.
+        reuse = false
+        logLines.clear()
+        val start = System.nanoTime()
+        val follow = try {
+            backend.generate(
+                turn(question, ChatMessage(Role.ASSISTANT, first.text()), ChatMessage(Role.USER, "Which year is part of that number? Answer with the year only.")),
+            ).toList()
+        } finally {
+            reuse = true
+        }
+        val ms = (System.nanoTime() - start) / 1_000_000
+        val usage = (follow.last() as GenerationEvent.Done).usage
+        println("Image in a new conversation's history: '${follow.text()}' $usage in $ms ms log=${logLines.filter { "onversation" in it }}")
+        assertTrue(logLines.any { "Conversation started fresh (reuse switched off)" in it }, logLines.toString())
+        assertTrue("2026" in follow.text(), follow.text())
+        // The image's tokens were read again with the history.
+        assertTrue((usage?.promptTokens ?: 0) > 250 && usage?.reusedTokens == 0, "$usage")
+    }
+
+    @Test
     fun `a damaged image is unsupported_image`() = runBlocking {
         assumeTrue(vision, "the model has no vision")
         // Valid PNG magic bytes (so the API layer lets it through), then cut off: only the engine's decoder notices.

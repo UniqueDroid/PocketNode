@@ -763,6 +763,35 @@ class EngineManagerTest {
     }
 
     @Test
+    fun `a vision failure at run time marks the loaded model text-only`() = runTest {
+        val fake = FakeBackend(vision = true)
+        val backend = object : InferenceBackend by fake {
+            override fun generate(request: GenerationRequest) =
+                if (request.messages.any { it.images.isNotEmpty() }) kotlinx.coroutines.flow.flow<GenerationEvent> { throw EngineException.ImagesNotSupported("m1") }
+                else fake.generate(request)
+        }
+        val manager = EngineManager(backend, catalog)
+        assertFailsWith<EngineException.ImagesNotSupported> { manager.generate("m1", imageRequest).toList() }
+        assertEquals(false, manager.state.value.loaded?.vision)
+        assertEquals(ModelCapabilities(vision = false), manager.capabilities(catalog.find("m1")!!))
+        assertIs<EngineException.ImagesNotSupported>(manager.imageRejection("m1"))
+        // Text keeps working on the same load.
+        assertEquals(fullText, manager.generate("m1", request).text())
+        assertEquals(listOf("m1"), fake.loadCalls)
+    }
+
+    @Test
+    fun `a text follow-up whose history holds an image is an image request`() = runTest {
+        val backend = FakeBackend()
+        val manager = EngineManager(backend, catalog)
+        val followUp = GenerationRequest(
+            listOf(ChatMessage(Role.USER, "What?", images = listOf(image)), ChatMessage(Role.ASSISTANT, "No idea."), ChatMessage(Role.USER, "Sure?")),
+        )
+        assertFailsWith<EngineException.ImagesNotSupported> { manager.generate("m1", followUp).toList() }
+        assertEquals(emptyList(), backend.loadCalls)
+    }
+
+    @Test
     fun `the loaded model's actual vision wins over its file`() = runTest {
         // The file says vision, but the vision backend failed to start: the model was loaded text-only.
         val fake = FakeBackend(vision = true)
