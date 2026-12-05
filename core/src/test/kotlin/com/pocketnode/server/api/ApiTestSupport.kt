@@ -41,7 +41,8 @@ const val CHAT_BODY = """{"model":"m1","messages":[{"role":"user","content":"Hi"
  * [ApiKeyStore] holding one key whose secret is [TEST_KEY].
  */
 class ApiFixture(
-    val backend: FakeBackend = FakeBackend(),
+    /** Sees images by default, so image requests get through; pass `FakeBackend()` for a text-only engine. */
+    val backend: FakeBackend = FakeBackend(vision = true),
     config: EngineConfig = EngineConfig(),
     gate: AdmissionGate = AdmissionGate.Open,
     authDisabled: Boolean = false,

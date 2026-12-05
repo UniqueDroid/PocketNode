@@ -13,8 +13,14 @@ enum class ModelSource { APP, FOLDER }
 /** An installed model file. [id] is the name under which clients address the model; [source] says where it lives. */
 data class ModelFile(val id: String, val path: String, val sizeBytes: Long, val source: ModelSource = ModelSource.APP)
 
-/** Result of a load. [accelerator] is the accelerator actually in use. */
-data class LoadedModel(val id: String, val accelerator: Accelerator, val contextTokens: Int)
+/**
+ * Result of a load. [accelerator] is the accelerator actually in use. [vision]: the model reads images with this load
+ * (false for a model without a vision encoder, and for one whose vision backend failed to start).
+ */
+data class LoadedModel(val id: String, val accelerator: Accelerator, val contextTokens: Int, val vision: Boolean = false)
+
+/** What a model file can do beyond text. [vision]: it has a vision encoder and can read images. */
+data class ModelCapabilities(val vision: Boolean = false)
 
 enum class Role { SYSTEM, USER, ASSISTANT, TOOL }
 

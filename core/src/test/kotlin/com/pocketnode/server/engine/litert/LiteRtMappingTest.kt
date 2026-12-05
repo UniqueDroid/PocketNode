@@ -2,6 +2,7 @@ package com.pocketnode.server.engine.litert
 
 import com.pocketnode.server.engine.ChatMessage
 import com.pocketnode.server.engine.GenerationRequest
+import com.pocketnode.server.engine.ImageInput
 import com.pocketnode.server.engine.Role
 import com.pocketnode.server.engine.Sampling
 import com.pocketnode.server.engine.ToolCall
@@ -402,5 +403,35 @@ class LiteRtMappingTest {
         assertFalse(isToolRejectionMessage("Failed to parse model file"))
         assertFalse(isToolRejectionMessage("tools must be an array."))
         assertFalse(isToolRejectionMessage("Tool name is required."))
+    }
+
+    @Test
+    fun `images become hashes in the specs and bytes in the plan`() {
+        val cat = ImageInput.of(byteArrayOf(1, 2, 3), "image/png")
+        val dog = ImageInput.of(byteArrayOf(4, 5, 6), "image/jpeg")
+        val plan = GenerationRequest(
+            listOf(
+                ChatMessage(Role.USER, "What is this?", images = listOf(cat)),
+                assistant("A cat."),
+                ChatMessage(Role.USER, "And this?", images = listOf(dog, cat)),
+            ),
+        ).toConversationPlan { 7 }
+        assertEquals(
+            listOf(
+                LiteRtMessageSpec(LiteRtMessageSpec.Kind.USER, "What is this?", imageHashes = listOf(cat.sha256)),
+                LiteRtMessageSpec(LiteRtMessageSpec.Kind.MODEL, "A cat."),
+            ),
+            plan.history,
+        )
+        assertEquals(LastMessage.User("And this?", listOf(dog.sha256, cat.sha256)), plan.last)
+        assertEquals(
+            LiteRtMessageSpec(LiteRtMessageSpec.Kind.USER, "And this?", imageHashes = listOf(dog.sha256, cat.sha256)),
+            plan.last.toMessageSpec(),
+        )
+        // The bytes live in the plan only (one entry per distinct image), never in the specs a kept conversation stores.
+        assertEquals(setOf(cat.sha256, dog.sha256), plan.images.keys)
+        assertTrue(plan.images.getValue(cat.sha256).bytes.contentEquals(cat.bytes))
+        // A request without images has none.
+        assertTrue(GenerationRequest(listOf(user("Hi"))).toConversationPlan().images.isEmpty())
     }
 }

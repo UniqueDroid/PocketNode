@@ -22,6 +22,7 @@ import com.pocketnode.server.api.ServerLog
 import com.pocketnode.server.engine.Accelerator
 import com.pocketnode.server.engine.EngineException
 import com.pocketnode.server.engine.EngineOptions
+import com.pocketnode.server.engine.ImageInput
 import com.pocketnode.server.engine.ToolCall
 import com.pocketnode.server.engine.ToolChoiceSpec
 import com.pocketnode.server.engine.ToolSpec
@@ -36,6 +37,8 @@ interface LiteRtRuntime {
     /**
      * Loads the model. Blocks and throws on errors. [npuLibraryDir] is the directory with the vendor's NPU libraries.
      * [log] receives problems the session notices on its own. [options] apply to this engine only.
+     * [vision] also starts the vision backend (only for models whose file has a vision encoder, see [hasVision]), so
+     * the session's conversations can take images.
      */
     fun open(
         modelPath: String,
@@ -46,7 +49,11 @@ interface LiteRtRuntime {
         npuLibraryDir: String? = null,
         log: ServerLog = ServerLog.Stderr,
         options: EngineOptions = EngineOptions(),
+        vision: Boolean = false,
     ): LiteRtSession
+
+    /** Whether the model file has a vision encoder. Reads the file; throws if it cannot be read. */
+    fun hasVision(modelPath: String): Boolean = false
 }
 
 /** What a session produces: text chunks and, at most once per generation, the model's tool calls. */
@@ -81,12 +88,19 @@ interface LiteRtConversation : AutoCloseable {
     fun tokenCount(): Int?
 
     /**
-     * Cold flow of text chunks and tool calls for [message]. [toolChoice] is passed only when not `null`.
+     * Cold flow of text chunks and tool calls for [message]; [images] holds the bytes of its images by SHA-256.
+     * [toolChoice] is passed only when not `null`.
      * After the last output [onDone] is called with the tokens read for this message and the tokens generated
      * (`null` if unknown). Cancellation stops the generation in the engine; the conversation stays open,
-     * the caller closes it. Throws [ToolsRejectedException] if the engine rejects the conversation's tools.
+     * the caller closes it. Throws [ToolsRejectedException] if the engine rejects the conversation's tools, and the
+     * exceptions of [imageErrorOf] for images the engine cannot use.
      */
-    fun send(message: LiteRtMessageSpec, toolChoice: ToolChoiceSpec?, onDone: (promptTokens: Int?, completionTokens: Int?) -> Unit): Flow<SessionOutput>
+    fun send(
+        message: LiteRtMessageSpec,
+        toolChoice: ToolChoiceSpec?,
+        images: Map<String, ImageInput>,
+        onDone: (promptTokens: Int?, completionTokens: Int?) -> Unit,
+    ): Flow<SessionOutput>
 }
 
 @OptIn(ExperimentalApi::class)
@@ -100,6 +114,7 @@ object RealLiteRtRuntime : LiteRtRuntime {
         npuLibraryDir: String?,
         log: ServerLog,
         options: EngineOptions,
+        vision: Boolean,
     ): LiteRtSession {
         // Without this switch the engine reports no token counts (checked with 0.20.0).
         ExperimentalFlags.enableBenchmark = true
@@ -111,10 +126,17 @@ object RealLiteRtRuntime : LiteRtRuntime {
             )
         }
         val modelContext = runCatching { ModelInfo.from(modelPath).use { it.maxContextTokens() } }.getOrDefault(0)
+        // The vision encoder runs on the same accelerator as the model; NPU models use the CPU for it.
+        val visionBackend = if (!vision) null else when (accelerator) {
+            Accelerator.GPU -> Backend.GPU()
+            Accelerator.CPU, Accelerator.NPU -> Backend.CPU(threadCount = cpuThreads)
+        }
         val engine = Engine(
             EngineConfig(
                 modelPath = modelPath,
                 backend = backend,
+                visionBackend = visionBackend,
+                maxNumImages = if (vision) MAX_IMAGES_PER_CONVERSATION else null,
                 maxNumTokens = maxTokens,
                 cacheDir = cacheDir,
                 // Off means "not set" (library default), exactly as before the option existed.
@@ -134,7 +156,15 @@ object RealLiteRtRuntime : LiteRtRuntime {
         val context = if (maxTokens != null && modelContext > 0) minOf(maxTokens, modelContext) else maxTokens ?: modelContext
         return RealSession(engine, context, log)
     }
+
+    override fun hasVision(modelPath: String): Boolean = ModelInfo.from(modelPath).use { it.inputModalities().vision }
 }
+
+/**
+ * At most this many images per request (the API's limit, history included). A kept conversation only ever continues a
+ * request with the same history, so a conversation never holds more.
+ */
+private const val MAX_IMAGES_PER_CONVERSATION = 4
 
 // Token counts are only available through the experimental benchmark API.
 @OptIn(ExperimentalApi::class)
@@ -152,7 +182,7 @@ private class RealSession(
             engine.createConversation(
                 ConversationConfig(
                     systemInstruction = plan.systemInstruction?.let { Contents.of(it) },
-                    initialMessages = plan.history.map { it.toLiteRt() },
+                    initialMessages = plan.history.map { it.toLiteRt(plan.images) },
                     tools = plan.tools.map { tool(ClientTool(it, log)) },
                     samplerConfig = plan.sampler.let { SamplerConfig(it.topK, it.topP, it.temperature, it.seed) },
                     // The client executes tools; the engine must hand the calls back instead of running them.
@@ -162,6 +192,7 @@ private class RealSession(
             )
         } catch (e: LiteRtLmJniException) {
             if (withTools && isToolRejectionMessage(e.message)) throw ToolsRejectedException(e.message.orEmpty(), e)
+            imageErrorOf(e.message, e)?.let { throw it }
             throw e
         }
         return RealConversation(conversation, withTools, contextTokens, onClose = { open -= it }).also { open += it }
@@ -186,9 +217,14 @@ private class RealConversation(
 
     override fun tokenCount(): Int? = runCatching { conversation.getTokenCount() }.getOrNull()?.takeIf { it >= 0 }
 
-    override fun send(message: LiteRtMessageSpec, toolChoice: ToolChoiceSpec?, onDone: (Int?, Int?) -> Unit): Flow<SessionOutput> = flow {
+    override fun send(
+        message: LiteRtMessageSpec,
+        toolChoice: ToolChoiceSpec?,
+        images: Map<String, ImageInput>,
+        onDone: (Int?, Int?) -> Unit,
+    ): Flow<SessionOutput> = flow {
         try {
-            val sent = message.toLiteRt()
+            val sent = message.toLiteRt(images)
             // Without tools the engine's default tool choice is used, exactly as before tool support.
             val messages = toolChoice?.let { conversation.sendMessageAsync(sent, toolChoice = it.toLiteRt()) }
                 ?: conversation.sendMessageAsync(sent)
@@ -217,6 +253,7 @@ private class RealConversation(
                 throw EngineException.ContextLengthExceeded(contextTokens)
             }
             if (withTools && isToolRejectionMessage(e.message)) throw ToolsRejectedException(e.message.orEmpty(), e)
+            imageErrorOf(e.message, e)?.let { throw it }
             throw e
         }
     }
@@ -253,9 +290,39 @@ internal fun <T> withFlagSet(flag: GlobalFlag, enabled: Boolean, block: () -> T)
 @OptIn(ExperimentalApi::class)
 private val YNNPACK_FLAG = GlobalFlag(read = { ExperimentalFlags.enableYnnpack }, write = { ExperimentalFlags.enableYnnpack = it })
 
-/** Translates the pure message description into a LiteRT-LM message. */
-internal fun LiteRtMessageSpec.toLiteRt(): Message = when (kind) {
-    LiteRtMessageSpec.Kind.USER -> Message.user(text)
+/**
+ * The client-facing error for a LiteRT-LM 0.20.0 error about images, `null` for anything else (strings in
+ * liblitertlm_jni.so). Matched narrowly, so that unknown native errors stay internal errors:
+ * - the image decoder (stb) failed: `Failed to decode image. Reason: …`, `Failed to load image data from item.`,
+ *   `Image format not supported` → [EngineException.ImageUnreadable] (400 `unsupported_image`);
+ * - the session has no vision executor: `Vision executor should not be null …`, `Vision executor is not available for
+ *   image input…` → [EngineException.ImagesNotSupported].
+ */
+internal fun imageErrorOf(message: String?, cause: Throwable? = null): EngineException? {
+    if (message.isNullOrEmpty()) return null
+    return when {
+        IMAGE_UNREADABLE.any { it in message } -> EngineException.ImageUnreadable(cause)
+        "Vision executor" in message -> EngineException.ImagesNotSupported(null)
+        else -> null
+    }
+}
+
+private val IMAGE_UNREADABLE = listOf("Failed to decode image", "Failed to load image data", "Image format not supported")
+
+/**
+ * Translates the pure message description into a LiteRT-LM message. A user message's images go first, in order, as
+ * image bytes from [images] (by SHA-256), then its text; a missing image is a bug and throws.
+ */
+internal fun LiteRtMessageSpec.toLiteRt(images: Map<String, ImageInput> = emptyMap()): Message = when (kind) {
+    LiteRtMessageSpec.Kind.USER ->
+        if (imageHashes.isEmpty()) {
+            Message.user(text)
+        } else {
+            val parts = imageHashes.map { hash ->
+                Content.ImageBytes(checkNotNull(images[hash]) { "The bytes of image $hash are missing" }.bytes)
+            }
+            Message.user(Contents.of(if (text.isEmpty()) parts else parts + Content.Text(text)))
+        }
     LiteRtMessageSpec.Kind.SYSTEM -> Message.system(text)
     LiteRtMessageSpec.Kind.MODEL ->
         if (toolCalls.isEmpty()) {

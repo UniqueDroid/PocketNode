@@ -123,7 +123,12 @@ class EngineManager(
             try {
                 abortWith = null
                 mutableState.update { it.copy(running = true) }
+                val hasImages = request.messages.any { it.images.isNotEmpty() }
+                // Before loading: a model switch for a request the target model cannot read would be wasted.
+                if (hasImages) imageRejection(modelId)?.let { throw it }
                 val model = ensureLoaded(modelId)
+                // The load may have ended up without vision (its vision backend failed to start).
+                if (hasImages && !model.vision) throw EngineException.ImagesNotSupported(model.id)
                 emit(GenerationEvent.Started(model))
                 var tokens = 0
                 var firstTokenAt = 0L
@@ -156,6 +161,28 @@ class EngineManager(
      */
     fun admissionCheck(): EngineException? =
         rejection() ?: EngineException.QueueFull(config.queueRetryAfterSeconds).takeIf { admitted.get() >= 1 + config.maxWaiting }
+
+    /**
+     * [EngineException.ImagesNotSupported] if the model an image request for [modelId] would run on cannot read images,
+     * else `null`. The target is resolved as [generate] does (the requested id, else the loaded or last good model, else
+     * the first installed one), without loading anything, so a text model is refused before downloads or a model switch.
+     * An unknown or missing target gives `null`: [generate] reports it as before.
+     * May read a model file (see [InferenceBackend.capabilities]); [generate] checks again under the engine lock.
+     */
+    fun imageRejection(modelId: String?): EngineException? {
+        val target = targetId(modelId) ?: return null
+        val file = catalog.find(target) ?: return null
+        return EngineException.ImagesNotSupported(target).takeUnless { capabilities(file).vision }
+    }
+
+    /**
+     * What [file]'s model can do. For the loaded model this is what its load achieved (vision may have failed to start);
+     * for any other model what its file says.
+     */
+    fun capabilities(file: ModelFile): ModelCapabilities {
+        val loaded = mutableState.value.loaded
+        return if (loaded != null && loaded.id == file.id) ModelCapabilities(vision = loaded.vision) else backend.capabilities(file)
+    }
 
     /** Reason to reject a request: first a running measurement, then the [gate]. */
     private fun rejection(): EngineException? =
@@ -232,13 +259,18 @@ class EngineManager(
         mutableState.update { it.copy(lastTokensPerSecond = perSecond) }
     }
 
+    /**
+     * The model a request for [modelId] runs on: the requested id, else the loaded model, else the last good one,
+     * else the first installed one; `null` if there is none.
+     */
+    private fun targetId(modelId: String?): String? = modelId
+        ?: mutableState.value.loaded?.id
+        ?: lastGoodModel?.takeIf { catalog.find(it) != null }
+        ?: catalog.list().firstOrNull()?.id
+
     private suspend fun ensureLoaded(modelId: String?): LoadedModel {
         val loaded = mutableState.value.loaded
-        val target = modelId
-            ?: loaded?.id
-            ?: lastGoodModel?.takeIf { catalog.find(it) != null }
-            ?: catalog.list().firstOrNull()?.id
-            ?: throw EngineException.NoModelAvailable()
+        val target = targetId(modelId) ?: throw EngineException.NoModelAvailable()
         if (loaded != null && loaded.id == target) return loaded
         val file = catalog.find(target) ?: throw EngineException.ModelNotFound(target)
         if (loaded != null && !config.autoSwitch) throw EngineException.ModelNotLoaded(target)

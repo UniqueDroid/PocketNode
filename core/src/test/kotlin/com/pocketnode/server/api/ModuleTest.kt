@@ -107,6 +107,14 @@ class ModuleTest {
     }
 
     @Test
+    fun `models list shows vision capability`() = ApiFixture(backend = FakeBackend(vision = true, textOnlyModels = setOf("m2"))).run {
+        val data = client.get("/v1/models") { auth() }.json().getValue("data").jsonArray.map { it.jsonObject }
+        assertEquals(listOf("vision"), data[0].getValue("capabilities").jsonArray.map { it.jsonPrimitive.content })
+        // Omitted, not empty, for a model without vision.
+        assertFalse("capabilities" in data[1], data[1].toString())
+    }
+
+    @Test
     fun `auth accepts lowercase scheme and extra spaces`() = ApiFixture().run {
         val response = client.get("/v1/models") { header(HttpHeaders.Authorization, "bearer   $TEST_KEY") }
         assertEquals(200, response.status.value)
@@ -778,6 +786,34 @@ class ModuleTest {
             assertEquals(0, fetches.get())
             assertEquals("error", fixture.requests.recent().single().outcome)
         }
+    }
+
+    @Test
+    fun `image request to a text model is refused before any download or load`() {
+        val fetches = AtomicInteger()
+        val fixture = ApiFixture(backend = FakeBackend(), imageFetcher = { _, _, _, _ -> fetches.incrementAndGet(); pngBytes() })
+        fixture.run {
+            val message = client.post("/v1/chat/completions") {
+                chat("""{"model":"m2","messages":[{"role":"user","content":[${imagePart("http://example.org/a.png")}]}]}""")
+            }.assertError(400, "invalid_request_error", "images_not_supported")
+            assertEquals("This model cannot read images", message)
+            assertEquals(0, fetches.get())
+            assertEquals(emptyList(), fixture.backend.loadCalls)
+            assertEquals("error", fixture.requests.recent().single().outcome)
+            assertEquals("m2", fixture.requests.recent().single().model)
+            // Text requests to the same model still work.
+            assertEquals(200, client.post("/v1/chat/completions") { chat() }.status.value)
+        }
+    }
+
+    @Test
+    fun `image request to a vision model is answered with the images`() = ApiFixture().run {
+        val image = pngBytes()
+        val body = client.post("/v1/chat/completions") {
+            chat("""{"model":"m1","messages":[{"role":"user","content":[{"type":"text","text":"Hi"},${imagePart(dataUrl(image))}]}]}""")
+        }.json()
+        val content = body.getValue("choices").jsonArray.single().jsonObject.getValue("message").jsonObject.getValue("content").jsonPrimitive.content
+        assertTrue(content.startsWith("[images: 1 ${sha256(image).take(8)}] "), content)
     }
 
     @Test

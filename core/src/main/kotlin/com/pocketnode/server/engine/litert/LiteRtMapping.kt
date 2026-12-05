@@ -2,6 +2,7 @@ package com.pocketnode.server.engine.litert
 
 import com.pocketnode.server.engine.ChatMessage
 import com.pocketnode.server.engine.GenerationRequest
+import com.pocketnode.server.engine.ImageInput
 import com.pocketnode.server.engine.Role
 import com.pocketnode.server.engine.ToolCall
 import com.pocketnode.server.engine.ToolChoiceSpec
@@ -40,6 +41,11 @@ data class ConversationPlan(
      * Never [ToolChoiceSpec.None]: that choice is planned as "no tools".
      */
     val toolChoice: ToolChoiceSpec? = null,
+    /**
+     * The bytes of every image of the request, by SHA-256. Messages refer to images by hash only, so what a kept
+     * conversation stores holds no image bytes; the bytes live as long as this plan (one request).
+     */
+    val images: Map<String, ImageInput> = emptyMap(),
 ) {
     /** The same conversation without tools and with a new [seed], used when the engine rejects the tools. */
     fun withoutTools(seed: Int): ConversationPlan =
@@ -60,7 +66,8 @@ data class SamplerValues(
 
 /** The message that starts the generation. */
 sealed interface LastMessage {
-    data class User(val text: String) : LastMessage
+    /** [imageHashes]: the message's images (SHA-256, client order), sent before [text]; bytes in [ConversationPlan.images]. */
+    data class User(val text: String, val imageHashes: List<String> = emptyList()) : LastMessage
 
     /** The results of the calls of the last assistant message (several for parallel calls), in client order. */
     data class ToolResults(val results: List<ClientToolResult>) : LastMessage
@@ -77,6 +84,8 @@ data class LiteRtMessageSpec(
     val toolCalls: List<LiteRtToolCallSpec> = emptyList(),
     /** Only on [Kind.TOOL]: all results of one run of consecutive tool messages. */
     val toolResponses: List<LiteRtToolResponseSpec> = emptyList(),
+    /** Only on [Kind.USER]: SHA-256 of each image, in client order; they go before [text]. Bytes in [ConversationPlan.images]. */
+    val imageHashes: List<String> = emptyList(),
 ) {
     enum class Kind { USER, MODEL, SYSTEM, TOOL }
 }
@@ -112,7 +121,7 @@ fun GenerationRequest.toConversationPlan(
     // The last message is the trailing run of tool results, or the last user message.
     val trailingTools = if (last.role == Role.TOOL) messages.takeLastWhile { it.role == Role.TOOL } else emptyList()
     val lastMessage = if (trailingTools.isEmpty()) {
-        LastMessage.User(last.text)
+        LastMessage.User(last.text, last.images.map { it.sha256 })
     } else {
         LastMessage.ToolResults(
             trailingTools.map {
@@ -142,6 +151,7 @@ fun GenerationRequest.toConversationPlan(
         maxOutputTokens = maxTokens,
         tools = offered,
         toolChoice = if (offered.isEmpty()) null else toolChoice,
+        images = messages.flatMap { it.images }.associateBy { it.sha256 },
     )
 }
 
@@ -160,7 +170,7 @@ private fun List<ChatMessage>.toMessageSpecs(onWarning: (String) -> Unit): List<
         }
         flushResults()
         specs += when (message.role) {
-            Role.USER -> LiteRtMessageSpec(LiteRtMessageSpec.Kind.USER, message.text)
+            Role.USER -> LiteRtMessageSpec(LiteRtMessageSpec.Kind.USER, message.text, imageHashes = message.images.map { it.sha256 })
             Role.SYSTEM -> LiteRtMessageSpec(LiteRtMessageSpec.Kind.SYSTEM, message.text)
             else -> LiteRtMessageSpec(
                 LiteRtMessageSpec.Kind.MODEL,
@@ -174,7 +184,7 @@ private fun List<ChatMessage>.toMessageSpecs(onWarning: (String) -> Unit): List<
 }
 
 fun LastMessage.toMessageSpec(): LiteRtMessageSpec = when (this) {
-    is LastMessage.User -> LiteRtMessageSpec(LiteRtMessageSpec.Kind.USER, text)
+    is LastMessage.User -> LiteRtMessageSpec(LiteRtMessageSpec.Kind.USER, text, imageHashes = imageHashes)
     is LastMessage.ToolResults -> toolResultsSpec(results)
 }
 

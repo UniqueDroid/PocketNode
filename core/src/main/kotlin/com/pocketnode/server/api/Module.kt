@@ -11,6 +11,7 @@ import com.pocketnode.server.admin.adminRoutes
 import com.pocketnode.server.engine.EngineManager
 import com.pocketnode.server.engine.FinishReason
 import com.pocketnode.server.engine.GenerationEvent
+import com.pocketnode.server.engine.ModelCapabilities
 import com.pocketnode.server.engine.ModelCatalog
 import com.pocketnode.server.engine.Role
 import com.pocketnode.server.engine.ToolCall
@@ -38,6 +39,8 @@ import io.ktor.utils.io.exhausted
 import io.ktor.utils.io.readFully
 import io.ktor.utils.io.readRemaining
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onEach
@@ -134,7 +137,10 @@ fun Application.pocketNodeModule(deps: ApiDeps) {
                 },
             )
             get("/models") {
-                val models = deps.catalog.list().map { ModelItem(id = it.id) }
+                // Reading a model file's capabilities the first time touches the file.
+                val models = withContext(Dispatchers.IO) {
+                    deps.catalog.list().map { ModelItem(id = it.id, capabilities = deps.engine.capabilities(it).toWire()) }
+                }
                 call.respondJson(ApiJson.encodeToString(ModelList(data = models)))
             }
             post("/chat/completions") {
@@ -170,6 +176,9 @@ private suspend fun ApplicationCall.respondHealth(deps: ApiDeps) {
         ),
     )
 }
+
+/** `["vision"]` for a model that reads images, `null` (field omitted) for a text model. */
+internal fun ModelCapabilities.toWire(): List<String>? = if (vision) listOf("vision") else null
 
 internal fun nowSeconds(): Long = System.currentTimeMillis() / 1000
 
@@ -261,19 +270,26 @@ private suspend fun ApplicationCall.respondChatCompletion(deps: ApiDeps, complet
     val input = deps.chatBodies.withBody(request.contentLength()) {
         parseChatBody(readLimitedBytes(MAX_CHAT_BODY_BYTES)) { progress.requestedModel = it }
     }
+    // Copied out so that nothing after the images are resolved holds `input` (and the image data in it).
     val modelId = input.modelId
-    // A request the engine would turn away anyway (too hot, measuring, queue full) downloads nothing first.
-    if (input.parsed.imageCount > 0) deps.engine.admissionCheck()?.let { throw it }
+    val stream = input.stream
+    val includeUsage = input.includeUsage
+    if (input.parsed.imageCount > 0) {
+        // A model that cannot read images is refused before any download, queue place or model switch.
+        withContext(Dispatchers.IO) { deps.engine.imageRejection(modelId) }?.let { throw it }
+        // A request the engine would turn away anyway (too hot, measuring, queue full) downloads nothing first.
+        deps.engine.admissionCheck()?.let { throw it }
+    }
     // Images are decoded and downloaded here, before the engine queue: a slow link never holds the engine.
     val generation = ImageResolver(deps.imageFetcher, deps.internetAccess).resolve(input.parsed)
     progress.followUp = generation.messages.any { it.role == Role.ASSISTANT }
     val events = progress.track(deps.engine.generate(modelId, generation))
 
-    if (input.stream) {
+    if (stream) {
         respondChatStream(
             events = events,
             completionId = completionId,
-            includeUsage = input.includeUsage,
+            includeUsage = includeUsage,
             writeTimeoutMs = deps.streamWriteTimeoutMs,
             log = deps.log,
         )

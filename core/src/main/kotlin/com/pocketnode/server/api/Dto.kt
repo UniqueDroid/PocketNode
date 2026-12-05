@@ -175,6 +175,8 @@ data class ModelItem(
     val `object`: String = "model",
     val created: Long = 0,
     @SerialName("owned_by") val ownedBy: String = "pocketnode",
+    /** Non-standard: `["vision"]` for a model that reads images; omitted otherwise. Clients that do not know it ignore it. */
+    @SerialName("capabilities") val capabilities: List<String>? = null,
 )
 
 @Serializable

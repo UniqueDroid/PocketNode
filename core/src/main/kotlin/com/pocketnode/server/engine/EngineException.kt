@@ -36,4 +36,8 @@ sealed class EngineException(message: String, cause: Throwable? = null) : Except
     /** The request has images, but the model (or this backend) cannot read them. */
     class ImagesNotSupported(val modelId: String?) :
         EngineException("This model cannot read images")
+
+    /** The engine could not decode an image although its magic bytes looked right (damaged or unusual file). */
+    class ImageUnreadable(cause: Throwable? = null) :
+        EngineException("An image could not be read: it is damaged or in a form the model cannot decode", cause)
 }

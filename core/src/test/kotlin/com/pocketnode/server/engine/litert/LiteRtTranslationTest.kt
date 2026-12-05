@@ -7,6 +7,9 @@ import com.google.ai.edge.litertlm.ToolChoice
 import com.google.ai.edge.litertlm.ToolManager
 import com.google.ai.edge.litertlm.tool
 import com.pocketnode.server.api.ServerLog
+import com.pocketnode.server.api.toApiError
+import com.pocketnode.server.engine.EngineException
+import com.pocketnode.server.engine.ImageInput
 import com.pocketnode.server.engine.ToolChoiceSpec
 import com.pocketnode.server.engine.ToolSpec
 import kotlinx.serialization.json.Json
@@ -14,8 +17,12 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import com.google.ai.edge.litertlm.Role as LtRole
 import com.google.ai.edge.litertlm.ToolCall as LtToolCall
@@ -99,5 +106,47 @@ class LiteRtTranslationTest {
         assertTrue(Message.model(Contents.of(emptyList()), emptyList(), mapOf("thought" to "Hm")).hasChannelContent())
         assertFalse(Message.model(Contents.of("Hi"), emptyList(), mapOf("thought" to "")).hasChannelContent())
         assertFalse(Message.model("Hi").hasChannelContent())
+    }
+
+    @Test
+    fun `images map to ImageBytes before the text`() {
+        val a = ImageInput.of(byteArrayOf(1, 2, 3), "image/png")
+        val b = ImageInput.of(byteArrayOf(4, 5), "image/jpeg")
+        val images = mapOf(a.sha256 to a, b.sha256 to b)
+        val spec = LiteRtMessageSpec(LiteRtMessageSpec.Kind.USER, "What is this?", imageHashes = listOf(b.sha256, a.sha256))
+        val message = spec.toLiteRt(images)
+        assertEquals(LtRole.USER, message.role)
+        val contents = message.contents.contents
+        assertEquals(3, contents.size)
+        // The client's order, images first, then the text.
+        assertContentEquals(b.bytes, assertIs<Content.ImageBytes>(contents[0]).bytes)
+        assertContentEquals(a.bytes, assertIs<Content.ImageBytes>(contents[1]).bytes)
+        assertEquals("What is this?", assertIs<Content.Text>(contents[2]).text)
+        // An image without text sends no empty text part.
+        val imageOnly = LiteRtMessageSpec(LiteRtMessageSpec.Kind.USER, "", imageHashes = listOf(a.sha256)).toLiteRt(images)
+        assertEquals(1, imageOnly.contents.contents.size)
+        assertIs<Content.ImageBytes>(imageOnly.contents.contents.single())
+        // A message whose image bytes are missing is a bug: never sent without the image.
+        assertFailsWith<IllegalStateException> { spec.toLiteRt(emptyMap()) }
+        // Without images a user message is exactly what it was before.
+        assertEquals(listOf("Hi"), texts(LiteRtMessageSpec(LiteRtMessageSpec.Kind.USER, "Hi")))
+    }
+
+    @Test
+    fun `LiteRT image errors map to unsupported_image and images_not_supported`() {
+        val decode = assertIs<EngineException.ImageUnreadable>(imageErrorOf("INVALID_ARGUMENT: Failed to decode image. Reason: corrupt JPEG"))
+        assertEquals("unsupported_image", decode.toApiError().code)
+        assertEquals(400, decode.toApiError().status)
+        assertIs<EngineException.ImageUnreadable>(imageErrorOf("Image format not supported"))
+        assertIs<EngineException.ImageUnreadable>(imageErrorOf("Failed to load image data from item."))
+        val noVision = assertIs<EngineException.ImagesNotSupported>(
+            imageErrorOf("INVALID_ARGUMENT: Vision executor should not be null, please TryLoadingVisionExecutor() first."),
+        )
+        assertEquals("images_not_supported", noVision.toApiError().code)
+        assertIs<EngineException.ImagesNotSupported>(imageErrorOf("Vision executor is not available for image input."))
+        // Anything else stays what it was (500 or the existing mappings).
+        assertNull(imageErrorOf("Input token ids are too long."))
+        assertNull(imageErrorOf("INTERNAL: something broke"))
+        assertNull(imageErrorOf(null))
     }
 }

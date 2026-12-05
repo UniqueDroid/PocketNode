@@ -712,4 +712,73 @@ class EngineManagerTest {
     }
 
     private suspend fun awaitForever(): Nothing = kotlinx.coroutines.awaitCancellation()
+
+    private val image = ImageInput.of(byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10, 1), "image/png")
+    private val imageRequest = GenerationRequest(listOf(ChatMessage(Role.USER, "What is this?", images = listOf(image))))
+
+    @Test
+    fun `image request to a text model is refused before any load`() = runTest {
+        // m1 can read images, m2 cannot; m1 is loaded and m2 is the target of an automatic switch.
+        val backend = FakeBackend(vision = true, textOnlyModels = setOf("m2"))
+        val manager = EngineManager(backend, catalog)
+        manager.generate("m1", request).text()
+        assertEquals(true, manager.state.value.loaded?.vision)
+
+        assertIs<EngineException.ImagesNotSupported>(manager.imageRejection("m2"))
+        assertNull(manager.imageRejection("m1"))
+        // Without a model id the target is the loaded model.
+        assertNull(manager.imageRejection(null))
+        val error = assertFailsWith<EngineException.ImagesNotSupported> { manager.generate("m2", imageRequest).toList() }
+        assertEquals("m2", error.modelId)
+        assertEquals(listOf("m1"), backend.loadCalls)
+        assertEquals("m1", manager.state.value.loaded?.id)
+        assertEquals(1, backend.generateCalls)
+
+        // Nothing loaded: the target is the first catalog model, read from its file.
+        val textOnly = FakeBackend()
+        val idle = EngineManager(textOnly, catalog)
+        assertIs<EngineException.ImagesNotSupported>(idle.imageRejection(null))
+        assertFailsWith<EngineException.ImagesNotSupported> { idle.generate(null, imageRequest).toList() }
+        assertEquals(emptyList(), textOnly.loadCalls)
+        // Text requests to the text model are unaffected.
+        assertEquals(fullText, idle.generate(null, request).text())
+        // Unknown targets are left to generate, which reports them as before.
+        assertNull(idle.imageRejection("does-not-exist"))
+        assertNull(EngineManager(textOnly, InMemoryModelCatalog(emptyList())).imageRejection(null))
+    }
+
+    @Test
+    fun `image request to the loaded vision model reaches the backend with bytes`() = runTest {
+        val fake = FakeBackend(vision = true)
+        val seen = mutableListOf<GenerationRequest>()
+        val backend = object : InferenceBackend by fake {
+            override fun generate(request: GenerationRequest) = fake.generate(request.also { seen += it })
+        }
+        val manager = EngineManager(backend, catalog)
+        val text = manager.generate("m1", imageRequest).text()
+        assertEquals("[images: 1 ${image.sha256.take(8)}] $fullText", text)
+        val sent = seen.single().messages.single().images.single()
+        assertTrue(sent.bytes.contentEquals(image.bytes))
+        assertEquals(listOf("m1"), fake.loadCalls)
+    }
+
+    @Test
+    fun `the loaded model's actual vision wins over its file`() = runTest {
+        // The file says vision, but the vision backend failed to start: the model was loaded text-only.
+        val fake = FakeBackend(vision = true)
+        val backend = object : InferenceBackend by fake {
+            override suspend fun load(model: ModelFile, preferred: Accelerator, cpuThreads: Int, strict: Boolean, options: EngineOptions) =
+                fake.load(model, preferred, cpuThreads, strict, options).copy(vision = false)
+        }
+        val manager = EngineManager(backend, catalog)
+        assertNull(manager.imageRejection("m1"))
+        assertEquals(ModelCapabilities(vision = true), manager.capabilities(catalog.find("m1")!!))
+        manager.generate("m1", request).text()
+        assertIs<EngineException.ImagesNotSupported>(manager.imageRejection("m1"))
+        assertEquals(ModelCapabilities(vision = false), manager.capabilities(catalog.find("m1")!!))
+        assertEquals(ModelCapabilities(vision = true), manager.capabilities(catalog.find("m2")!!))
+        // Generation checks again with the loaded model, so the image never reaches a model that cannot read it.
+        assertFailsWith<EngineException.ImagesNotSupported> { manager.generate("m1", imageRequest).toList() }
+        assertEquals(1, fake.generateCalls)
+    }
 }

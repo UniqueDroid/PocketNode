@@ -23,6 +23,13 @@ class FakeBackend(
     val failOptions: (EngineOptions) -> Boolean = { false },
     /** Token delay for a model loaded with these options (any option on); replaces the per-accelerator delay. */
     val tokenDelayMsWithOptions: (Accelerator, EngineOptions) -> Long? = { _, _ -> null },
+    /**
+     * The models read images. A generation with images then starts with a token `[images: N <first 8 hex of each
+     * SHA-256>] ` (every image of the request, in order), so tests and the desktop run can see which images arrived.
+     */
+    val vision: Boolean = false,
+    /** Models that cannot read images even with [vision] on. */
+    val textOnlyModels: Set<String> = emptySet(),
 ) : InferenceBackend {
     override val name: String = "Fake"
 
@@ -80,8 +87,10 @@ class FakeBackend(
         check(accelerator !in failAccelerators) { "The CPU is intentionally broken in the FakeBackend too" }
         loadedAccelerator = accelerator
         loadedOptions = options
-        return LoadedModel(model.id, accelerator, contextTokens = 4096)
+        return LoadedModel(model.id, accelerator, contextTokens = 4096, vision = capabilities(model).vision)
     }
+
+    override fun capabilities(model: ModelFile): ModelCapabilities = ModelCapabilities(vision = vision && model.id !in textOnlyModels)
 
     override fun generate(request: GenerationRequest): Flow<GenerationEvent> = flow {
         generations.incrementAndGet()
@@ -94,6 +103,8 @@ class FakeBackend(
                 emit(GenerationEvent.Done(FinishReason.STOP, Usage(promptTokens(request), 1)))
                 return@flow
             }
+            val images = request.messages.flatMap { it.images }
+            if (images.isNotEmpty()) emit(GenerationEvent.Token("[images: ${images.size} ${images.joinToString(" ") { it.sha256.take(8) }}] "))
             val requested = requestedTool(request)
             if (requested != null) {
                 emit(GenerationEvent.ToolCalls(listOf(ToolCall(newToolCallId(), requested, "{}"))))

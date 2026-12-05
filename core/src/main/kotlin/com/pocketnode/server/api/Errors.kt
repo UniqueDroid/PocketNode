@@ -35,6 +35,7 @@ fun Throwable.toApiError(): ApiError = when (this) {
     is EngineException.Optimizing -> ApiError(503, SERVER_ERROR, "optimizing", message!!, retryAfterSeconds)
     is EngineException.ContextLengthExceeded -> ApiError(400, INVALID_REQUEST, "context_length_exceeded", message!!)
     is EngineException.ImagesNotSupported -> ApiError(400, INVALID_REQUEST, "images_not_supported", message!!)
+    is EngineException.ImageUnreadable -> ApiError(400, INVALID_REQUEST, "unsupported_image", message!!)
     is SerializationException, is BadRequestException ->
         ApiError(400, INVALID_REQUEST, "invalid_json", "The request body is not valid JSON for this endpoint")
     // The cause goes to the log only, not to the client.

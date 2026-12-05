@@ -95,4 +95,23 @@ class FakeBackendTest {
         assertTrue(Regex("call_[A-Za-z0-9]{24}").matches(newToolCallId()))
         assertTrue(newToolCallId() != newToolCallId())
     }
+
+    @Test
+    fun `vision fake reports its capability and echoes the images it got`() = runTest {
+        val a = ImageInput.of(byteArrayOf(1, 2, 3), "image/png")
+        val b = ImageInput.of(byteArrayOf(4, 5), "image/jpeg")
+        val backend = FakeBackend(tokens = listOf("A"), vision = true, textOnlyModels = setOf("m2"))
+        assertEquals(ModelCapabilities(vision = true), backend.capabilities(m1))
+        assertEquals(ModelCapabilities(vision = false), backend.capabilities(ModelFile("m2", "/models/m2.litertlm", 1)))
+        assertEquals(true, backend.load(m1, Accelerator.CPU, 4).vision)
+        val withImages = GenerationRequest(
+            listOf(ChatMessage(Role.USER, "Old", images = listOf(a)), ChatMessage(Role.ASSISTANT, "Ok"), ChatMessage(Role.USER, "New", images = listOf(b))),
+        )
+        val tokens = backend.generate(withImages).toList().filterIsInstance<Token>().map { it.text }
+        assertEquals(listOf("[images: 2 ${a.sha256.take(8)} ${b.sha256.take(8)}] ", "A"), tokens)
+        // Without images nothing changes, and the default fake cannot see.
+        assertEquals(listOf("A"), backend.generate(request).toList().filterIsInstance<Token>().map { it.text })
+        assertEquals(ModelCapabilities(), FakeBackend().capabilities(m1))
+        assertEquals(false, FakeBackend().load(m1, Accelerator.CPU, 4).vision)
+    }
 }

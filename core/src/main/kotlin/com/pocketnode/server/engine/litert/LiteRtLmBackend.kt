@@ -10,6 +10,7 @@ import com.pocketnode.server.engine.GenerationEvent
 import com.pocketnode.server.engine.GenerationRequest
 import com.pocketnode.server.engine.InferenceBackend
 import com.pocketnode.server.engine.LoadedModel
+import com.pocketnode.server.engine.ModelCapabilities
 import com.pocketnode.server.engine.ModelFile
 import com.pocketnode.server.engine.ToolCall
 import com.pocketnode.server.engine.Usage
@@ -21,6 +22,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.random.Random
 
 /**
@@ -55,6 +58,15 @@ class LiteRtLmBackend(
     /** Id of the loaded model, for log lines. */
     @Volatile
     private var modelId: String? = null
+
+    /** The loaded session was opened with the vision backend: its conversations take images. */
+    @Volatile
+    private var sessionVision = false
+
+    /** What each model file can do, by path, size and modification time: a replaced file is read again. */
+    private val capabilityCache = ConcurrentHashMap<CapabilityKey, ModelCapabilities>()
+
+    private data class CapabilityKey(val path: String, val size: Long, val lastModified: Long)
 
     /** The conversation kept after the last request, at most one. Only touched on [dispatcher]. */
     private var kept: KeptConversation? = null
@@ -101,6 +113,47 @@ class LiteRtLmBackend(
             }
         }
 
+    /**
+     * Reads the model file's input modalities once per file version (path, size, modification time). A file that cannot
+     * be read counts as without vision; that is logged once per file version.
+     */
+    override fun capabilities(model: ModelFile): ModelCapabilities {
+        val file = File(model.path)
+        val key = CapabilityKey(model.path, file.length(), file.lastModified())
+        return capabilityCache.computeIfAbsent(key) {
+            try {
+                ModelCapabilities(vision = runtime.hasVision(model.path))
+            } catch (e: Throwable) {
+                log.log(ServerLog.Level.WARN, "Could not read what model '${model.id}' supports; treating it as text-only", e)
+                ModelCapabilities()
+            }
+        }
+    }
+
+    /**
+     * Opens [model] on [accelerator], with the vision backend if [vision]. If the engine does not start with the vision
+     * backend but does without it, the model is used text-only (WARN); if it does not start at all, the first error is
+     * thrown. Returns the session and whether it reads images.
+     */
+    private fun openSession(model: ModelFile, accelerator: Accelerator, cpuThreads: Int, options: EngineOptions, vision: Boolean): Pair<LiteRtSession, Boolean> {
+        fun open(withVision: Boolean) = runtime.open(model.path, accelerator, cpuThreads, cacheDir, maxTokens, npuLibraryDir, log, options, withVision)
+        if (!vision) return open(false) to false
+        val visionError = try {
+            return open(true) to true
+        } catch (e: Throwable) {
+            e
+        }
+        val textOnly = try {
+            open(false)
+        } catch (e: Throwable) {
+            // Not a vision problem: the accelerator itself does not work.
+            visionError.addSuppressed(e)
+            throw visionError
+        }
+        log.log(ServerLog.Level.WARN, "Model '${model.id}': the vision backend did not start on $accelerator; loaded without image support", visionError)
+        return textOnly to false
+    }
+
     /** Tries the tiers for [preferred] in order; throws [BackendLoadException] if none works. Only on [dispatcher]. */
     private fun loadTiers(model: ModelFile, preferred: Accelerator, cpuThreads: Int, strict: Boolean, options: EngineOptions): LoadedModel {
         val order = when {
@@ -110,14 +163,17 @@ class LiteRtLmBackend(
             preferred == Accelerator.NPU && npuLibraryDir != null -> listOf(Accelerator.NPU, Accelerator.GPU, Accelerator.CPU)
             else -> listOf(Accelerator.GPU, Accelerator.CPU)
         }
+        val vision = capabilities(model).vision
         var lastError: Throwable? = null
         for (accelerator in order) {
             try {
-                val opened = runtime.open(model.path, accelerator, cpuThreads, cacheDir, maxTokens, npuLibraryDir, log, options)
+                val (opened, readsImages) = openSession(model, accelerator, cpuThreads, options, vision)
                 session = opened
                 modelId = model.id
-                log.log(ServerLog.Level.INFO, "Model '${model.id}' loaded on $accelerator${optionsText(options)}", null)
-                return LoadedModel(model.id, accelerator, opened.contextTokens)
+                sessionVision = readsImages
+                val visionText = if (readsImages) " with image support" else ""
+                log.log(ServerLog.Level.INFO, "Model '${model.id}' loaded on $accelerator${optionsText(options)}$visionText", null)
+                return LoadedModel(model.id, accelerator, opened.contextTokens, vision = readsImages)
             } catch (e: Throwable) {
                 lastError = e
                 if (accelerator != order.last()) {
@@ -131,8 +187,8 @@ class LiteRtLmBackend(
     }
 
     override fun generate(request: GenerationRequest): Flow<GenerationEvent> = flow {
-        // Images are not handed to LiteRT-LM yet: refuse them instead of answering as if they were not there.
-        if (request.messages.any { it.images.isNotEmpty() }) throw EngineException.ImagesNotSupported(modelId)
+        // A session without the vision backend cannot take images: refuse them instead of answering as if they were not there.
+        if (!sessionVision && request.messages.any { it.images.isNotEmpty() }) throw EngineException.ImagesNotSupported(modelId)
         val ticket = Any()
         // Set when Done reaches this point: every token before it was taken by the collector, nothing was cut.
         var finished = false
@@ -169,7 +225,7 @@ class LiteRtLmBackend(
             val started = startConversation(active, plan, allowReuse, logDecision)
             current = started
             try {
-                started.conversation.send(started.message, plan.toolChoice) { prompt, completion ->
+                started.conversation.send(started.message, plan.toolChoice, plan.images) { prompt, completion ->
                     // prompt_tokens is the whole prompt: what the kept conversation held plus what was read now.
                     if (prompt != null && completion != null) {
                         usage = Usage(started.keptTokens + prompt, completion, reusedTokens = started.keptTokens)
@@ -193,7 +249,9 @@ class LiteRtLmBackend(
                 // The engine can refuse to continue a conversation although the context has room, e.g. LiteRT-LM
                 // needs a whole prefill work group of free KV entries (1024 for granite-350m). Nothing went out yet,
                 // so the request reads the full history in a new conversation instead.
-                if (started.reused && outputs == 0 && e !is CancellationException && e !is ToolsRejectedException) {
+                // An image the engine cannot use is the request's fault, not a refusal to continue.
+                val imageError = e is EngineException.ImageUnreadable || e is EngineException.ImagesNotSupported
+                if (started.reused && outputs == 0 && e !is CancellationException && e !is ToolsRejectedException && !imageError) {
                     // It refuses again on later turns: one WARN per load, then every request starts fresh right away.
                     reuseRefused = true
                     log.log(
@@ -341,6 +399,7 @@ class LiteRtLmBackend(
         session?.let { runCatching { it.close() } }
         session = null
         modelId = null
+        sessionVision = false
     }
 }
 
