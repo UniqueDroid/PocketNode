@@ -16,9 +16,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.Surface
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -126,7 +126,7 @@ fun ModelsScreen(viewModel: ModelsViewModel, modifier: Modifier = Modifier) {
                                         modifier = Modifier.padding(start = 8.dp),
                                     ) {
                                         Text(
-                                            "\uD83D\uDDBC " + stringResource(R.string.models_vision),
+                                            stringResource(R.string.models_vision),
                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSecondaryContainer,
