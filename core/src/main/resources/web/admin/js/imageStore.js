@@ -49,8 +49,8 @@ async function transaction(mode, work) {
     tx.onerror = () => reject(tx.error);
     tx.onabort = () => reject(tx.error);
   });
-  const result = await work(tx.objectStore(STORE));
-  await done;
+  // Both awaited together: a failed write rejects once, never as an unhandled rejection of the other promise.
+  const [result] = await Promise.all([work(tx.objectStore(STORE)), done]);
   return result;
 }
 

@@ -38,6 +38,8 @@ export function mount(root, ctx) {
   let thumbUrls = new Set();
   /** True while a request is being put together (images read from storage), before the answer starts. */
   let preparing = false;
+  /** Counts conversation renders; a thumbnail loaded for an older render (or after unmount) is not shown. */
+  let renderGeneration = 0;
   /** The running answer: { chat, answer, controller, id, waiting }. */
   let stream = null;
   /** Rendered nodes of each message, so a streamed answer updates only its own part. */
@@ -340,11 +342,15 @@ export function mount(root, ctx) {
     pendingImages = [];
   }
 
-  /** Pasted images become image chips; pasted text still goes into the field. */
+  /**
+   * A pasted image (a clipboard with an image and no text) becomes an image chip. A clipboard with text, such as a
+   * copied part of a web page with pictures in it, pastes as text only.
+   */
   function onPaste(event) {
+    if ([...(event.clipboardData?.types || [])].includes('text/plain')) return;
     const files = imageFiles(event.clipboardData);
     if (files.length === 0) return;
-    if (![...(event.clipboardData.types || [])].includes('text/plain')) event.preventDefault();
+    event.preventDefault();
     addImages(files);
   }
 
@@ -431,10 +437,13 @@ export function mount(root, ctx) {
   function thumbnail(hash, index) {
     const alt = t('chat.image_n', { n: index + 1 });
     const image = el('img', { class: 'msg-thumb', alt });
+    const generation = renderGeneration;
     const button = el('button', {
       type: 'button', class: 'msg-thumb-button', 'aria-label': t('chat.image_enlarge', { n: index + 1 }), onclick: () => enlarge(image),
     }, image);
     imageStore.getImage(hash).then((record) => {
+      // Drawn again or page left meanwhile: no object URL that nobody would revoke.
+      if (generation !== renderGeneration) return;
       if (!record) {
         button.replaceWith(el('span', { class: 'msg-thumb-missing tiny' }, t('chat.image_gone')));
         return;
@@ -492,7 +501,7 @@ export function mount(root, ctx) {
 
   /** Sends an unanswered question again, as a new turn at the end of the chat. */
   async function resend(old) {
-    if (stream) return;
+    if (stream || preparing) return;
     const chat = current;
     const question = { role: 'user', content: old.content, attachments: old.attachments || [] };
     if (old.text != null) question.text = old.text;
@@ -547,7 +556,11 @@ export function mount(root, ctx) {
       preparing = false;
       updateComposer();
     }
-    if (stream || chat !== current) return;
+    if (stream || chat !== current) {
+      // Another tab changed the chats while the request was put together; the composer keeps the message.
+      toast(t('chat.not_sent_changed'), 'error');
+      return;
+    }
 
     commit();
     const answer = { role: 'assistant', content: '' };
@@ -703,6 +716,7 @@ export function mount(root, ctx) {
 
   function renderMessages() {
     nodes = new WeakMap();
+    renderGeneration++;
     revokeThumbnails();
     if (current.messages.length === 0) {
       setChildren(log, el('p', { class: 'muted chat-empty' }, t('chat.empty')));
@@ -815,9 +829,10 @@ export function mount(root, ctx) {
     const problem = visionProblem();
     // A blocking problem is a warning; otherwise a text model only gets a short note why the image button is off.
     const note = problem ?? (vision === false ? t('chat.no_vision_short', { model: modelName(modelSelect.value) }) : null);
-    visionHint.textContent = note ?? '';
-    visionHint.hidden = !note;
-    visionHint.classList.toggle('chat-vision-problem', Boolean(problem));
+    // Changed only when different: the hint is a live region and must not be announced again on every keystroke.
+    if (visionHint.textContent !== (note ?? '')) visionHint.textContent = note ?? '';
+    if (visionHint.hidden !== !note) visionHint.hidden = !note;
+    if (visionHint.classList.contains('chat-vision-problem') !== Boolean(problem)) visionHint.classList.toggle('chat-vision-problem', Boolean(problem));
     deleteButton.disabled = running;
     for (const button of log.querySelectorAll('.msg-resend')) button.disabled = running;
     log.setAttribute('aria-busy', running ? 'true' : 'false');
@@ -850,6 +865,7 @@ export function mount(root, ctx) {
       window.removeEventListener('storage', onStorage);
       window.removeEventListener('beforeunload', stop);
       cancelAnimationFrame(frame);
+      renderGeneration++;
       revokeThumbnails();
       clearComposerFiles();
       // Leaving the page stops a running answer; it is kept as stopped.
