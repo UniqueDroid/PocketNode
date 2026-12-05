@@ -36,7 +36,7 @@ data class ChatCompletionRequest(
     /** String or array of strings. */
     val stop: JsonElement? = null,
     val n: Int? = null,
-    /** Array of `{"type":"function","function":{…}}`; validated in [toGenerationRequest]. */
+    /** Array of `{"type":"function","function":{…}}`; validated in [toParsedRequest]. */
     val tools: JsonElement? = null,
     /** `"auto"`, `"none"`, `"required"` or `{"type":"function","function":{"name":…}}`. */
     @SerialName("tool_choice") val toolChoice: JsonElement? = null,
@@ -175,6 +175,8 @@ data class ModelItem(
     val `object`: String = "model",
     val created: Long = 0,
     @SerialName("owned_by") val ownedBy: String = "pocketnode",
+    /** Non-standard: `["vision"]` for a model that reads images; omitted otherwise. Clients that do not know it ignore it. */
+    @SerialName("capabilities") val capabilities: List<String>? = null,
 )
 
 @Serializable

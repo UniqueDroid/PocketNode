@@ -459,6 +459,19 @@ td .meter { margin-top: 6px; }
   overflow-wrap: normal;
 }
 .md pre code { padding: 0; background: none; color: inherit; }
+/* Code block with its copy button in the top right corner. */
+.md .code-block { position: relative; margin: 0 0 10px; }
+.md .code-block > pre { margin: 0; padding-right: 96px; }
+.code-copy {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  min-height: 32px;
+  background: var(--side-active);
+  border-color: var(--login-line);
+  color: var(--side-ink);
+}
+.code-copy:hover:not(:disabled) { border-color: var(--side-muted); }
 .md table { border-collapse: collapse; display: block; overflow-x: auto; font-size: 14px; }
 .md th, .md td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; }
 .md hr { border: 0; border-top: 1px solid var(--line); margin: 16px 0; }
@@ -510,6 +523,20 @@ td .meter { margin-top: 6px; }
   cursor: pointer;
 }
 .chip-remove:hover { background: var(--surface-2); color: var(--ink); }
+.chip-image { padding-left: 4px; }
+.chip-thumb { width: 32px; height: 32px; flex: none; border-radius: 6px; object-fit: cover; background: var(--surface-2); }
+
+/* Image hint under the composer: a note, or a warning when sending is blocked. */
+.chat-vision-hint { margin: 0; color: var(--muted); }
+.chat-vision-hint.chat-vision-problem { color: var(--amber-ink); background: var(--amber-soft); border: 1px solid var(--amber); border-radius: var(--radius-small); padding: 8px 12px; }
+
+/* Sent images: thumbnails that open large in a dialog. */
+.msg-images { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; justify-content: flex-end; }
+.msg-thumb-button { padding: 0; border: 1px solid var(--line); border-radius: var(--radius-small); background: var(--surface); cursor: zoom-in; overflow: hidden; }
+.msg-thumb { display: block; width: 120px; height: 120px; object-fit: cover; }
+.msg-thumb-missing { padding: 8px 12px; border: 1px dashed var(--line); border-radius: var(--radius-small); color: var(--muted); }
+.dialog-wide { width: min(1000px, calc(100vw - 32px)); }
+.dialog-image { display: block; max-width: 100%; max-height: 70vh; margin: 0 auto; object-fit: contain; }
 
 /* Narrow screens: the chat list goes above the conversation, the conversation takes the window height. */
 @media (max-width: 700px) {

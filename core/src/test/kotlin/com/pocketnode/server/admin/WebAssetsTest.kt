@@ -105,13 +105,66 @@ class WebAssetsTest {
             .associate { d -> d.substringBefore(' ') to d.substringAfter(' ', "").trim() }
         assertEquals("'self'", directives["default-src"], policy)
         directives["script-src"]?.let { assertEquals("'self'", it, policy) }
-        // Only this origin: no scheme or host sources (no http:, no other ports), data: only for images.
+        // Only this origin: no scheme or host sources (no http:, no other ports), data: and blob: only for images.
         for ((name, value) in directives) {
-            val allowed = if (name == "img-src") setOf("'self'", "data:") else setOf("'self'", "'none'")
+            val allowed = if (name == "img-src") setOf("'self'", "data:", "blob:") else setOf("'self'", "'none'")
             for (source in value.split(' ').filter { it.isNotEmpty() }) {
                 assertTrue(source in allowed, "$name allows $source: $policy")
             }
         }
+    }
+
+    @Test
+    fun `csp allows blob only for images`() {
+        val html = File(root, "index.html").readText()
+        val policy = CSP_META.find(html)?.groupValues?.get(1) ?: fail("index.html has no Content-Security-Policy meta tag")
+        val directives = policy.split(';').map { it.trim() }.filter { it.isNotEmpty() }
+            .associate { d -> d.substringBefore(' ') to d.substringAfter(' ', "").trim().split(' ').filter { it.isNotEmpty() }.toSet() }
+        // Chat thumbnails are object URLs of images kept in IndexedDB.
+        assertEquals(setOf("'self'", "data:", "blob:"), directives["img-src"], policy)
+        val others = directives.filterKeys { it != "img-src" }.filterValues { "blob:" in it }.keys
+        assertEquals(emptySet(), others, "blob: outside img-src: $policy")
+    }
+
+    @Test
+    fun `markdown module adds copy buttons without innerHTML outside the sanitizer`() {
+        val code = File(root, MARKDOWN_MODULE).code()
+        assertEquals(emptyList(), HTML_SINKS.findAll(code).map { it.value }.toList(), "HTML sinks in $MARKDOWN_MODULE")
+        assertTrue(Regex("""import\s*\{[^}]*\bel\b[^}]*\bcopyText\b[^}]*}\s*from\s*'\./dom\.js'""").containsMatchIn(code), "el and copyText from dom.js")
+        val sanitize = Regex("""DOMPurify\.sanitize\(""").find(code)?.range?.first ?: fail("no DOMPurify.sanitize call")
+        val query = Regex("""querySelectorAll\(\s*'pre > code'\s*\)""").find(code)?.range?.first ?: fail("code blocks are not looked up")
+        val button = Regex("""\bel\(\s*'button'""").find(code)?.range?.first ?: fail("copy button is not built with el()")
+        assertTrue(sanitize < query, "code blocks are looked up after sanitizing")
+        assertTrue(query < button, "the button is built for the sanitized code blocks")
+        assertTrue(Regex("""copyText\(\s*\w+\.textContent\s*\)""").containsMatchIn(code), "copies the code's plain text")
+        assertTrue(Regex("""\bt\(\s*'common\.copy'\s*\)""").containsMatchIn(code), "button label from the dictionary")
+        assertTrue(Regex("""\bt\(\s*'code\.copied'\s*\)""").containsMatchIn(code), "confirmation from the dictionary")
+        assertTrue(code.contains("2000"), "confirmation shows for 2 s")
+    }
+
+    @Test
+    fun `image error codes have their own texts`() {
+        val code = File(root, "js/i18n.js").code()
+        for (errorCode in IMAGE_ERRORS) {
+            assertTrue(Regex("""case\s+'$errorCode'\s*:""").containsMatchIn(code), "errorText has no case for $errorCode")
+        }
+    }
+
+    @Test
+    fun `chat images are downscaled to 1600 px and hashed without needing a secure origin`() {
+        val images = File(root, "js/images.js")
+        assertTrue(images.isFile, "js/images.js missing")
+        val code = images.code()
+        assertTrue(Regex("""\bMAX_SIDE\s*=\s*1600\b""").containsMatchIn(code), "MAX_SIDE = 1600")
+        val sha = File(root, "js/sha256.js")
+        assertTrue(sha.isFile, "js/sha256.js missing")
+        // crypto.subtle is missing on plain http in the LAN, so a script fallback must exist.
+        assertTrue(sha.code().contains("crypto?.subtle") || sha.code().contains("crypto.subtle"), "uses crypto.subtle when present")
+        assertTrue(Regex("""export\s+function\s+sha256Bytes\b""").containsMatchIn(sha.code()), "pure script fallback")
+        val store = File(root, "js/imageStore.js")
+        assertTrue(store.isFile, "js/imageStore.js missing")
+        assertTrue(Regex("""indexedDB\.open\(\s*'pocketnode'""").containsMatchIn(store.code()), "IndexedDB database pocketnode")
+        assertTrue(store.code().contains("'images'"), "object store images")
     }
 
     @Test
@@ -272,6 +325,7 @@ class WebAssetsTest {
     private companion object {
         val TEXT_EXTENSIONS = setOf("html", "css", "js", "mjs", "json", "svg", "txt")
         const val MARKDOWN_MODULE = "js/markdown.js"
+        val IMAGE_ERRORS = listOf("too_many_images", "image_too_large", "unsupported_image", "images_not_supported", "internet_disabled", "image_download_failed", "image_not_allowed_here")
 
         val BLOCK_COMMENT = Regex("""/\*[\s\S]*?\*/""")
 

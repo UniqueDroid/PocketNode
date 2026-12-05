@@ -39,7 +39,8 @@ private const val FAKE_LOAD_MS = 2_000L
  * The web admin runs at `/admin/` with the password from `POCKETNODE_ADMIN_PASSWORD`, else a random one that is printed;
  * its settings live in memory and a port change restarts the server on the new port.
  * With `POCKETNODE_DEV_ECHO=1` the fake engine answers with the last user message (to try Markdown and HTML in the
- * web chat) and reports the earlier messages as reused on follow-ups.
+ * web chat) and reports the earlier messages as reused on follow-ups. The fake `fake-small` reads images and names the
+ * ones it got; `fake-large` is text-only.
  */
 fun main() {
     val port = System.getenv("POCKETNODE_PORT")?.toIntOrNull() ?: 8080
@@ -67,7 +68,8 @@ fun main() {
                 ModelFile("fake-large", "fake-large.litertlm", 2_600L * 1024 * 1024),
             ),
         )
-        val fake = FakeBackend(tokenDelayMs = 40, loadDelayMs = FAKE_LOAD_MS)
+        // fake-small reads images (its answers start with "[images: …]"), fake-large is text-only: both web chat paths.
+        val fake = FakeBackend(tokenDelayMs = 40, loadDelayMs = FAKE_LOAD_MS, vision = true, textOnlyModels = setOf("fake-large"))
         backend = if (System.getenv("POCKETNODE_DEV_ECHO") == "1") EchoBackend(fake) else fake
         config = EngineConfig()
     }
@@ -105,6 +107,8 @@ fun main() {
 private class EchoBackend(private val fake: FakeBackend) : InferenceBackend by fake {
     override fun generate(request: GenerationRequest): Flow<GenerationEvent> = flow {
         val last = request.messages.lastOrNull { it.role == Role.USER }?.text.orEmpty()
+        val images = request.messages.flatMap { it.images }
+        if (images.isNotEmpty()) emit(GenerationEvent.Token("[images: ${images.size} ${images.joinToString(" ") { it.sha256.take(8) }}] "))
         val pieces = Regex("""\S+\s*|\s+""").findAll(last).map { it.value }.toList()
         for (piece in pieces) {
             delay(40)

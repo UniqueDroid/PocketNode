@@ -9,6 +9,7 @@ import com.pocketnode.server.engine.AdmissionGate
 import com.pocketnode.server.engine.EngineConfig
 import com.pocketnode.server.engine.EngineManager
 import com.pocketnode.server.engine.FakeBackend
+import com.pocketnode.server.engine.GenerationRequest
 import com.pocketnode.server.engine.InferenceBackend
 import com.pocketnode.server.engine.InMemoryModelCatalog
 import com.pocketnode.server.engine.ModelFile
@@ -32,6 +33,7 @@ data class LogEntry(val level: ServerLog.Level, val message: String, val error: 
 const val TEST_KEY = "test-key"
 const val TEST_KEY_ID = "test"
 const val TEST_KEY_NAME = "Test key"
+const val NO_FETCHER = "No image fetcher in this test"
 const val CHAT_BODY = """{"model":"m1","messages":[{"role":"user","content":"Hi"}]}"""
 
 /**
@@ -39,7 +41,8 @@ const val CHAT_BODY = """{"model":"m1","messages":[{"role":"user","content":"Hi"
  * [ApiKeyStore] holding one key whose secret is [TEST_KEY].
  */
 class ApiFixture(
-    val backend: FakeBackend = FakeBackend(),
+    /** Sees images by default, so image requests get through; pass `FakeBackend()` for a text-only engine. */
+    val backend: FakeBackend = FakeBackend(vision = true),
     config: EngineConfig = EngineConfig(),
     gate: AdmissionGate = AdmissionGate.Open,
     authDisabled: Boolean = false,
@@ -51,6 +54,12 @@ class ApiFixture(
     profile: () -> String? = { null },
     batteryC: () -> Double? = { null },
     heat: () -> String = { "admit" },
+    /**
+     * Image links. Without one set, a download fails loudly: an [AssertionError] is no download failure,
+     * so the request ends as a logged 500 instead of a quiet 400 `image_download_failed`.
+     */
+    imageFetcher: ImageFetcher = ImageFetcher { url, _, _, _ -> throw AssertionError("$NO_FETCHER ($url)") },
+    internetAccess: () -> Boolean = { true },
 ) {
     val catalog = InMemoryModelCatalog(
         listOf(ModelFile("m1", "/models/m1.litertlm", 1), ModelFile("m2", "/models/m2.litertlm", 1)),
@@ -73,12 +82,21 @@ class ApiFixture(
         profile = profile,
         batteryC = batteryC,
         heat = heat,
+        internetAccess = internetAccess,
+        imageFetcher = imageFetcher,
         log = { level, message, error -> logs += LogEntry(level, message, error) },
     )
 
     fun run(block: suspend ApplicationTestBuilder.() -> Unit) = testApplication {
         application { pocketNodeModule(deps) }
         block()
+    }
+}
+
+/** Wraps the backend so that every request the engine hands it lands in [into]. */
+fun capturing(into: MutableList<GenerationRequest>): (FakeBackend) -> InferenceBackend = { fake ->
+    object : InferenceBackend by fake {
+        override fun generate(request: GenerationRequest) = fake.generate(request.also { into += it })
     }
 }
 

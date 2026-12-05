@@ -82,6 +82,7 @@ class DevAdminBackend(
         autostart = false,
         idleUnloadMinutes = 0,
         conversationReuse = true,
+        internetAccess = true,
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -143,6 +144,7 @@ class DevAdminBackend(
                 source = if (it.source == ModelSource.FOLDER) "folder" else "imported",
                 loaded = it.id == loaded,
                 profiled = result != null && it.id == lastMeasuredModel,
+                vision = engine.capabilities(it).vision,
             )
         }
     }
@@ -179,6 +181,7 @@ class DevAdminBackend(
                 autostart = patch.autostart ?: old.autostart,
                 idleUnloadMinutes = patch.idleUnloadMinutes ?: old.idleUnloadMinutes,
                 conversationReuse = patch.conversationReuse ?: old.conversationReuse,
+                internetAccess = patch.internetAccess ?: old.internetAccess,
             )
             old to settings
         }

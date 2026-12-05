@@ -32,4 +32,12 @@ sealed class EngineException(message: String, cause: Throwable? = null) : Except
 
     class ContextLengthExceeded(val limitTokens: Int) :
         EngineException("The input is longer than the context window of $limitTokens tokens")
+
+    /** The request has images, but the model (or this backend) cannot read them. */
+    class ImagesNotSupported(val modelId: String?, cause: Throwable? = null) :
+        EngineException("This model cannot read images", cause)
+
+    /** The engine could not decode an image although its magic bytes looked right (damaged or unusual file). */
+    class ImageUnreadable(cause: Throwable? = null) :
+        EngineException("An image could not be read: it is damaged or in a form the model cannot decode", cause)
 }

@@ -162,4 +162,42 @@ class ConversationReuseTest {
         assertEquals(100 + 16, estimateTokens(LastMessage.User("x".repeat(300))))
         assertEquals((100 + 16) + (50 + 16) + 16, estimateTokens(results(ClientToolResult("get_weather", "y".repeat(289)), ClientToolResult("abc", "z".repeat(147)))))
     }
+
+    @Test
+    fun `reuse compares image hashes`() {
+        val cat = "a".repeat(64)
+        val dog = "b".repeat(64)
+        fun userWith(text: String, vararg hashes: String) = LiteRtMessageSpec(LiteRtMessageSpec.Kind.USER, text, imageHashes = hashes.toList())
+        val first = plan(emptyList(), LastMessage.User("What is this?", listOf(cat)))
+        val keptCat = kept(first, model("A cat."))
+        // The kept content records the image by its hash only.
+        assertEquals(listOf(cat), keptCat.messages.first().imageHashes)
+
+        // A text follow-up: the client resends the image in the history; same image in the same place reuses.
+        val followUp = plan(listOf(userWith("What is this?", cat), model("A cat.")))
+        assertEquals(ReuseDecision.Reuse(LastMessage.User("And now?")), decideReuse(keptCat, followUp, enabled = true))
+
+        // A different image, a dropped image, an extra image or a changed order start fresh.
+        for (history in listOf(
+            listOf(userWith("What is this?", dog), model("A cat.")),
+            listOf(userWith("What is this?"), model("A cat.")),
+            listOf(userWith("What is this?", cat, dog), model("A cat.")),
+        )) {
+            assertEquals(ReuseDecision.Fresh(FreshReason.HISTORY_DIFFERS), decideReuse(keptCat, plan(history), enabled = true), history.toString())
+        }
+        val two = kept(plan(emptyList(), LastMessage.User("Compare", listOf(cat, dog))), model("Different."))
+        val swapped = plan(listOf(userWith("Compare", dog, cat), model("Different.")))
+        assertEquals(ReuseDecision.Fresh(FreshReason.HISTORY_DIFFERS), decideReuse(two, swapped, enabled = true))
+        assertTrue(decideReuse(two, plan(listOf(userWith("Compare", cat, dog), model("Different."))), enabled = true) is ReuseDecision.Reuse)
+
+        // A new image in the new message is sent to the kept conversation with its hash.
+        val newImage = plan(listOf(userWith("What is this?", cat), model("A cat.")), LastMessage.User("And this?", listOf(dog)))
+        assertEquals(ReuseDecision.Reuse(LastMessage.User("And this?", listOf(dog))), decideReuse(keptCat, newImage, enabled = true))
+    }
+
+    @Test
+    fun `an image counts generously in the new message estimate`() {
+        val image = "c".repeat(64)
+        assertEquals(estimateTokens(LastMessage.User("Hi")) + 2 * 300, estimateTokens(LastMessage.User("Hi", listOf(image, image))))
+    }
 }

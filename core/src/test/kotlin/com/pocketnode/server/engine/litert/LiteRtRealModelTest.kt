@@ -7,6 +7,7 @@ import com.pocketnode.server.engine.EngineException
 import com.pocketnode.server.engine.FinishReason
 import com.pocketnode.server.engine.GenerationEvent
 import com.pocketnode.server.engine.GenerationRequest
+import com.pocketnode.server.engine.ImageInput
 import com.pocketnode.server.engine.ModelFile
 import com.pocketnode.server.engine.Role
 import com.pocketnode.server.engine.Sampling
@@ -27,6 +28,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 
 /**
  * Runs only with `POCKETNODE_TEST_MODEL=/path/to/model.litertlm`. Checks the backend against the real engine on the CPU.
@@ -41,6 +43,9 @@ class LiteRtRealModelTest {
         ServerLog.Stderr.log(level, message, error)
     }
     private var contextTokens = 0
+
+    /** Whether the loaded model reads images (vision backend started). */
+    private var vision = false
 
     /** The backend's "Reuse conversation" switch. */
     @Volatile
@@ -58,6 +63,7 @@ class LiteRtRealModelTest {
         val loaded = backend.load(ModelFile("test", path!!, File(path).length()), Accelerator.CPU, 4)
         assertEquals(Accelerator.CPU, loaded.accelerator)
         contextTokens = loaded.contextTokens
+        vision = loaded.vision
     }
 
     @AfterAll
@@ -387,5 +393,97 @@ class LiteRtRealModelTest {
         assertTrue(usesTheResult(reused.text()), reused.text())
         assertTrue(usesTheResult(fresh.text()), fresh.text())
         assertTrue(kotlin.math.abs(reusedUsage!!.promptTokens - freshUsage!!.promptTokens) <= 8, "reused $reusedUsage, fresh $freshUsage")
+    }
+
+    /** A screenshot-like PNG: dark text on white, drawn here so no binary test file is needed (AWT exists on the desktop JVM). */
+    private fun screenshot(text: String): ByteArray {
+        val image = java.awt.image.BufferedImage(900, 260, java.awt.image.BufferedImage.TYPE_INT_RGB)
+        val g = image.createGraphics()
+        g.setRenderingHint(java.awt.RenderingHints.KEY_TEXT_ANTIALIASING, java.awt.RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+        g.color = java.awt.Color.WHITE
+        g.fillRect(0, 0, image.width, image.height)
+        g.color = java.awt.Color(30, 30, 30)
+        g.font = java.awt.Font(java.awt.Font.SANS_SERIF, java.awt.Font.BOLD, 34)
+        g.drawString("Invoice", 40, 80)
+        g.font = java.awt.Font(java.awt.Font.SANS_SERIF, java.awt.Font.PLAIN, 34)
+        g.drawString(text, 40, 160)
+        g.dispose()
+        return java.io.ByteArrayOutputStream().also { javax.imageio.ImageIO.write(image, "png", it) }.toByteArray()
+    }
+
+    @Test
+    fun `reads the text of a generated screenshot`() = runBlocking {
+        val png = ImageInput.of(screenshot("Invoice number: RE-2026-04711"), "image/png")
+        val question = ChatMessage(Role.USER, "What is the invoice number in this image? Answer with the number only.", images = listOf(png))
+        fun turn(vararg messages: ChatMessage) = ask(*messages, maxTokens = 32, sampling = Sampling(topK = 1))
+        if (!vision) {
+            // A text model refuses images instead of answering as if they were not there.
+            val error = assertFailsWith<EngineException.ImagesNotSupported> { backend.generate(turn(question)).toList() }
+            println("Text model and an image: ${error.message}")
+            return@runBlocking
+        }
+        logLines.clear()
+        val start = System.nanoTime()
+        val first = backend.generate(turn(question)).toList()
+        val firstMs = (System.nanoTime() - start) / 1_000_000
+        val done = first.last() as GenerationEvent.Done
+        println("Screenshot: '${first.text()}' ${done.usage} in $firstMs ms")
+        assertTrue("RE-2026-04711" in first.text(), first.text())
+        assertEquals(FinishReason.STOP, done.reason)
+
+        // The text follow-up resends the image with the history (as Open WebUI and the web chat do) and is reused.
+        logLines.clear()
+        val followStart = System.nanoTime()
+        val follow = backend.generate(
+            turn(question, ChatMessage(Role.ASSISTANT, first.text()), ChatMessage(Role.USER, "Which year is part of that number? Answer with the year only.")),
+        ).toList()
+        val followMs = (System.nanoTime() - followStart) / 1_000_000
+        val followUsage = (follow.last() as GenerationEvent.Done).usage
+        println("Follow-up: '${follow.text()}' $followUsage in $followMs ms log=${logLines.filter { "onversation" in it }}")
+        assertTrue(logLines.any { it.startsWith("INFO Conversation reused") }, logLines.toString())
+        assertTrue("2026" in follow.text(), follow.text())
+        assertTrue((followUsage?.reusedTokens ?: 0) > 200, "the image's tokens were not read again: $followUsage")
+    }
+
+    @Test
+    fun `an image in the history of a new conversation is read`() = runBlocking {
+        assumeTrue(vision, "the model has no vision")
+        val png = ImageInput.of(screenshot("Invoice number: RE-2026-04711"), "image/png")
+        val question = ChatMessage(Role.USER, "What is the invoice number in this image? Answer with the number only.", images = listOf(png))
+        fun turn(vararg messages: ChatMessage) = ask(*messages, maxTokens = 32, sampling = Sampling(topK = 1))
+        val first = backend.generate(turn(question)).toList()
+        // Without reuse the follow-up opens a new conversation: the image goes in with the replayed history.
+        reuse = false
+        logLines.clear()
+        val start = System.nanoTime()
+        val follow = try {
+            backend.generate(
+                turn(question, ChatMessage(Role.ASSISTANT, first.text()), ChatMessage(Role.USER, "Which year is part of that number? Answer with the year only.")),
+            ).toList()
+        } finally {
+            reuse = true
+        }
+        val ms = (System.nanoTime() - start) / 1_000_000
+        val usage = (follow.last() as GenerationEvent.Done).usage
+        println("Image in a new conversation's history: '${follow.text()}' $usage in $ms ms log=${logLines.filter { "onversation" in it }}")
+        assertTrue(logLines.any { "Conversation started fresh (reuse switched off)" in it }, logLines.toString())
+        assertTrue("2026" in follow.text(), follow.text())
+        // The image's tokens were read again with the history.
+        assertTrue((usage?.promptTokens ?: 0) > 250 && usage?.reusedTokens == 0, "$usage")
+    }
+
+    @Test
+    fun `a damaged image is unsupported_image`() = runBlocking {
+        assumeTrue(vision, "the model has no vision")
+        // Valid PNG magic bytes (so the API layer lets it through), then cut off: only the engine's decoder notices.
+        val damaged = ImageInput.of(screenshot("broken").copyOf(120), "image/png")
+        logLines.clear()
+        val error = assertFailsWith<EngineException.ImageUnreadable> {
+            backend.generate(ask(ChatMessage(Role.USER, "What is this?", images = listOf(damaged)))).toList()
+        }
+        println("Damaged image: ${error.message}; engine: ${generateSequence<Throwable>(error) { it.cause }.last().message}")
+        assertFalse(logLines.any { it.startsWith("ERROR") }, logLines.toString())
+        // The model keeps working afterwards.
+        assertTrue(backend.generate(ask(ChatMessage(Role.USER, "Say OK."), maxTokens = 8)).toList().last() is GenerationEvent.Done)
     }
 }

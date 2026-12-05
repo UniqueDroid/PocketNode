@@ -119,6 +119,12 @@ fun SettingsScreen(viewModel: SettingsViewModel, modifier: Modifier = Modifier, 
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        SwitchRow(stringResource(R.string.settings_internet_access), current.internetAccess) { viewModel.setInternetAccess(it) }
+        Text(
+            stringResource(R.string.settings_internet_access_hint),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         Text(stringResource(R.string.settings_idle_unload))
         // Wrap instead of squeezing: in one row the five chips do not fit on every display.
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -3,7 +3,7 @@ package com.pocketnode.server.settings
 /**
  * The one way settings are changed, by the app's settings screen and by the web admin alike.
  * A change to port, accelerator, auto switch, CORS or idle unload restarts a running server; everything
- * else is read per request (auth switch, conversation reuse) or needs no server at all.
+ * else is read per request (auth switch, conversation reuse, internet access) or needs no server at all.
  */
 class SettingsChanges(
     private val store: SettingsStore,

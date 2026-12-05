@@ -1,4 +1,4 @@
-// Models: list with size, source and profile state; load, unload and the load progress.
+// Models: list with size, source, profile state and an image marker for vision models; load, unload and the load progress.
 import { api } from '../api.js';
 import { badge, el, meter, pageHeader, setChildren, toast } from '../dom.js';
 import { errorText, fmtBytes, sourceText, t } from '../i18n.js';
@@ -57,7 +57,10 @@ export function mount(root, ctx) {
       el('tbody', null, models.map((m) => {
         const isLoading = loading === m.id;
         return el('tr', null,
-          el('td', { class: 'strong break' }, m.name, m.name !== m.id ? el('div', { class: 'muted tiny mono' }, m.id) : null),
+          el('td', { class: 'strong break' },
+            m.name,
+            m.vision ? el('span', { class: 'after-badge', title: t('models.vision_title') }, badge(t('models.vision'), 'muted')) : null,
+            m.name !== m.id ? el('div', { class: 'muted tiny mono' }, m.id) : null),
           el('td', { class: 'num nowrap' }, fmtBytes(m.size_bytes)),
           el('td', null, sourceText(m.source)),
           el('td', null, m.profiled ? t('models.profiled') : t('models.not_profiled')),

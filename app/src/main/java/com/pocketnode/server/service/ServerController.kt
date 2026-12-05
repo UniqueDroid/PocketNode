@@ -19,6 +19,7 @@ import com.pocketnode.server.hardware.ThermalAction
 import com.pocketnode.server.hardware.ThermalLevel
 import com.pocketnode.server.engine.EngineState
 import com.pocketnode.server.engine.InferenceBackend
+import com.pocketnode.server.engine.ModelCapabilities
 import com.pocketnode.server.engine.ModelCatalog
 import com.pocketnode.server.engine.ModelFile
 import com.pocketnode.server.profile.OptimizationResult
@@ -268,6 +269,7 @@ class ServerController(
                 requests = adminState.requests,
                 admin = adminBackend()?.let { AdminDeps(adminState, it) },
                 corsEnabled = { settings.corsEnabled },
+                internetAccess = { current.get().internetAccess },
                 thermal = { heat.value.level.name.lowercase() },
                 log = log,
                 profile = { profiles?.status?.value?.source?.healthName },
@@ -375,6 +377,12 @@ class ServerController(
         withContext(Dispatchers.IO) { active.load(id) }
         settingsStore.update { it.copy(selectedModel = id) }
     }
+
+    /**
+     * What [file]'s model can do, from the running server's engine (cached per file version); without a running
+     * server nothing is known and the model counts as text-only. May read the model file once: not for the main thread.
+     */
+    fun capabilities(file: ModelFile): ModelCapabilities = engine?.capabilities(file) ?: ModelCapabilities()
 
     /** Unloads the model of the running server; the selection stays for the next start. No effect when stopped. */
     suspend fun unloadModel() {

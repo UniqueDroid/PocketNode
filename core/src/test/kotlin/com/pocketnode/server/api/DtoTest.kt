@@ -88,6 +88,10 @@ class DtoTest {
             """{"object":"list","data":[{"id":"m1","object":"model","created":0,"owned_by":"pocketnode"}]}""",
             ApiJson.encodeToString(ModelList(data = listOf(ModelItem(id = "m1")))),
         )
+        assertEquals(
+            """{"id":"m1","object":"model","created":0,"owned_by":"pocketnode","capabilities":["vision"]}""",
+            ApiJson.encodeToString(ModelItem(id = "m1", capabilities = listOf("vision"))),
+        )
     }
 
     @Test

@@ -30,6 +30,12 @@ interface InferenceBackend {
     fun generate(request: GenerationRequest): Flow<GenerationEvent>
 
     suspend fun unload()
+
+    /**
+     * What [model]'s file can do, without loading it. May read the file, so callers should not call it on a thread that
+     * must not block; backends cache the answer. A load can still end up with less (see [LoadedModel.vision]).
+     */
+    fun capabilities(model: ModelFile): ModelCapabilities = ModelCapabilities()
 }
 
 /**

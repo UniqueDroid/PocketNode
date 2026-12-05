@@ -131,6 +131,9 @@ class SettingsViewModel(
     /** No server restart: the engine reads the switch per request. */
     fun setConversationReuse(value: Boolean): Job = viewModelScope.launch { change { it.copy(conversationReuse = value) } }
 
+    /** No server restart: the image download reads the switch per request. */
+    fun setInternetAccess(value: Boolean): Job = viewModelScope.launch { change { it.copy(internetAccess = value) } }
+
     fun setAuthDisabled(value: Boolean): Job = viewModelScope.launch { change { it.copy(authDisabled = value) } }
 
     /**

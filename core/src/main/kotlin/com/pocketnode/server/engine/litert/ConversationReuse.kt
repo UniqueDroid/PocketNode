@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonObject
 
 /**
  * Everything of a conversation's set-up that must be equal for a kept LiteRT-LM conversation to be reused.
+ * The messages themselves (text, images by hash, tool calls and results) are compared by [sameMessage].
  *
  * Invariant: the model id and the engine options (speculative decoding, YNNPACK) are deliberately not part of the key.
  * A kept conversation belongs to the loaded session, and every change of model or engine options goes through
@@ -38,7 +39,10 @@ fun ConversationPlan.reuseKey(): ReuseKey = ReuseKey(
     maxOutputTokens = maxOutputTokens,
 )
 
-/** What a kept conversation holds: its [key] and its messages (history, the sent message and the generated reply). */
+/**
+ * What a kept conversation holds: its [key] and its messages (history, the sent message and the generated reply).
+ * Images are recorded by their SHA-256 only ([LiteRtMessageSpec.imageHashes]); no image bytes are kept.
+ */
 data class KeptContent(val key: ReuseKey, val messages: List<LiteRtMessageSpec>)
 
 /** Why a request starts a new conversation; [text] is used in the log line. */
@@ -78,13 +82,15 @@ fun decideReuse(kept: KeptContent?, plan: ConversationPlan, enabled: Boolean): R
 }
 
 /**
- * Role equal; text equal after trimming surrounding whitespace (clients trim answers); tool calls equal by name and
- * canonical arguments JSON (ids are not part of a spec: clients echo our ids or invent their own); tool results equal
- * by name and parsed value.
+ * Role equal; text equal after trimming surrounding whitespace (clients trim answers); the same images (SHA-256) in
+ * the same order (clients resend earlier images with every turn; any other image, a missing one or a new order means
+ * the conversation saw something else); tool calls equal by name and canonical arguments JSON (ids are not part of a
+ * spec: clients echo our ids or invent their own); tool results equal by name and parsed value.
  */
 internal fun sameMessage(a: LiteRtMessageSpec, b: LiteRtMessageSpec): Boolean =
     a.kind == b.kind &&
         a.text.trim() == b.text.trim() &&
+        a.imageHashes == b.imageHashes &&
         a.toolCalls.size == b.toolCalls.size &&
         a.toolCalls.zip(b.toolCalls).all { (x, y) -> x.name == y.name && canonicalArguments(x.arguments) == canonicalArguments(y.arguments) } &&
         a.toolResponses == b.toolResponses
@@ -109,14 +115,17 @@ fun ToolCall.toToolCallSpec(): LiteRtToolCallSpec {
 /** Tokens the chat template adds around a message (role markers, turn ends); generous on purpose. */
 private const val MESSAGE_OVERHEAD_TOKENS = 16
 
+/** Tokens per image: LiteRT-LM scales every image to ≈ 280 tokens (Gemma 4 E2B, measured); a little more on purpose. */
+private const val IMAGE_TOKENS = 300
+
 /**
  * A rough, generous token count for [message] (three characters per token; real tokenizers average about four
- * for English), used only to decide whether a kept conversation still has room.
+ * for English; [IMAGE_TOKENS] per image), used only to decide whether a kept conversation still has room.
  */
 fun estimateTokens(message: LastMessage): Int {
     fun tokens(chars: Int) = (chars + 2) / 3
     val content = when (message) {
-        is LastMessage.User -> tokens(message.text.length)
+        is LastMessage.User -> tokens(message.text.length) + message.imageHashes.size * IMAGE_TOKENS
         // Every result carries its own markers (name, response wrapper).
         is LastMessage.ToolResults -> message.results.sumOf { tokens(it.name.length + it.content.length) + MESSAGE_OVERHEAD_TOKENS }
     }

@@ -5,6 +5,7 @@ import com.pocketnode.server.engine.EngineConfig
 import com.pocketnode.server.engine.EngineException
 import com.pocketnode.server.engine.FakeBackend
 import com.pocketnode.server.engine.GenerationEvent
+import com.pocketnode.server.engine.GenerationRequest
 import com.pocketnode.server.engine.InferenceBackend
 import io.ktor.client.request.get
 import io.ktor.client.request.header
@@ -27,11 +28,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import io.ktor.utils.io.writeFully
 import kotlinx.serialization.json.double
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -100,6 +104,14 @@ class ModuleTest {
         val data = body.getValue("data").jsonArray.map { it.jsonObject }
         assertEquals(listOf("m1", "m2"), data.map { it.getValue("id").jsonPrimitive.content })
         assertEquals(listOf("pocketnode", "pocketnode"), data.map { it.getValue("owned_by").jsonPrimitive.content })
+    }
+
+    @Test
+    fun `models list shows vision capability`() = ApiFixture(backend = FakeBackend(vision = true, textOnlyModels = setOf("m2"))).run {
+        val data = client.get("/v1/models") { auth() }.json().getValue("data").jsonArray.map { it.jsonObject }
+        assertEquals(listOf("vision"), data[0].getValue("capabilities").jsonArray.map { it.jsonPrimitive.content })
+        // Omitted, not empty, for a model without vision.
+        assertFalse("capabilities" in data[1], data[1].toString())
     }
 
     @Test
@@ -193,10 +205,28 @@ class ModuleTest {
     }
 
     @Test
-    fun `oversized body returns 413`() = ApiFixture().run {
-        val big = """{"messages":[{"role":"user","content":"${"x".repeat(4 * 1024 * 1024)}"}]}"""
-        client.post("/v1/chat/completions") { chat(big) }
+    fun `chat body over 56 MiB returns 413`() = ApiFixture().run {
+        val prefix = """{"messages":[{"role":"user","content":""""
+        val suffix = """"}]}"""
+        val big = prefix + "x".repeat(56 * 1024 * 1024 + 1 - prefix.length - suffix.length) + suffix
+        assertEquals(56L * 1024 * 1024 + 1, big.length.toLong())
+        val message = client.post("/v1/chat/completions") { chat(big) }
             .assertError(413, "invalid_request_error", "request_too_large")
+        assertTrue("56 MiB" in message, message)
+    }
+
+    @Test
+    fun `a chat request with four data images just under 10 MB each is accepted`() {
+        val seen = CopyOnWriteArrayList<GenerationRequest>()
+        val images = (1..4).map { pngBytes(ImageResolver.MAX_IMAGE_BYTES.toInt() - 1024, fill = it.toByte()) }
+        val body = """{"messages":[{"role":"user","content":[{"type":"text","text":"Compare"},""" +
+            images.joinToString(",") { imagePart(dataUrl(it)) } + "]}]}"
+        assertTrue(body.length > 45_000_000, "${body.length}")
+        ApiFixture(wrapBackend = capturing(seen)).run {
+            val response = client.post("/v1/chat/completions") { chat(body) }
+            assertEquals(200, response.status.value, response.bodyAsText())
+            assertEquals(images.map { sha256(it) }, seen.single().messages.single().images.map { it.sha256 })
+        }
     }
 
     @Test
@@ -626,5 +656,227 @@ class ModuleTest {
             .single { it.containsKey("usage") }
         assertEquals(expected, usageChunk.getValue("usage").jsonObject.keys)
         assertFalse("reused" in stream)
+    }
+
+    private fun imagePart(url: String) = """{"type":"image_url","image_url":{"url":"$url"}}"""
+
+    @Test
+    fun `image request reaches the engine with resolved images first and text as before`() {
+        val seen = CopyOnWriteArrayList<GenerationRequest>()
+        val linked = jpegBytes(200)
+        val inline = pngBytes(100)
+        val fixture = ApiFixture(wrapBackend = capturing(seen), imageFetcher = { _, _, _, _ -> linked })
+        fixture.run {
+            val response = client.post("/v1/chat/completions") {
+                chat(
+                    """{"model":"m1","messages":[{"role":"user","content":[{"type":"text","text":"What is this?"},""" +
+                        imagePart("http://192.168.1.5/cat.jpg") + "," + imagePart(dataUrl(inline)) + "]}]}",
+                )
+            }
+            assertEquals(200, response.status.value)
+            val message = seen.single().messages.single()
+            assertEquals("What is this?", message.text)
+            assertEquals(listOf(sha256(linked) to "image/jpeg", sha256(inline) to "image/png"), message.images.map { it.sha256 to it.mime })
+        }
+    }
+
+    @Test
+    fun `five images over the whole request incl history are too_many_images and are recorded as error`() {
+        val fixture = ApiFixture()
+        fixture.run {
+            val image = imagePart(dataUrl(pngBytes()))
+            val response = client.post("/v1/chat/completions") {
+                chat(
+                    """{"messages":[{"role":"user","content":[$image,$image]},{"role":"assistant","content":"Two."},""" +
+                        """{"role":"user","content":[$image,$image,$image]}]}""",
+                )
+            }
+            val message = response.assertError(400, "invalid_request_error", "too_many_images")
+            assertTrue("5" in message && "4" in message, message)
+            assertEquals(0, fixture.backend.generateCalls)
+            assertEquals("error", fixture.requests.recent().single().outcome)
+        }
+    }
+
+    @Test
+    fun `image in a system or assistant message is image_not_allowed_here`() = ApiFixture().run {
+        val image = imagePart(dataUrl(pngBytes()))
+        client.post("/v1/chat/completions") {
+            chat("""{"messages":[{"role":"system","content":[$image]},{"role":"user","content":"Hi"}]}""")
+        }.assertError(400, "invalid_request_error", "image_not_allowed_here")
+    }
+
+    @Test
+    fun `link with internet off is internet_disabled and data images still work`() {
+        val fixture = ApiFixture(internetAccess = { false })
+        fixture.run {
+            client.post("/v1/chat/completions") {
+                chat("""{"messages":[{"role":"user","content":[${imagePart("https://example.org/a.png")}]}]}""")
+            }.assertError(400, "invalid_request_error", "internet_disabled")
+            val ok = client.post("/v1/chat/completions") {
+                chat("""{"messages":[{"role":"user","content":[${imagePart(dataUrl(pngBytes()))}]}]}""")
+            }
+            assertEquals(200, ok.status.value)
+        }
+    }
+
+    @Test
+    fun `unusable image bytes and failed downloads return their codes`() {
+        val fixture = ApiFixture(imageFetcher = { _, _, _, _ -> "<html></html>".toByteArray() })
+        fixture.run {
+            client.post("/v1/chat/completions") {
+                chat("""{"messages":[{"role":"user","content":[${imagePart("https://example.org/a.png")}]}]}""")
+            }.assertError(400, "invalid_request_error", "unsupported_image")
+            client.post("/v1/chat/completions") {
+                chat("""{"messages":[{"role":"user","content":[${imagePart("data:image/png;base64,%%%")}]}]}""")
+            }.assertError(400, "invalid_request_error", "unsupported_image")
+        }
+        ApiFixture(imageFetcher = { _, _, _, _ -> throw java.io.IOException("reset") }).run {
+            client.post("/v1/chat/completions") {
+                chat("""{"messages":[{"role":"user","content":[${imagePart("https://example.org/a.png")}]}]}""")
+            }.assertError(400, "invalid_request_error", "image_download_failed")
+        }
+    }
+
+    @Test
+    fun `a slow download does not block another client's text request`() {
+        val downloadStarted = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val fixture = ApiFixture(
+            imageFetcher = { _, _, _, _ ->
+                downloadStarted.complete(Unit)
+                release.await()
+                pngBytes()
+            },
+        )
+        fixture.run {
+            coroutineScope {
+                val imageRequest = async {
+                    client.post("/v1/chat/completions") {
+                        chat("""{"messages":[{"role":"user","content":[${imagePart("http://example.org/slow.png")}]}]}""")
+                    }
+                }
+                withTimeout(10_000) { downloadStarted.await() }
+                // The download is running and holds nothing of the engine.
+                assertEquals(0, fixture.engine.state.value.waiting)
+                assertFalse(fixture.engine.state.value.running)
+                val text = withTimeout(10_000) { client.post("/v1/chat/completions") { chat() } }
+                assertEquals(200, text.status.value)
+                assertFalse(imageRequest.isCompleted)
+                release.complete(Unit)
+                assertEquals(200, withTimeout(10_000) { imageRequest.await() }.status.value)
+                assertEquals(2, fixture.backend.generateCalls)
+            }
+        }
+    }
+
+    @Test
+    fun `a link image to a too-hot engine returns the hot error without calling the fetcher`() {
+        val fetches = AtomicInteger()
+        val fixture = ApiFixture(
+            gate = { EngineException.TooHot(30) },
+            imageFetcher = { _, _, _, _ -> fetches.incrementAndGet(); pngBytes() },
+        )
+        fixture.run {
+            val response = client.post("/v1/chat/completions") {
+                chat("""{"messages":[{"role":"user","content":[${imagePart("http://example.org/a.png")}]}]}""")
+            }
+            response.assertError(503, "server_error", "too_hot")
+            assertEquals("30", response.headers[HttpHeaders.RetryAfter])
+            assertEquals(0, fetches.get())
+            assertEquals("error", fixture.requests.recent().single().outcome)
+        }
+    }
+
+    @Test
+    fun `image request to a text model is refused before any download or load`() {
+        val fetches = AtomicInteger()
+        val fixture = ApiFixture(backend = FakeBackend(), imageFetcher = { _, _, _, _ -> fetches.incrementAndGet(); pngBytes() })
+        fixture.run {
+            val message = client.post("/v1/chat/completions") {
+                chat("""{"model":"m2","messages":[{"role":"user","content":[${imagePart("http://example.org/a.png")}]}]}""")
+            }.assertError(400, "invalid_request_error", "images_not_supported")
+            assertEquals("This model cannot read images", message)
+            assertEquals(0, fetches.get())
+            assertEquals(emptyList(), fixture.backend.loadCalls)
+            assertEquals("error", fixture.requests.recent().single().outcome)
+            assertEquals("m2", fixture.requests.recent().single().model)
+            // Text requests to the same model still work.
+            assertEquals(200, client.post("/v1/chat/completions") { chat() }.status.value)
+        }
+    }
+
+    @Test
+    fun `a text follow-up whose history holds an image is refused for a text model`() {
+        val fixture = ApiFixture(backend = FakeBackend())
+        fixture.run {
+            val image = imagePart(dataUrl(pngBytes()))
+            client.post("/v1/chat/completions") {
+                chat(
+                    """{"model":"m1","messages":[{"role":"user","content":[{"type":"text","text":"What?"},$image]},""" +
+                        """{"role":"assistant","content":"No idea."},{"role":"user","content":"Look again."}]}""",
+                )
+            }.assertError(400, "invalid_request_error", "images_not_supported")
+            assertEquals(0, fixture.backend.generateCalls)
+            assertEquals(emptyList(), fixture.backend.loadCalls)
+        }
+    }
+
+    @Test
+    fun `image request to a vision model is answered with the images`() = ApiFixture().run {
+        val image = pngBytes()
+        val body = client.post("/v1/chat/completions") {
+            chat("""{"model":"m1","messages":[{"role":"user","content":[{"type":"text","text":"Hi"},${imagePart(dataUrl(image))}]}]}""")
+        }.json()
+        val content = body.getValue("choices").jsonArray.single().jsonObject.getValue("message").jsonObject.getValue("content").jsonPrimitive.content
+        assertTrue(content.startsWith("[images: 1 ${sha256(image).take(8)}] "), content)
+    }
+
+    @Test
+    fun `the default test fetcher fails loudly`() {
+        val fixture = ApiFixture()
+        fixture.run {
+            client.post("/v1/chat/completions") {
+                chat("""{"messages":[{"role":"user","content":[${imagePart("http://example.org/a.png")}]}]}""")
+            }.assertError(500, "server_error", "internal_error")
+            assertTrue(fixture.logs.any { NO_FETCHER in (it.error?.message ?: "") }, fixture.logs.toString())
+        }
+    }
+
+    @Test
+    fun `the parsed chat body keeps no reference to the body bytes`() {
+        var body: ByteArray? = (
+            """{"model":"m1","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":[""" +
+                imagePart(dataUrl(pngBytes(100_000))) + "]}]}"
+            ).toByteArray()
+        val bodyRef = java.lang.ref.WeakReference(body)
+        var model: String? = null
+        val input = parseChatBody(body!!) { model = it }
+        body = null
+        assertEquals("m1", model)
+        assertEquals("m1", input.modelId)
+        assertTrue(input.stream)
+        assertTrue(input.includeUsage)
+        assertEquals(1, input.parsed.imageCount)
+        // Best effort: a few collections, the body must be gone while the parsed input is still in use.
+        repeat(20) { if (bodyRef.get() != null) { System.gc(); Thread.sleep(20) } }
+        assertNull(bodyRef.get())
+        assertEquals(1, input.parsed.imageCount)
+    }
+
+    @Test
+    fun `a chat body without Content-Length is read and limited too`() = ApiFixture().run {
+        fun chunked(text: String) = object : io.ktor.http.content.OutgoingContent.WriteChannelContent() {
+            override val contentType = io.ktor.http.ContentType.Application.Json
+            override suspend fun writeTo(channel: io.ktor.utils.io.ByteWriteChannel) {
+                text.toByteArray().asList().chunked(1024).forEach { channel.writeFully(it.toByteArray()) }
+            }
+        }
+        val ok = client.post("/v1/chat/completions") { auth(); setBody(chunked(CHAT_BODY)) }
+        assertEquals(200, ok.status.value, ok.bodyAsText())
+        val prefix = """{"messages":[{"role":"user","content":""""
+        val big = prefix + "x".repeat(56 * 1024 * 1024 - prefix.length + 1) + """"}]}"""
+        client.post("/v1/chat/completions") { auth(); setBody(chunked(big)) }
+            .assertError(413, "invalid_request_error", "request_too_large")
     }
 }

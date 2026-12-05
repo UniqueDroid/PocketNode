@@ -13,9 +13,9 @@ Reference device: Pixel 7 Pro (Tensor G2, Mali-G710, 12 GB RAM).
 
 ## Status
 
-**Stage 9: web admin at `/admin/` (sign in with an admin password), several named API keys, and a built-in chat in the browser.**
+**Stage 10: image input for vision models (Gemma 4 E2B) in the API and in the web chat, on top of the stage 9 web admin at `/admin/`, named API keys and the built-in chat.**
 
-GPU inference on the Pixel 7 Pro works (about 10–12 tokens/s with `gemma-4-E2B-it`). The remaining device checks are in [docs/geraetetest-stufe-2.md](docs/geraetetest-stufe-2.md), [docs/geraetetest-stufe-3.md](docs/geraetetest-stufe-3.md), [docs/geraetetest-stufe-4.md](docs/geraetetest-stufe-4.md), [docs/geraetetest-stufe-5.md](docs/geraetetest-stufe-5.md), [docs/geraetetest-stufe-6.md](docs/geraetetest-stufe-6.md), [docs/geraetetest-stufe-7.md](docs/geraetetest-stufe-7.md), [docs/geraetetest-stufe-8.md](docs/geraetetest-stufe-8.md) and [docs/geraetetest-stufe-9.md](docs/geraetetest-stufe-9.md).
+GPU inference on the Pixel 7 Pro works (about 10–12 tokens/s with `gemma-4-E2B-it`). The remaining device checks are in [docs/geraetetest-stufe-2.md](docs/geraetetest-stufe-2.md), [docs/geraetetest-stufe-3.md](docs/geraetetest-stufe-3.md), [docs/geraetetest-stufe-4.md](docs/geraetetest-stufe-4.md), [docs/geraetetest-stufe-5.md](docs/geraetetest-stufe-5.md), [docs/geraetetest-stufe-6.md](docs/geraetetest-stufe-6.md), [docs/geraetetest-stufe-7.md](docs/geraetetest-stufe-7.md), [docs/geraetetest-stufe-8.md](docs/geraetetest-stufe-8.md), [docs/geraetetest-stufe-9.md](docs/geraetetest-stufe-9.md) and [docs/geraetetest-stufe-10.md](docs/geraetetest-stufe-10.md).
 
 | Stage | Content | State |
 |---|---|---|
@@ -28,7 +28,7 @@ GPU inference on the Pixel 7 Pro works (about 10–12 tokens/s with `gemma-4-E2B
 | 7 Tool calling and load progress | `tools` / `tool_choice` / `tool_calls` in the chat API, test chat tool switch, RAM progress bar while a model loads | done, device test open |
 | 8 Performance | Conversation reuse (KV cache) across requests, memory measurement fix, optimizer tries speculative decoding and YNNPACK | done, device test open |
 | 9 Web admin | Web admin at `/admin/`, several named API keys, built-in chat with text and PDF attachments | done, device test open |
-| 10 Images | Image input (vision) in the API and in the web chat | open |
+| 10 Images | Image input (vision) in the API and in the web chat, internet access switch for image links | done, device test open |
 | 11 Web search and tools | Web search and tools in the web chat; decides whether PocketNode may go online | open |
 | 12 Embeddings | `/v1/embeddings`, evaluate the LiteRT-LM embedding engine | open |
 
@@ -44,6 +44,7 @@ Design and plans:
 - [Design for stage 7: tool calling and load progress](docs/superpowers/specs/2026-12-03-pocketnode-tool-calling-design.md)
 - [Design for stage 8: performance](docs/superpowers/specs/2026-12-04-pocketnode-performance-design.md)
 - [Design for stage 9: web admin, API keys, chat](docs/superpowers/specs/2026-12-04-pocketnode-web-admin-design.md)
+- [Design for stage 10: images](docs/superpowers/specs/2026-12-05-pocketnode-images-design.md)
 
 ## Modules
 
@@ -111,7 +112,7 @@ Since stage 9 the server also serves a web admin on the same port, at `http://<p
 - **Storage:** chats live only in the browser (`localStorage`), nothing is stored on the phone. If the browser blocks storage, the chat works for the session only and says so. The browser keeps them per address (host and port): after a port change, or when the page is opened under another address (IP instead of Tailscale name), the chat list is empty; the chats are still there under the old address.
 - **Titles** come from the first message; the page sends no background requests, so the kept conversation of stage 8 is not displaced.
 - If a request fails or the connection breaks, the message stays in the chat marked "not answered" with a button to send it again.
-- Requests from the chat appear as "Web chat" in the request list. Images, web search and tools are not part of this stage.
+- Requests from the chat appear as "Web chat" in the request list. Images are described under [Images](#images); web search and tools are not part of the chat yet.
 
 **Security**
 
@@ -236,10 +237,10 @@ POCKETNODE_TEST_MODEL=~/pocketnode-models/granite-350m.litertlm ./gradlew :core:
 | Endpoint | Auth | Behaviour |
 |---|---|---|
 | `GET /health` | no | Status (`ok`, `loading`, `no_model`, `unavailable`), loaded model, active accelerator, queue length, `thermal` level, `battery_c` (battery temperature in °C, omitted when unknown), `heat` (`admit`, `reject_new`, `abort_running`: what the heat guard currently does with requests), `profile` (`bundled`, `measured`, `none`, `optimizing`) |
-| `GET /v1/models` | Bearer | All installed models |
+| `GET /v1/models` | Bearer | All installed models; models that can read images carry the extra field `capabilities: ["vision"]` (omitted for the others) |
 | `POST /v1/chat/completions` | Bearer | JSON response, or an SSE stream with `"stream": true` |
 
-Supported request fields: `model`, `messages` (roles `system`/`developer`, `user`, `assistant`, `tool`; text only; the last message must be from `user` or `tool`), `stream`, `max_tokens`, `max_completion_tokens`, `temperature`, `top_p`, `top_k`, `stop`, `stream_options.include_usage`, `tools`, `tool_choice`, `parallel_tool_calls`. Unknown fields are ignored.
+Supported request fields: `model`, `messages` (roles `system`/`developer`, `user`, `assistant`, `tool`; text, plus images in `user` messages, see [Images](#images); the last message must be from `user` or `tool`), `stream`, `max_tokens`, `max_completion_tokens`, `temperature`, `top_p`, `top_k`, `stop`, `stream_options.include_usage`, `tools`, `tool_choice`, `parallel_tool_calls`. Unknown fields are ignored.
 
 One generation runs at a time, up to four more wait in a queue. A request for another installed model switches the model. When a streaming client disconnects, the generation stops.
 
@@ -266,6 +267,41 @@ curl -s http://<IP>:8080/v1/chat/completions \
 
 **Load progress:** while a model loads, the Models screen (row of that model) and the overview show a bar with "RAM 2.1 / 4.9 GB": the growth of the app's memory since the load started against the expected requirement. It is not shown for the candidate loads of an engine optimization.
 
+### Images
+
+Since stage 10 models that can read images (for example `gemma-4-E2B-it`) accept them in the API and in the web chat: describe a photo, read the text of a screenshot, explain a diagram.
+
+**In the API:** a `user` message may contain OpenAI content parts `{"type":"image_url","image_url":{"url":"…"}}` next to `{"type":"text",…}` parts. `url` is either a `data:image/…;base64,…` URL or an `http(s)` link that PocketNode downloads. `detail` is accepted and ignored. Images in `system`, `assistant` or `tool` messages are refused (`image_not_allowed_here`). The images of a message go to the model before its text.
+
+```bash
+curl -s localhost:8080/v1/chat/completions -H "Authorization: Bearer dev" -H "Content-Type: application/json" -d '{
+  "model":"gemma-4-E2B-it",
+  "messages":[{"role":"user","content":[
+    {"type":"text","text":"What is in this picture?"},
+    {"type":"image_url","image_url":{"url":"https://example.com/photo.jpg"}}]}]}'
+```
+
+**Limits** (a request that breaks one gets `400` in the usual error format):
+
+| Limit | Value | Code |
+|---|---|---|
+| Images per request, **earlier messages included** | 4 | `too_many_images` (the message says how many there were) |
+| Size per image after base64 decoding or download | 10 MB | `image_too_large` |
+| Formats, recognised by the first bytes, not by the declared type | JPEG, PNG, WebP, GIF (first frame) | `unsupported_image` |
+| Download time per request | 15 s in total | `image_download_failed` |
+| Redirects | 3, only to `http`/`https` | `image_download_failed` |
+| Request body of `/v1/chat/completions` (and the web chat) | 56 MiB (other routes: 4 MiB) | `413 request_too_large` |
+
+At most 2 requests download images at the same time and at most 2 large chat bodies are read at the same time; further ones wait their turn. Other clients are never held up by a slow download, because the images are fetched before the request enters the queue. PocketNode does not resize images for the model: LiteRT-LM scales them itself (about 280 tokens per image).
+
+**Internet access:** image links are downloaded by PocketNode, so the setting **Internet access** (German: „Internetzugriff“, app Settings and web admin Settings, default **on**) applies. Switched off, links get `400 internet_disabled` and only `data:` images work. The change takes effect on the next request, without a restart. Links into the home network are allowed, and plain `http://` links work too (for example `http://192.168.1.20/cam.jpg`). PocketNode downloads only what a request names and never returns downloaded content other than as the image the model reads. Web search (stage 11) will use the same switch.
+
+**Which models can see:** the capability is read from the model file. The vision backend is started only for models that have a vision encoder, with the same accelerator as the model (CPU or GPU; CPU when the model runs on the NPU). Models without one (`Qwen`, `DeepSeek`, `granite`) answer an image request with `400 images_not_supported` ("This model cannot read images") before anything is downloaded or loaded. The app (Models screen, only while the server runs) and the web admin (Models page, chat model picker) mark such models "Images" (German: „Bilder“). If the vision backend cannot start, the model loads text-only and logs a WARN; if vision fails while running, the model counts as text-only until it is loaded again. The very first load of a vision model builds an engine cache and can take long once (100 s on a development PC); later loads are quick. On the development PC the first image mapped about 1 GB more memory, and the manifest sets `android:largeHeap` because a request with four large images is big.
+
+**Open WebUI:** enable "Vision" for the model in the model's settings in Open WebUI; then it offers image upload. Open WebUI sends the earlier images again with every turn, so the limit of 4 counts them: when it is reached, start a new chat. The kept conversation (stage 8) still applies when the images in the history are unchanged.
+
+**Web chat:** add images with the image button, by drag and drop or by pasting (only a clipboard that holds nothing but an image; a copied web page pastes as text). Chips show the images before sending, the history shows thumbnails. Every image is scaled in the browser to at most 1600 px on the long side and encoded again, which applies the camera's EXIF orientation and removes metadata such as the location. The pictures are stored in the browser's IndexedDB (per browser and per address, like the chats; the chat keeps only a SHA-256 hash), so the history is resent byte for byte. If IndexedDB is not available (for example over plain HTTP in some browsers), images can still be sent in that session, with a notice. A dialog appears when a message would exceed 4 images including the history. With a text-only model selected the chat shows a hint and does not send images. Every code block in an answer has a "Copy" button that copies the plain text of the block.
+
 ### Conversation reuse
 
 Chat clients such as Open WebUI re-send the whole history with every message. By default PocketNode keeps the LiteRT-LM conversation of the last request in memory (one conversation at most) and, when the next request continues it, sends only the new message: the history is not read again, so the time to the first token no longer grows with the length of the chat. `usage.prompt_tokens` still counts the full prompt (kept history plus new message).
@@ -290,7 +326,8 @@ All errors use the OpenAI format `{"error": {"message", "type", "code"}}`.
 | 401 | `invalid_api_key` | API key missing, wrong, blocked or deleted |
 | 404 | `model_not_found`, `not_found` | Model not installed, or unknown endpoint |
 | 405 | `method_not_allowed` | Wrong HTTP method |
-| 413 | `request_too_large` | Body larger than 4 MiB |
+| 400 | `too_many_images`, `image_too_large`, `unsupported_image`, `image_download_failed`, `images_not_supported`, `internet_disabled`, `image_not_allowed_here` | Image problems, see [Images](#images) |
+| 413 | `request_too_large` | Body larger than 4 MiB (chat completions: 56 MiB) |
 | 429 | `queue_full` | Queue is full, see `Retry-After` |
 | 500 | `internal_error` | Unexpected error, details only in the log |
 | 503 | `no_model`, `model_load_failed`, `unavailable` | No model, loading failed, or the device refuses requests (see `Retry-After`) |

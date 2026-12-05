@@ -53,6 +53,8 @@ data class AdminModel(
     val source: String,
     val loaded: Boolean,
     val profiled: Boolean,
+    /** Whether the model can read images. */
+    val vision: Boolean,
 )
 
 /** The settings the web admin may change. */
@@ -66,6 +68,7 @@ data class AdminSettings(
     val autostart: Boolean,
     @SerialName("idle_unload_minutes") val idleUnloadMinutes: Int,
     @SerialName("conversation_reuse") val conversationReuse: Boolean,
+    @SerialName("internet_access") val internetAccess: Boolean,
 )
 
 /** A partial settings change: null fields stay as they are. */
@@ -79,6 +82,7 @@ data class AdminSettingsPatch(
     val autostart: Boolean? = null,
     @SerialName("idle_unload_minutes") val idleUnloadMinutes: Int? = null,
     @SerialName("conversation_reuse") val conversationReuse: Boolean? = null,
+    @SerialName("internet_access") val internetAccess: Boolean? = null,
 )
 
 /** Result of a settings change: whether the server restarts now, and the port it will listen on. */

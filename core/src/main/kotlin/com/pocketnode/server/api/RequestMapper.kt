@@ -16,8 +16,17 @@ import kotlinx.serialization.json.JsonPrimitive
 
 private const val MAX_STOP_SEQUENCES = 4
 
+/**
+ * A validated request whose images are not resolved yet: [generation] has no images, [imageSources] holds the
+ * images of each message (same index as `generation.messages`) for [ImageResolver].
+ */
+class ParsedChatRequest(val generation: GenerationRequest, val imageSources: List<List<ImageSource>>) {
+    /** All images of the request, earlier messages included. */
+    val imageCount: Int get() = imageSources.sumOf { it.size }
+}
+
 /** Validates the request and translates it for the engine. Throws [ApiError] with status 400. */
-fun ChatCompletionRequest.toGenerationRequest(): GenerationRequest {
+fun ChatCompletionRequest.toParsedRequest(): ParsedChatRequest {
     if (messages.isEmpty()) {
         throw ApiError.badRequest("messages_required", "'messages' must contain at least one message")
     }
@@ -40,11 +49,11 @@ fun ChatCompletionRequest.toGenerationRequest(): GenerationRequest {
     if (topK != null && topK < 1) {
         throw ApiError.badRequest("invalid_sampling", "'top_k' must be at least 1")
     }
-    val mapped = messages.toChatMessages()
+    val (mapped, imageSources) = messages.toChatMessages()
     if (mapped.last().role != Role.USER && mapped.last().role != Role.TOOL) {
         throw ApiError.badRequest("last_message_must_be_user", "The last message must have the role 'user' or 'tool'")
     }
-    return GenerationRequest(
+    val generation = GenerationRequest(
         messages = mapped,
         maxTokens = limit,
         sampling = Sampling(temperature, topP, topK),
@@ -52,6 +61,7 @@ fun ChatCompletionRequest.toGenerationRequest(): GenerationRequest {
         tools = toolSpecs,
         toolChoice = choice,
     )
+    return ParsedChatRequest(generation, imageSources)
 }
 
 private val TOOL_NAME = Regex("^[a-zA-Z0-9_-]{1,64}$")
@@ -108,11 +118,20 @@ private fun JsonElement?.toToolChoice(tools: List<ToolSpec>): ToolChoiceSpec {
 private fun JsonObject.stringOrNull(key: String): String? =
     (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
 
-private fun List<MessageDto>.toChatMessages(): List<ChatMessage> {
+/** The messages for the engine and, per message, its image parts (only user messages may have any). */
+private fun List<MessageDto>.toChatMessages(): Pair<List<ChatMessage>, List<List<ImageSource>>> {
     // Names of the calls seen so far, so that a tool message finds the function it answers.
     val callNames = mutableMapOf<String, String>()
-    return map { dto ->
+    val images = mutableListOf<List<ImageSource>>()
+    val messages = map { dto ->
         val role = dto.role.toRole()
+        // Tool results and assistant messages with calls may come without content.
+        val contentOptional = role == Role.TOOL || (role == Role.ASSISTANT && !dto.toolCalls.isNullOrEmpty())
+        val content = if (contentOptional && (dto.content == null || dto.content is JsonNull)) NO_CONTENT else dto.content.toContent()
+        if (role != Role.USER && content.images.isNotEmpty()) {
+            throw ApiError.badRequest("image_not_allowed_here", "Images are only allowed in user messages, not in '${dto.role}' messages")
+        }
+        images += content.images
         when {
             role == Role.ASSISTANT && !dto.toolCalls.isNullOrEmpty() -> {
                 val calls = dto.toolCalls.map { call ->
@@ -125,8 +144,7 @@ private fun List<MessageDto>.toChatMessages(): List<ChatMessage> {
                     ToolCall(id, name, function.arguments.toArgumentsJson())
                 }
                 calls.forEach { callNames[it.id] = it.name }
-                val text = if (dto.content == null || dto.content is JsonNull) "" else dto.content.toText()
-                ChatMessage(Role.ASSISTANT, text, toolCalls = calls)
+                ChatMessage(Role.ASSISTANT, content.text, toolCalls = calls)
             }
             role == Role.TOOL -> {
                 val id = dto.toolCallId
@@ -135,11 +153,12 @@ private fun List<MessageDto>.toChatMessages(): List<ChatMessage> {
                         "invalid_tool_call_id",
                         "'tool_call_id' ${id?.let { "'$it' " } ?: ""}does not match a tool call of an earlier assistant message",
                     )
-                ChatMessage(Role.TOOL, if (dto.content == null || dto.content is JsonNull) "" else dto.content.toText(), toolCallId = id, toolName = name)
+                ChatMessage(Role.TOOL, content.text, toolCallId = id, toolName = name)
             }
-            else -> ChatMessage(role, dto.content.toText())
+            else -> ChatMessage(role, content.text)
         }
     }
+    return messages to images
 }
 
 /**
@@ -166,20 +185,43 @@ private fun String.toRole(): Role = when (this) {
     else -> throw ApiError.badRequest("unsupported_role", "The role '$this' is not supported")
 }
 
-private fun JsonElement?.toText(): String {
-    fun unsupported(): Nothing =
-        throw ApiError.badRequest("unsupported_content", "'content' must be text (string or text parts)")
+/** The text of a message (text parts joined with newlines) and its images in order. */
+private class Content(val text: String, val images: List<ImageSource>)
+
+private val NO_CONTENT = Content("", emptyList())
+
+private fun JsonElement?.toContent(): Content {
+    fun unsupported(): Nothing = throw ApiError.badRequest(
+        "unsupported_content",
+        "'content' must be a string or an array of 'text' and 'image_url' parts",
+    )
     return when {
-        this is JsonPrimitive && isString -> content
-        this is JsonArray -> joinToString("\n") { part ->
-            val obj = part as? JsonObject ?: unsupported()
-            val type = (obj["type"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-            val text = (obj["text"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-            if (type != "text" || text == null) unsupported()
-            text
+        this is JsonPrimitive && isString -> Content(content, emptyList())
+        this is JsonArray -> {
+            val texts = mutableListOf<String>()
+            val images = mutableListOf<ImageSource>()
+            for (part in this) {
+                val obj = part as? JsonObject ?: unsupported()
+                when (obj.stringOrNull("type")) {
+                    "text" -> texts += obj.stringOrNull("text") ?: unsupported()
+                    "image_url" -> images += obj["image_url"].toImageSource()
+                    else -> unsupported()
+                }
+            }
+            Content(texts.joinToString("\n"), images)
         }
         else -> unsupported()
     }
+}
+
+/** `image_url` is `{"url": …, "detail": …}` (OpenAI; `detail` is ignored) or, leniently, the URL string itself. */
+private fun JsonElement?.toImageSource(): ImageSource {
+    val url = when (this) {
+        is JsonObject -> stringOrNull("url")
+        is JsonPrimitive -> content.takeIf { isString }
+        else -> null
+    } ?: throw ApiError.badRequest("unsupported_image", "An 'image_url' part needs a 'url' string")
+    return parseImageUrl(url)
 }
 
 private fun JsonElement?.toStopList(): List<String> {

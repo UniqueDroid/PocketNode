@@ -125,10 +125,11 @@ export function toast(message, kind = 'ok') {
 /**
  * Modal dialog. content: nodes for the body. actions: [{ label, kind, value, onClick }]; onClick may return
  * false (or a promise of false) to keep the dialog open. Resolves with the chosen value, null on Escape.
+ * wide: room for a large image.
  */
-export function openDialog({ title, content = [], actions = [], form = false }) {
+export function openDialog({ title, content = [], actions = [], form = false, wide = false }) {
   return new Promise((resolve) => {
-    const dialog = el('dialog', { class: 'dialog', 'aria-labelledby': 'dialog-title' });
+    const dialog = el('dialog', { class: ['dialog', wide ? 'dialog-wide' : null], 'aria-labelledby': 'dialog-title' });
     let result = null;
     const buttons = actions.map((action) => el('button', {
       type: action.submit ? 'submit' : 'button',

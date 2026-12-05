@@ -1,16 +1,20 @@
 package com.pocketnode.server.engine.litert
 
 import com.pocketnode.server.api.ServerLog
+import com.pocketnode.server.api.toApiError
 import com.pocketnode.server.engine.Accelerator
 import com.pocketnode.server.engine.BackendLoadException
 import com.pocketnode.server.engine.ChatMessage
+import com.pocketnode.server.engine.EngineException
 import com.pocketnode.server.engine.EngineOptions
 import com.pocketnode.server.engine.FinishReason
 import com.pocketnode.server.engine.GenerationEvent
 import com.pocketnode.server.engine.GenerationEvent.Done
 import com.pocketnode.server.engine.GenerationEvent.Token
 import com.pocketnode.server.engine.GenerationRequest
+import com.pocketnode.server.engine.ImageInput
 import com.pocketnode.server.engine.LoadedModel
+import com.pocketnode.server.engine.ModelCapabilities
 import com.pocketnode.server.engine.ModelFile
 import com.pocketnode.server.engine.Role
 import com.pocketnode.server.engine.ToolCall
@@ -51,12 +55,29 @@ private class FakeRuntime(
     @Volatile var failSend: Throwable? = null,
     /** Thrown before any output by a send to a conversation that already holds a turn (the engine refusing reuse). */
     @Volatile var failContinuedSend: Throwable? = null,
+    /** Thrown by every send before any output (e.g. an engine error about images). */
+    @Volatile var failBeforeOutput: Throwable? = null,
     /** Every reply carries channel content (reasoning) before its text, like a template that thinks by default. */
     @Volatile var channelContent: Boolean = false,
     /** Loads with any engine option fail (a stale profile, an option the model no longer supports). */
     val failWithOptions: Boolean = false,
+    /** What the model file says about vision; `null` makes reading it fail. */
+    val vision: Boolean? = false,
+    /** Opening with the vision backend fails (e.g. its delegate cannot start); text-only works. */
+    val failVisionInit: Boolean = false,
 ) : LiteRtRuntime {
     val opened = CopyOnWriteArrayList<Pair<String, Accelerator>>()
+
+    /** The vision flag of every open, in order. */
+    val openedVision = CopyOnWriteArrayList<Boolean>()
+
+    /** Paths whose capabilities were read, in order. */
+    val visionReads = CopyOnWriteArrayList<String>()
+
+    override fun hasVision(modelPath: String): Boolean {
+        visionReads += modelPath
+        return vision ?: throw IllegalStateException("cannot read model info")
+    }
     val npuDirs = CopyOnWriteArrayList<String?>()
     val openedOptions = CopyOnWriteArrayList<EngineOptions>()
     val sessions = CopyOnWriteArrayList<FakeSession>()
@@ -74,13 +95,16 @@ private class FakeRuntime(
         npuLibraryDir: String?,
         log: ServerLog,
         options: EngineOptions,
+        vision: Boolean,
     ): LiteRtSession {
         opened += modelPath to accelerator
+        openedVision += vision
         openedOptions += options
         logs += log
         npuDirs += npuLibraryDir
         if (accelerator in failOn) throw IllegalStateException("$accelerator intentionally broken")
         if (failWithOptions && options.any) throw IllegalStateException("options not supported")
+        if (failVisionInit && vision) throw IllegalStateException("vision delegate failed")
         return FakeSession(this, sessions.size).also { sessions += it }
     }
 }
@@ -125,15 +149,27 @@ private class FakeConversation(val session: FakeSession, val plan: ConversationP
 
     /** The tool choice of every send, in order. */
     val toolChoices = CopyOnWriteArrayList<ToolChoiceSpec?>()
+
+    /** The image bytes every send could look up, in order. */
+    val sentImages = CopyOnWriteArrayList<Map<String, ImageInput>>()
     var tokens = 0
 
     override fun tokenCount(): Int = tokens
 
-    override fun send(message: LiteRtMessageSpec, toolChoice: ToolChoiceSpec?, onDone: (Int?, Int?) -> Unit): Flow<SessionOutput> = flow {
+    override fun send(
+        message: LiteRtMessageSpec,
+        toolChoice: ToolChoiceSpec?,
+        images: Map<String, ImageInput>,
+        onDone: (Int?, Int?) -> Unit,
+    ): Flow<SessionOutput> = flow {
         check(!closed) { "conversation closed" }
+        // Like the real translation: a message whose image bytes are missing cannot be sent.
+        message.imageHashes.forEach { check(it in images) { "image $it missing" } }
         sent += message
+        sentImages += images
         toolChoices += toolChoice
         if (sent.size > 1) runtime.failContinuedSend?.let { throw it }
+        runtime.failBeforeOutput?.let { throw it }
         val reject = plan.tools.isNotEmpty() && session.rejected < runtime.rejectTools
         if (reject && !runtime.rejectAfterText) {
             session.rejected++
@@ -469,6 +505,183 @@ class LiteRtLmBackendTest {
         val events = backend.generate(toolRequest.copy(toolChoice = ToolChoiceSpec.None)).toList()
         assertEquals(listOf(Token("Hal"), Token("lo"), Done(FinishReason.STOP, Usage(7, 2))), events)
         assertEquals(emptyList(), runtime.sessions.single().plans.single().tools)
+    }
+
+    private val cat = ImageInput.of(byteArrayOf(-1, -40, -1, 1), "image/jpeg")
+    private val dog = ImageInput.of(byteArrayOf(-1, -40, -1, 2), "image/jpeg")
+    private fun imageTurn(vararg messages: ChatMessage) = GenerationRequest(messages.toList())
+
+    @Test
+    fun `vision model opens the vision backend and images reach the engine as bytes`() = runTest {
+        val runtime = FakeRuntime(vision = true)
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        assertEquals(LoadedModel("gemma", Accelerator.GPU, 1280, vision = true), backend.load(model, Accelerator.GPU, 4))
+        assertEquals(listOf(true), runtime.openedVision.toList())
+        val events = backend.generate(imageTurn(ChatMessage(Role.USER, "What?", images = listOf(cat, dog)))).toList()
+        assertEquals(Done(FinishReason.STOP, Usage(7, 2)), events.last())
+        val conversation = runtime.sessions.single().conversations.single()
+        assertEquals(listOf(cat.sha256, dog.sha256), conversation.sent.single().imageHashes)
+        assertTrue(conversation.sentImages.single().getValue(dog.sha256).bytes.contentEquals(dog.bytes))
+    }
+
+    @Test
+    fun `text model opens no vision backend and refuses images`() = runTest {
+        val runtime = FakeRuntime(vision = false)
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        assertEquals(LoadedModel("gemma", Accelerator.GPU, 1280, vision = false), backend.load(model, Accelerator.GPU, 4))
+        assertEquals(listOf(false), runtime.openedVision.toList())
+        val error = assertFailsWith<EngineException.ImagesNotSupported> {
+            backend.generate(imageTurn(ChatMessage(Role.USER, "What?", images = listOf(cat)))).toList()
+        }
+        assertEquals("gemma", error.modelId)
+        assertEquals("images_not_supported", error.toApiError().code)
+        // Nothing reached the engine, so no image was silently dropped.
+        assertTrue(runtime.sessions.single().plans.isEmpty())
+        // Text still works.
+        assertEquals(Done(FinishReason.STOP, Usage(7, 2)), backend.generate(request).toList().last())
+    }
+
+    @Test
+    fun `a text follow-up whose history holds an image is refused by a text session`() = runTest {
+        val runtime = FakeRuntime(vision = false)
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        assertFailsWith<EngineException.ImagesNotSupported> {
+            backend.generate(
+                imageTurn(ChatMessage(Role.USER, "What?", images = listOf(cat)), ChatMessage(Role.ASSISTANT, "A cat."), ChatMessage(Role.USER, "Sure?")),
+            ).toList()
+        }
+        assertTrue(runtime.sessions.single().plans.isEmpty())
+    }
+
+    @Test
+    fun `a vision executor failure at run time makes the session text-only`() = runTest {
+        val runtime = FakeRuntime(vision = true)
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        // What RealConversation throws for "Vision executor ..." (it does not know the model id).
+        runtime.failBeforeOutput = EngineException.ImagesNotSupported(null)
+        val error = assertFailsWith<EngineException.ImagesNotSupported> {
+            backend.generate(imageTurn(ChatMessage(Role.USER, "What?", images = listOf(cat)))).toList()
+        }
+        assertEquals("gemma", error.modelId)
+        runtime.failBeforeOutput = null
+        val warnings = logs.filter { it.first == ServerLog.Level.WARN }
+        assertEquals(1, warnings.size, warnings.toString())
+        assertTrue("gemma" in warnings.single().second && "text-only" in warnings.single().second, warnings.toString())
+        // Later image requests are refused at once, without a conversation and without another warning.
+        val conversations = runtime.sessions.single().conversations.size
+        assertEquals("gemma", assertFailsWith<EngineException.ImagesNotSupported> {
+            backend.generate(imageTurn(ChatMessage(Role.USER, "And?", images = listOf(cat)))).toList()
+        }.modelId)
+        assertEquals(conversations, runtime.sessions.single().conversations.size)
+        assertEquals(1, logs.count { it.first == ServerLog.Level.WARN })
+        // Text still works; a new load tries vision again.
+        assertEquals(Done(FinishReason.STOP, Usage(7, 2)), backend.generate(request).toList().last())
+        assertEquals(true, backend.load(model, Accelerator.GPU, 4).vision)
+    }
+
+    @Test
+    fun `vision init failure loads text only and logs a warning`() = runTest {
+        val runtime = FakeRuntime(vision = true, failVisionInit = true)
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        val loaded = backend.load(model, Accelerator.GPU, 4)
+        assertEquals(LoadedModel("gemma", Accelerator.GPU, 1280, vision = false), loaded)
+        // Once with the vision backend, once without it on the same accelerator.
+        assertEquals(listOf(Accelerator.GPU to true, Accelerator.GPU to false), runtime.opened.map { it.second }.zip(runtime.openedVision))
+        val warning = logs.single { it.first == ServerLog.Level.WARN }.second
+        assertTrue("gemma" in warning && "without image support" in warning, warning)
+        assertFailsWith<EngineException.ImagesNotSupported> {
+            backend.generate(imageTurn(ChatMessage(Role.USER, "What?", images = listOf(cat)))).toList()
+        }
+    }
+
+    @Test
+    fun `a tier that fails with and without vision falls back to the next tier with vision`() = runTest {
+        val runtime = FakeRuntime(vision = true, failOn = setOf(Accelerator.GPU))
+        val loaded = backend(runtime, StandardTestDispatcher(testScheduler)).load(model, Accelerator.GPU, 4)
+        assertEquals(LoadedModel("gemma", Accelerator.CPU, 1280, vision = true), loaded)
+        assertEquals(
+            listOf(Accelerator.GPU to true, Accelerator.GPU to false, Accelerator.CPU to true),
+            runtime.opened.map { it.second }.zip(runtime.openedVision),
+        )
+        assertTrue(logs.none { "without image support" in it.second }, logs.toString())
+    }
+
+    @Test
+    fun `capabilities are read once per file version and a read failure means no vision`() = runTest {
+        val file = java.io.File.createTempFile("model", ".litertlm").apply { writeText("v1"); deleteOnExit() }
+        val onDisk = ModelFile("disk", file.path, file.length())
+        val runtime = FakeRuntime(vision = true)
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        assertEquals(ModelCapabilities(vision = true), backend.capabilities(onDisk))
+        assertEquals(ModelCapabilities(vision = true), backend.capabilities(onDisk))
+        assertEquals(1, runtime.visionReads.size)
+        // A replaced file (new size and time) is read again.
+        file.writeText("version 2")
+        file.setLastModified(file.lastModified() + 5_000)
+        backend.capabilities(onDisk)
+        assertEquals(2, runtime.visionReads.size)
+
+        val broken = backend(FakeRuntime(vision = null), StandardTestDispatcher(testScheduler))
+        assertEquals(ModelCapabilities(vision = false), broken.capabilities(onDisk))
+        assertEquals(ModelCapabilities(vision = false), broken.capabilities(onDisk))
+        val warnings = logs.filter { it.first == ServerLog.Level.WARN }
+        assertEquals(1, warnings.size, warnings.toString())
+        assertTrue("disk" in warnings.single().second, warnings.toString())
+        // A model whose file cannot be read loads without the vision backend.
+        val brokenRuntime = FakeRuntime(vision = null)
+        backend(brokenRuntime, StandardTestDispatcher(testScheduler)).load(onDisk, Accelerator.CPU, 4)
+        assertEquals(listOf(false), brokenRuntime.openedVision.toList())
+        file.delete()
+    }
+
+    @Test
+    fun `a text follow-up after an image reuses the conversation and a changed image starts fresh`() = runTest {
+        val runtime = FakeRuntime(vision = true)
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        val first = ChatMessage(Role.USER, "What is this?", images = listOf(cat))
+        backend.generate(imageTurn(first)).toList()
+        logs.clear()
+        // The client resends the image with the history each turn.
+        backend.generate(imageTurn(first, ChatMessage(Role.ASSISTANT, "Hallo"), ChatMessage(Role.USER, "And the colour?"))).toList()
+        val session = runtime.sessions.single()
+        assertEquals(1, session.conversations.size)
+        assertEquals(LiteRtMessageSpec(LiteRtMessageSpec.Kind.USER, "And the colour?"), session.conversations.single().sent.last())
+        assertTrue(logs.any { "Conversation reused" in it.second }, logs.toString())
+
+        // The same turn with a different image in the history starts fresh and gets all images.
+        val changed = ChatMessage(Role.USER, "What is this?", images = listOf(dog))
+        backend.generate(imageTurn(changed, ChatMessage(Role.ASSISTANT, "Hallo"), ChatMessage(Role.USER, "And the colour?"))).toList()
+        assertEquals(2, session.conversations.size)
+        assertEquals(listOf(dog.sha256), session.plans[1].history.first().imageHashes)
+        assertEquals(setOf(dog.sha256), session.plans[1].images.keys)
+        assertTrue(logs.any { "history differs" in it.second }, logs.toString())
+    }
+
+    @Test
+    fun `an unreadable image is reported as such and not taken for a reuse refusal`() = runTest {
+        val runtime = FakeRuntime(vision = true)
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        val first = ChatMessage(Role.USER, "Hi")
+        backend.generate(imageTurn(first)).toList()
+        runtime.failContinuedSend = EngineException.ImageUnreadable()
+        logs.clear()
+        val error = assertFailsWith<EngineException.ImageUnreadable> {
+            backend.generate(
+                imageTurn(first, ChatMessage(Role.ASSISTANT, "Hallo"), ChatMessage(Role.USER, "And this?", images = listOf(cat))),
+            ).toList()
+        }
+        assertEquals("unsupported_image", error.toApiError().code)
+        assertTrue(logs.none { "reuse refused" in it.second }, logs.toString())
+        // Only the reused conversation was tried; the next request may keep conversations again.
+        assertEquals(1, runtime.sessions.single().conversations.size)
+        runtime.failContinuedSend = null
+        backend.generate(imageTurn(ChatMessage(Role.USER, "Hi"))).toList()
+        backend.generate(imageTurn(ChatMessage(Role.USER, "Hi"), ChatMessage(Role.ASSISTANT, "Hallo"), ChatMessage(Role.USER, "Ok"))).toList()
+        assertTrue(logs.any { "Conversation reused" in it.second }, logs.toString())
     }
 
     @Test

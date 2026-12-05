@@ -114,6 +114,16 @@ class SettingsStoreTest {
     }
 
     @Test
+    fun `internet access defaults to on and persists`() = runTest {
+        val store = store()
+        assertTrue(store.current().internetAccess)
+        store.update { it.copy(internetAccess = false) }
+        assertFalse(store.current().internetAccess)
+        store.update { it.copy(internetAccess = true) }
+        assertTrue(store.current().internetAccess)
+    }
+
+    @Test
     fun `conversation reuse defaults to on and can be switched off`() = runTest {
         val store = store()
         assertTrue(store.current().conversationReuse)

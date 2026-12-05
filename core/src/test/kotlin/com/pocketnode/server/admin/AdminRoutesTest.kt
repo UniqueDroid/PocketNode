@@ -7,10 +7,15 @@ import com.pocketnode.server.api.LogEntry
 import com.pocketnode.server.api.ServerLog
 import com.pocketnode.server.api.TEST_KEY
 import com.pocketnode.server.api.assertError
+import com.pocketnode.server.api.capturing
 import com.pocketnode.server.api.chat
+import com.pocketnode.server.api.dataUrl
 import com.pocketnode.server.api.json
+import com.pocketnode.server.api.pngBytes
 import com.pocketnode.server.api.pocketNodeModule
+import com.pocketnode.server.api.sha256
 import com.pocketnode.server.engine.FakeBackend
+import com.pocketnode.server.engine.GenerationRequest
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
@@ -563,6 +568,34 @@ class AdminRoutesTest {
     }
 
     @Test
+    fun `admin settings expose and patch internet_access`() {
+        val events = CopyOnWriteArrayList<String>()
+        val fixture = AdminFixture()
+        val backend = FakeAdminBackend(fixture.backend.hash, events)
+        testApplication {
+            application { pocketNodeModule(fixture.deps(AdminDeps(fixture.state, backend))) }
+            val cookie = signIn()
+            val before = client.get("/admin/api/settings") { header(HttpHeaders.Cookie, cookie) }.json()
+            assertTrue(before.getValue("internet_access").jsonPrimitive.boolean)
+            val answer = client.patch("/admin/api/settings") {
+                page(cookie)
+                jsonBody("""{"internet_access":false}""")
+            }.json()
+            assertFalse(answer.getValue("restarting").jsonPrimitive.boolean)
+            assertFalse(backend.settings.internetAccess)
+            assertFalse(client.get("/admin/api/settings") { header(HttpHeaders.Cookie, cookie) }.json().getValue("internet_access").jsonPrimitive.boolean)
+            assertEquals(listOf("updateSettings"), events, "no restart")
+        }
+    }
+
+    @Test
+    fun `admin models report vision`() = AdminFixture().run {
+        val cookie = signIn()
+        val model = client.get("/admin/api/models") { header(HttpHeaders.Cookie, cookie) }.array().single().jsonObject
+        assertTrue(model.getValue("vision").jsonPrimitive.boolean)
+    }
+
+    @Test
     fun `a port change to a busy port is 409 port_in_use and changes nothing`() {
         val events = CopyOnWriteArrayList<String>()
         val fixture = AdminFixture()
@@ -673,6 +706,36 @@ class AdminRoutesTest {
         }
     }
 
+    @Test
+    fun `web chat accepts image parts beyond 4 MiB and hands the images to the engine`() {
+        val seen = CopyOnWriteArrayList<GenerationRequest>()
+        // As base64 about 6.7 MB: more than the 4 MiB other routes accept.
+        val image = pngBytes(5_000_000)
+        val fixture = AdminFixture(api = ApiFixture(wrapBackend = capturing(seen)))
+        fixture.run {
+            val cookie = signIn()
+            val web = client.post("/admin/api/chat/completions") {
+                page(cookie)
+                jsonBody(
+                    """{"model":"m1","messages":[{"role":"user","content":[{"type":"text","text":"What?"},""" +
+                        """{"type":"image_url","image_url":{"url":"${dataUrl(image)}"}}]}]}""",
+                )
+            }
+            assertEquals(200, web.status.value)
+            assertEquals(listOf(sha256(image)), seen.single().messages.single().images.map { it.sha256 })
+        }
+    }
+
+    @Test
+    fun `a non-chat admin route still rejects a body over 4 MiB`() = AdminFixture().run {
+        val big = """{"password":"${"x".repeat(4 * 1024 * 1024)}"}"""
+        val message = client.post("/admin/api/login") {
+            page()
+            jsonBody(big)
+        }.assertError(413, "invalid_request_error", "request_too_large")
+        assertTrue("4 MiB" in message, message)
+    }
+
     private fun deltas(sse: String): String = sse.trimEnd().split("\n\n").map { it.removePrefix("data: ") }
         .filter { it != "[DONE]" }
         .mapNotNull {
@@ -702,7 +765,7 @@ class AdminRoutesTest {
         assertEquals("size_bytes", get("/admin/api/models").array().single().jsonObject.keys.first { "_" in it })
         val settings = get("/admin/api/settings").json()
         assertEquals(
-            setOf("port", "auth_disabled", "accelerator", "auto_switch", "cors_enabled", "autostart", "idle_unload_minutes", "conversation_reuse"),
+            setOf("port", "auth_disabled", "accelerator", "auto_switch", "cors_enabled", "autostart", "idle_unload_minutes", "conversation_reuse", "internet_access"),
             settings.keys,
         )
         assertEquals(setOf("running"), get("/admin/api/optimize").json().keys)
