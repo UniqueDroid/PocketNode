@@ -3,14 +3,15 @@ package com.pocketnode.server.api
 import com.pocketnode.server.engine.GenerationRequest
 import com.pocketnode.server.engine.ImageInput
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -53,9 +54,17 @@ fun interface ImageFetcher {
  * downloads links (only while [internetAccess] is on) and recognises the format by its magic bytes.
  * Runs outside the engine lock, so a slow download never holds up other clients.
  */
-class ImageResolver(private val fetcher: ImageFetcher, private val internetAccess: () -> Boolean) {
+class ImageResolver(
+    private val fetcher: ImageFetcher,
+    private val internetAccess: () -> Boolean,
+    /** Limits how many requests download at the same time; shared by default across all requests. */
+    private val downloadSlots: Semaphore = DOWNLOAD_SLOTS,
+) {
 
-    /** Resolves all images of [sources] in order; links are downloaded in parallel. */
+    /**
+     * Resolves all images of [sources] in order. Links are downloaded in parallel once the request has one of the
+     * [MAX_CONCURRENT_DOWNLOADS] download slots; waiting for the slot counts toward the request's [TIMEOUT_MS].
+     */
     suspend fun resolve(sources: List<ImageSource>): List<ImageInput> {
         if (sources.size > MAX_IMAGES) {
             throw ApiError.badRequest(
@@ -70,7 +79,10 @@ class ImageResolver(private val fetcher: ImageFetcher, private val internetAcces
                 "Internet access is turned off on this server, so image links are not downloaded; send the image as a data: URL",
             )
         }
-        return coroutineScope { sources.map { async { resolveOne(it) } }.awaitAll() }
+        if (sources.none { it is ImageSource.Link }) return sources.map { resolveOne(it) }
+        return withTimeoutOrNull(TIMEOUT_MS) {
+            downloadSlots.withPermit { coroutineScope { sources.map { async { resolveOne(it) } }.awaitAll() } }
+        } ?: throw imageDownloadFailed("the images did not arrive within ${TIMEOUT_MS / 1000} s")
     }
 
     /** The request with every message carrying its resolved images; a request without images comes back as it is. */
@@ -96,18 +108,15 @@ class ImageResolver(private val fetcher: ImageFetcher, private val internetAcces
         return ImageInput.of(bytes, mime)
     }
 
-    private suspend fun download(url: String): ByteArray {
-        val bytes = try {
-            // The fetcher keeps its own deadline; this one also covers a fetcher that ignores it.
-            withTimeoutOrNull(TIMEOUT_MS) { fetcher.fetch(url, MAX_IMAGE_BYTES, TIMEOUT_MS, MAX_REDIRECTS) }
-        } catch (e: ApiError) {
-            throw e
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            throw imageDownloadFailed("the download of ${url.shortened()} failed")
-        }
-        return bytes ?: throw imageDownloadFailed("${url.shortened()} did not arrive within ${TIMEOUT_MS / 1000} s")
+    /** The fetcher keeps its own deadline; [resolve]'s deadline also covers a fetcher that ignores it. */
+    private suspend fun download(url: String): ByteArray = try {
+        fetcher.fetch(url, MAX_IMAGE_BYTES, TIMEOUT_MS, MAX_REDIRECTS)
+    } catch (e: ApiError) {
+        throw e
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        throw imageDownloadFailed("the download of ${url.shortened()} failed")
     }
 
     companion object {
@@ -115,6 +124,11 @@ class ImageResolver(private val fetcher: ImageFetcher, private val internetAcces
         const val MAX_IMAGE_BYTES = 10L * 1024 * 1024
         const val TIMEOUT_MS = 15_000L
         const val MAX_REDIRECTS = 3
+
+        /** Requests that download images at the same time; more wait their turn (bounding memory and bandwidth). */
+        const val MAX_CONCURRENT_DOWNLOADS = 2
+
+        private val DOWNLOAD_SLOTS = Semaphore(MAX_CONCURRENT_DOWNLOADS)
     }
 }
 
@@ -144,14 +158,7 @@ fun parseImageUrl(url: String): ImageSource {
             unsupportedImageUrl("Only base64 data URLs are supported for images")
         }
         val mime = header.first().trim().lowercase().takeIf { header.size > 1 && it.isNotEmpty() }
-        // Some clients wrap long base64 lines; anything else that is not base64 is rejected.
-        val data = trimmed.substring(comma + 1).filterNot { it == '\r' || it == '\n' || it == ' ' || it == '\t' }
-        val bytes = try {
-            Base64.getDecoder().decode(data)
-        } catch (e: IllegalArgumentException) {
-            unsupportedImageUrl("The data URL of an image is not valid base64")
-        }
-        return ImageSource.Inline(bytes, mime)
+        return ImageSource.Inline(decodeBase64Image(trimmed, comma + 1), mime)
     }
     val uri = try {
         URI(trimmed)
@@ -163,6 +170,39 @@ fun parseImageUrl(url: String): ImageSource {
         unsupportedImageUrl("An image URL must be an http(s) link or a base64 data URL")
     }
     return ImageSource.Link(trimmed)
+}
+
+private fun Char.isBase64Space(): Boolean = this == ' ' || this == '\t' || this == '\r' || this == '\n'
+
+/**
+ * Decodes `text[start..]` as base64. The decoded size is worked out from the length first, so an image over
+ * [ImageResolver.MAX_IMAGE_BYTES] is refused before anything is allocated for it. Whitespace (wrapped lines) is
+ * skipped while the characters are copied once into the decoder's input.
+ */
+private fun decodeBase64Image(text: String, start: Int): ByteArray {
+    var length = 0L
+    for (i in start until text.length) if (!text[i].isBase64Space()) length++
+    var padding = 0
+    var end = text.length - 1
+    while (end >= start && padding < 2 && (text[end] == '=' || text[end].isBase64Space())) {
+        if (text[end] == '=') padding++
+        end--
+    }
+    if (length * 3 / 4 - padding > ImageResolver.MAX_IMAGE_BYTES) throw imageTooLarge()
+    val encoded = ByteArray(length.toInt())
+    var next = 0
+    for (i in start until text.length) {
+        val c = text[i]
+        if (c.isBase64Space()) continue
+        // Anything outside ASCII is not base64; the decoder rejects the rest of the wrong characters.
+        if (c.code > 0x7F) unsupportedImageUrl("The data URL of an image is not valid base64")
+        encoded[next++] = c.code.toByte()
+    }
+    return try {
+        Base64.getDecoder().decode(encoded)
+    } catch (e: IllegalArgumentException) {
+        unsupportedImageUrl("The data URL of an image is not valid base64")
+    }
 }
 
 /** The image format by its magic bytes: `image/jpeg`, `image/png`, `image/webp`, `image/gif`, or null. */
@@ -180,57 +220,62 @@ fun sniffImageMime(bytes: ByteArray): String? {
 }
 
 private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
+
+/** Runs the blocking downloads; not tied to any caller, so a caller can stop waiting without waiting for a thread. */
+private val BLOCKING_DOWNLOADS = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
 private const val READ_BUFFER_BYTES = 64 * 1024
 
 /**
  * Downloads with [HttpURLConnection] (JVM and Android, no extra dependency) on [Dispatchers.IO].
  * Redirects are followed by hand, only to `http`/`https`; the body is read only up to the limit, with or without
- * `Content-Length`. Connect and read timeouts, a deadline check between reads and a watchdog that closes the
- * connection at the deadline (or when the caller is cancelled) keep a slow or dripping server from holding the
- * download much past `timeoutMs`.
+ * `Content-Length`. The blocking work runs as a job of its own, not as a child of the caller: at the deadline (or
+ * when the caller is cancelled) [fetch] returns at once, and the connection is closed in the background. A stalled
+ * DNS lookup, connect or read therefore never holds the request past `timeoutMs`.
  */
 class HttpImageFetcher(private val userAgent: String = "PocketNode") : ImageFetcher {
-    override suspend fun fetch(url: String, maxBytes: Long, timeoutMs: Long, maxRedirects: Int): ByteArray =
-        withContext(Dispatchers.IO) {
-            val download = Download(System.nanoTime() + timeoutMs * 1_000_000, timeoutMs)
-            val watchdog = launch {
-                try {
-                    delay(timeoutMs)
-                    download.timedOut.set(true)
-                } finally {
-                    // Unblocks a connect or read that is stuck in the socket.
-                    download.connection.get()?.disconnect()
-                }
-            }
-            try {
-                download.run(url, maxBytes, maxRedirects)
-            } catch (e: IOException) {
-                ensureActive()
-                throw if (download.timedOut.get() || e is SocketTimeoutException) download.timeout()
-                else imageDownloadFailed("the connection failed or broke off")
-            } finally {
-                watchdog.cancel()
-            }
+    override suspend fun fetch(url: String, maxBytes: Long, timeoutMs: Long, maxRedirects: Int): ByteArray {
+        val download = Download(System.nanoTime() + timeoutMs * 1_000_000, timeoutMs)
+        val result = BLOCKING_DOWNLOADS.async { download.run(url, maxBytes, maxRedirects) }
+        try {
+            return withTimeoutOrNull(timeoutMs) { result.await() } ?: throw download.timeout()
+        } finally {
+            if (!result.isCompleted) download.abort()
         }
+    }
 
-    /** One blocking download; [connection] is the open connection, for the watchdog. */
+    /** One blocking download. [abort] ends it from outside: no new connection, the open one is closed. */
     private inner class Download(private val deadline: Long, private val timeoutMs: Long) {
-        val connection = AtomicReference<HttpURLConnection?>()
-        val timedOut = AtomicBoolean(false)
+        private val connection = AtomicReference<HttpURLConnection?>()
+        private val aborted = AtomicBoolean(false)
 
         fun timeout() = imageDownloadFailed("it did not finish within ${timeoutMs / 1000.0} s (timeout)")
 
-        private fun checkDeadline() {
-            if (timedOut.get() || System.nanoTime() >= deadline) throw timeout()
+        /** Closing may block until a stuck read gives up, so it happens off the caller's path. */
+        fun abort() {
+            aborted.set(true)
+            BLOCKING_DOWNLOADS.launch { connection.get()?.disconnect() }
         }
 
-        fun run(url: String, maxBytes: Long, maxRedirects: Int): ByteArray {
+        private fun checkDeadline() {
+            if (aborted.get() || System.nanoTime() >= deadline) throw timeout()
+        }
+
+        fun run(url: String, maxBytes: Long, maxRedirects: Int): ByteArray = try {
+            download(url, maxBytes, maxRedirects)
+        } catch (e: IOException) {
+            throw if (aborted.get() || e is SocketTimeoutException) timeout() else imageDownloadFailed("the connection failed or broke off")
+        }
+
+        private fun download(url: String, maxBytes: Long, maxRedirects: Int): ByteArray {
             var target = httpUri(url)
             repeat(maxRedirects + 1) {
                 checkDeadline()
                 val opened = target.toURL().openConnection() as HttpURLConnection
                 connection.set(opened)
                 try {
+                    // An abort between the check above and set() would have missed this connection.
+                    checkDeadline()
                     val remaining = ((deadline - System.nanoTime()) / 1_000_000).coerceIn(1, Int.MAX_VALUE.toLong()).toInt()
                     opened.instanceFollowRedirects = false
                     opened.useCaches = false
@@ -249,8 +294,9 @@ class HttpImageFetcher(private val userAgent: String = "PocketNode") : ImageFetc
                         return@repeat
                     }
                     if (status !in 200..299) throw imageDownloadFailed("the server answered HTTP $status")
-                    if (opened.contentLengthLong > maxBytes) throw imageTooLarge()
-                    return opened.inputStream.use { it.readLimited(maxBytes) }
+                    val declared = opened.contentLengthLong
+                    if (declared > maxBytes) throw imageTooLarge()
+                    return opened.inputStream.use { it.readLimited(maxBytes, declared) }
                 } finally {
                     opened.disconnect()
                 }
@@ -258,9 +304,12 @@ class HttpImageFetcher(private val userAgent: String = "PocketNode") : ImageFetc
             throw imageDownloadFailed("more than $maxRedirects redirects")
         }
 
-        /** Reads to the end, or throws `image_too_large` as soon as more than [maxBytes] arrived. */
-        private fun InputStream.readLimited(maxBytes: Long): ByteArray {
-            val out = ByteArrayOutputStream()
+        /**
+         * Reads to the end, or throws `image_too_large` as soon as more than [maxBytes] arrived. A known
+         * [declaredLength] (at most [maxBytes] here) sizes the buffer up front.
+         */
+        private fun InputStream.readLimited(maxBytes: Long, declaredLength: Long): ByteArray {
+            val out = ByteArrayOutputStream(if (declaredLength > 0) declaredLength.toInt() else READ_BUFFER_BYTES)
             val buffer = ByteArray(READ_BUFFER_BYTES)
             var total = 0L
             while (true) {

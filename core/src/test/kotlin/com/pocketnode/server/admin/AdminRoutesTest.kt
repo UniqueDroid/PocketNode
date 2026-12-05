@@ -679,9 +679,10 @@ class AdminRoutesTest {
     }
 
     @Test
-    fun `web chat accepts image parts and hands the images to the engine`() {
+    fun `web chat accepts image parts beyond 4 MiB and hands the images to the engine`() {
         val seen = CopyOnWriteArrayList<GenerationRequest>()
-        val image = pngBytes(100)
+        // As base64 about 6.7 MB: more than the 4 MiB other routes accept.
+        val image = pngBytes(5_000_000)
         val fixture = AdminFixture(api = ApiFixture(wrapBackend = capturing(seen)))
         fixture.run {
             val cookie = signIn()
@@ -695,6 +696,16 @@ class AdminRoutesTest {
             assertEquals(200, web.status.value)
             assertEquals(listOf(sha256(image)), seen.single().messages.single().images.map { it.sha256 })
         }
+    }
+
+    @Test
+    fun `a non-chat admin route still rejects a body over 4 MiB`() = AdminFixture().run {
+        val big = """{"password":"${"x".repeat(4 * 1024 * 1024)}"}"""
+        val message = client.post("/admin/api/login") {
+            page()
+            jsonBody(big)
+        }.assertError(413, "invalid_request_error", "request_too_large")
+        assertTrue("4 MiB" in message, message)
     }
 
     private fun deltas(sse: String): String = sse.trimEnd().split("\n\n").map { it.removePrefix("data: ") }

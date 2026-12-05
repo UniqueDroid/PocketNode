@@ -34,6 +34,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -195,10 +196,28 @@ class ModuleTest {
     }
 
     @Test
-    fun `oversized body returns 413`() = ApiFixture().run {
-        val big = """{"messages":[{"role":"user","content":"${"x".repeat(4 * 1024 * 1024)}"}]}"""
-        client.post("/v1/chat/completions") { chat(big) }
+    fun `chat body over 56 MiB returns 413`() = ApiFixture().run {
+        val prefix = """{"messages":[{"role":"user","content":""""
+        val suffix = """"}]}"""
+        val big = prefix + "x".repeat(56 * 1024 * 1024 + 1 - prefix.length - suffix.length) + suffix
+        assertEquals(56L * 1024 * 1024 + 1, big.length.toLong())
+        val message = client.post("/v1/chat/completions") { chat(big) }
             .assertError(413, "invalid_request_error", "request_too_large")
+        assertTrue("56 MiB" in message, message)
+    }
+
+    @Test
+    fun `a chat request with four data images just under 10 MB each is accepted`() {
+        val seen = CopyOnWriteArrayList<GenerationRequest>()
+        val images = (1..4).map { pngBytes(ImageResolver.MAX_IMAGE_BYTES.toInt() - 1024, fill = it.toByte()) }
+        val body = """{"messages":[{"role":"user","content":[{"type":"text","text":"Compare"},""" +
+            images.joinToString(",") { imagePart(dataUrl(it)) } + "]}]}"
+        assertTrue(body.length > 45_000_000, "${body.length}")
+        ApiFixture(wrapBackend = capturing(seen)).run {
+            val response = client.post("/v1/chat/completions") { chat(body) }
+            assertEquals(200, response.status.value, response.bodyAsText())
+            assertEquals(images.map { sha256(it) }, seen.single().messages.single().images.map { it.sha256 })
+        }
     }
 
     @Test
@@ -739,6 +758,35 @@ class ModuleTest {
                 assertEquals(200, withTimeout(10_000) { imageRequest.await() }.status.value)
                 assertEquals(2, fixture.backend.generateCalls)
             }
+        }
+    }
+
+    @Test
+    fun `a link image to a too-hot engine returns the hot error without calling the fetcher`() {
+        val fetches = AtomicInteger()
+        val fixture = ApiFixture(
+            gate = { EngineException.TooHot(30) },
+            imageFetcher = { _, _, _, _ -> fetches.incrementAndGet(); pngBytes() },
+        )
+        fixture.run {
+            val response = client.post("/v1/chat/completions") {
+                chat("""{"messages":[{"role":"user","content":[${imagePart("http://example.org/a.png")}]}]}""")
+            }
+            response.assertError(503, "server_error", "too_hot")
+            assertEquals("30", response.headers[HttpHeaders.RetryAfter])
+            assertEquals(0, fetches.get())
+            assertEquals("error", fixture.requests.recent().single().outcome)
+        }
+    }
+
+    @Test
+    fun `the default test fetcher fails loudly`() {
+        val fixture = ApiFixture()
+        fixture.run {
+            client.post("/v1/chat/completions") {
+                chat("""{"messages":[{"role":"user","content":[${imagePart("http://example.org/a.png")}]}]}""")
+            }.assertError(500, "server_error", "internal_error")
+            assertTrue(fixture.logs.any { NO_FETCHER in (it.error?.message ?: "") }, fixture.logs.toString())
         }
     }
 }

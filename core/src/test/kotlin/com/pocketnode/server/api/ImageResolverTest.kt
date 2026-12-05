@@ -2,12 +2,19 @@ package com.pocketnode.server.api
 
 import com.pocketnode.server.engine.ImageInput
 import com.pocketnode.server.engine.Role
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -29,6 +36,7 @@ internal fun sha256(bytes: ByteArray): String =
 
 private val PNG_MAGIC = byteArrayOf(-119, 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(), 13, 10, 26, 10)
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class ImageResolverTest {
     private data class Fetch(val url: String, val maxBytes: Long, val timeoutMs: Long, val maxRedirects: Int)
 
@@ -165,6 +173,62 @@ class ImageResolverTest {
         assertApiError("image_too_large") {
             resolver { pngBytes(limit + 1) }.resolve(listOf(ImageSource.Link("http://example.org/big.png")))
         }
+    }
+
+    @Test
+    fun `a data url decoding to 10 MiB plus one byte is image_too_large before decoding`() = runTest {
+        val limit = ImageResolver.MAX_IMAGE_BYTES.toInt()
+        val encoded = Base64.getEncoder().encodeToString(ByteArray(limit + 1))
+        assertTrue(encoded.endsWith("A="))
+        // Not valid base64 at the end: decoding would answer unsupported_image, so this comes from the size estimate.
+        val broken = encoded.dropLast(2) + "!="
+        assertApiError("image_too_large") { parseImageUrl("data:image/png;base64,$broken") }
+        // Exactly 10 MiB still parses, also when the base64 is wrapped (whitespace does not count).
+        assertEquals(limit, (parseImageUrl(dataUrl(pngBytes(limit))) as ImageSource.Inline).bytes.size)
+        val wrapped = Base64.getMimeEncoder().encodeToString(pngBytes(limit))
+        assertEquals(limit, (parseImageUrl("data:image/png;base64,$wrapped") as ImageSource.Inline).bytes.size)
+        assertApiError("image_too_large") {
+            parseImageUrl("data:image/png;base64," + Base64.getMimeEncoder().encodeToString(ByteArray(limit + 1)))
+        }
+    }
+
+    @Test
+    fun `at most two requests download images at the same time and data images never wait`() = runTest {
+        val active = AtomicInteger()
+        val most = AtomicInteger()
+        val release = CompletableDeferred<Unit>()
+        val fetcher = ImageFetcher { _, _, _, _ ->
+            most.accumulateAndGet(active.incrementAndGet(), ::maxOf)
+            try {
+                release.await()
+            } finally {
+                active.decrementAndGet()
+            }
+            pngBytes()
+        }
+        val requests = List(3) { i -> async { ImageResolver(fetcher, { true }).resolve(listOf(ImageSource.Link("http://example.org/$i.png"))) } }
+        runCurrent()
+        assertEquals(2, active.get())
+        // A request with only data: images has nothing to download and does not queue behind the links.
+        assertEquals(1, ImageResolver(fetcher, { true }).resolve(listOf(parseImageUrl(dataUrl(pngBytes())))).size)
+        release.complete(Unit)
+        assertEquals(List(3) { 1 }, requests.awaitAll().map { it.size })
+        assertEquals(2, most.get())
+        assertEquals(ImageResolver.MAX_CONCURRENT_DOWNLOADS, 2)
+    }
+
+    @Test
+    fun `a request waiting for a download slot fails at its own deadline`() = runTest {
+        val resolver = resolver { awaitCancellation() }
+        val failures = List(3) { i ->
+            async {
+                runCatching { resolver.resolve(listOf(ImageSource.Link("http://example.org/$i.png"))) }.exceptionOrNull() to currentTime
+            }
+        }.awaitAll()
+        // All three were cut off at 15 s, the one that waited for a slot too: waiting counts toward its deadline.
+        assertEquals(List(3) { "image_download_failed" }, failures.map { (it.first as ApiError).code })
+        assertEquals(List(3) { ImageResolver.TIMEOUT_MS }, failures.map { it.second })
+        assertEquals(2, fetches.size)
     }
 
     @Test

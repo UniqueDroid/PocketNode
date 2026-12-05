@@ -47,9 +47,27 @@ class HttpImageFetcherTest {
                     call.response.header(HttpHeaders.Location, target)
                     call.respond(HttpStatusCode.Found)
                 }
-                get("/to-ftp") {
-                    call.response.header(HttpHeaders.Location, "ftp://127.0.0.1/a.png")
+                get("/to") {
+                    call.response.header(HttpHeaders.Location, call.request.queryParameters["target"]!!)
                     call.respond(HttpStatusCode.MovedPermanently)
+                }
+                // Exactly 20 000 bytes, streamed without Content-Length.
+                get("/exact") {
+                    call.respondBytesWriter(ContentType.Image.PNG) {
+                        val chunk = pngBytes(1_000)
+                        repeat(20) { writeFully(chunk) }
+                    }
+                }
+                // Drips for 800 ms, then stalls with the connection open.
+                get("/stall") {
+                    call.respondBytesWriter(ContentType.Image.PNG) {
+                        repeat(8) {
+                            writeFully(byteArrayOf(1))
+                            flush()
+                            delay(100)
+                        }
+                        delay(20_000)
+                    }
                 }
                 get("/missing") { call.respondText("not here", status = HttpStatusCode.NotFound) }
                 // One byte every 100 ms: never finishes in time.
@@ -111,8 +129,27 @@ class HttpImageFetcherTest {
     }
 
     @Test
-    fun `redirect to another scheme is image_download_failed`() {
-        assertFails("image_download_failed") { fetch("/to-ftp") }
+    fun `redirects to ftp, file and jar are image_download_failed`() {
+        for (target in listOf("ftp://127.0.0.1/a.png", "file:///etc/passwd", "jar:http://127.0.0.1:$port/a.jar!/image.png")) {
+            val message = assertFails("image_download_failed") { fetch("/to?target=" + java.net.URLEncoder.encode(target, "UTF-8")) }
+            assertTrue("http" in message, message)
+        }
+        // A relative target is resolved against the current URL.
+        assertContentEquals(image, fetch("/to?target=image.png"))
+    }
+
+    @Test
+    fun `a chunked body of exactly maxBytes passes and one byte less is too large`() {
+        assertEquals(20_000, fetch("/exact", maxBytes = 20_000).size)
+        assertFails("image_too_large") { fetch("/exact", maxBytes = 19_999) }
+    }
+
+    @Test
+    fun `a body that stalls just before the deadline still ends at the deadline`() {
+        val start = System.nanoTime()
+        assertFails("image_download_failed") { fetch("/stall", timeoutMs = 1_000) }
+        val elapsedMs = (System.nanoTime() - start) / 1_000_000
+        assertTrue(elapsedMs < 1_500, "took $elapsedMs ms")
     }
 
     @Test

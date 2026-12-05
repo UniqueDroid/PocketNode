@@ -129,6 +129,32 @@ class EngineManagerTest {
     }
 
     @Test
+    fun `admission check reports a full queue, the gate and a measurement without taking a place`() = runTest {
+        var hot: EngineException? = null
+        val manager = EngineManager(FakeBackend(tokenDelayMs = 100), catalog, EngineConfig(maxWaiting = 1), gate = { hot })
+        assertNull(manager.admissionCheck())
+        val running = async { manager.generate(null, request).text() }
+        runCurrent()
+        // One running, no one waiting: there is still a place.
+        assertNull(manager.admissionCheck())
+        val waiting = async { manager.generate(null, request).text() }
+        runCurrent()
+        assertIs<EngineException.QueueFull>(manager.admissionCheck())
+        // Checking took no place: the two admitted requests finish, and afterwards there is room again.
+        assertEquals(1, manager.state.value.waiting)
+        hot = EngineException.TooHot(30)
+        assertIs<EngineException.TooHot>(manager.admissionCheck())
+        hot = null
+        assertEquals(listOf(fullText, fullText), listOf(running, waiting).awaitAll())
+        assertNull(manager.admissionCheck())
+        val work = async { manager.exclusive { delay(1_000) } }
+        runCurrent()
+        assertIs<EngineException.Optimizing>(manager.admissionCheck())
+        work.await()
+        assertNull(manager.admissionCheck())
+    }
+
+    @Test
     fun `cancelled waiting request frees its slot`() = runTest {
         val manager = EngineManager(FakeBackend(tokenDelayMs = 100), catalog, EngineConfig(maxWaiting = 1))
         val running = async { manager.generate(null, request).text() }

@@ -77,8 +77,11 @@ class ApiDeps(
     val imageFetcher: ImageFetcher = HttpImageFetcher(),
 )
 
-/** Largest allowed request in bytes. */
+/** Largest allowed request in bytes, except for chat completions. */
 const val MAX_BODY_BYTES: Long = 4L * 1024 * 1024
+
+/** Largest allowed chat completion request: room for four images of 10 MB each as base64 data URLs. */
+const val MAX_CHAT_BODY_BYTES: Long = 56L * 1024 * 1024
 
 fun Application.pocketNodeModule(deps: ApiDeps) {
     deps.admin?.state?.let { state ->
@@ -244,10 +247,12 @@ private class ChatProgress {
 }
 
 private suspend fun ApplicationCall.respondChatCompletion(deps: ApiDeps, completionId: String, progress: ChatProgress) {
-    val request = ApiJson.decodeFromString<ChatCompletionRequest>(readLimitedBody())
+    val request = ApiJson.decodeFromString<ChatCompletionRequest>(readLimitedBody(MAX_CHAT_BODY_BYTES))
     val modelId = request.model?.takeIf { it.isNotBlank() }
     progress.requestedModel = modelId
     val parsed = request.toParsedRequest()
+    // A request the engine would turn away anyway (too hot, measuring, queue full) downloads nothing first.
+    if (parsed.imageCount > 0) deps.engine.admissionCheck()?.let { throw it }
     // Images are decoded and downloaded here, before the engine queue: a slow link never holds the engine.
     val generation = ImageResolver(deps.imageFetcher, deps.internetAccess).resolve(parsed)
     progress.followUp = generation.messages.any { it.role == Role.ASSISTANT }
@@ -291,15 +296,15 @@ private suspend fun ApplicationCall.respondChatCompletion(deps: ApiDeps, complet
     respondJson(ApiJson.encodeToString(response))
 }
 
-/** Reads the body as text and aborts with 413 if it exceeds [MAX_BODY_BYTES]. */
-internal suspend fun ApplicationCall.readLimitedBody(): String {
+/** Reads the body as text and aborts with 413 if it exceeds [maxBytes]. */
+internal suspend fun ApplicationCall.readLimitedBody(maxBytes: Long = MAX_BODY_BYTES): String {
     fun tooLarge(): Nothing = throw ApiError(
-        413, "invalid_request_error", "request_too_large", "The request is larger than ${MAX_BODY_BYTES / (1024 * 1024)} MiB",
+        413, "invalid_request_error", "request_too_large", "The request is larger than ${maxBytes / (1024 * 1024)} MiB",
     )
     val declared = request.contentLength()
-    if (declared != null && declared > MAX_BODY_BYTES) tooLarge()
-    val bytes = receiveChannel().readRemaining(MAX_BODY_BYTES + 1).readByteArray()
-    if (bytes.size > MAX_BODY_BYTES) tooLarge()
+    if (declared != null && declared > maxBytes) tooLarge()
+    val bytes = receiveChannel().readRemaining(maxBytes + 1).readByteArray()
+    if (bytes.size > maxBytes) tooLarge()
     return bytes.toString(Charsets.UTF_8)
 }
 

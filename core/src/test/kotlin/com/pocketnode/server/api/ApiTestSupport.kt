@@ -33,6 +33,7 @@ data class LogEntry(val level: ServerLog.Level, val message: String, val error: 
 const val TEST_KEY = "test-key"
 const val TEST_KEY_ID = "test"
 const val TEST_KEY_NAME = "Test key"
+const val NO_FETCHER = "No image fetcher in this test"
 const val CHAT_BODY = """{"model":"m1","messages":[{"role":"user","content":"Hi"}]}"""
 
 /**
@@ -52,8 +53,11 @@ class ApiFixture(
     profile: () -> String? = { null },
     batteryC: () -> Double? = { null },
     heat: () -> String = { "admit" },
-    /** Image links; without one set, a test that downloads fails loudly. */
-    imageFetcher: ImageFetcher = ImageFetcher { url, _, _, _ -> error("No image fetcher in this test ($url)") },
+    /**
+     * Image links. Without one set, a download fails loudly: an [AssertionError] is no download failure,
+     * so the request ends as a logged 500 instead of a quiet 400 `image_download_failed`.
+     */
+    imageFetcher: ImageFetcher = ImageFetcher { url, _, _, _ -> throw AssertionError("$NO_FETCHER ($url)") },
     internetAccess: () -> Boolean = { true },
 ) {
     val catalog = InMemoryModelCatalog(

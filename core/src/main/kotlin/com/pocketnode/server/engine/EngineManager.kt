@@ -149,6 +149,14 @@ class EngineManager(
         }
     }
 
+    /**
+     * The rejection [generate] would give right now (measurement, [gate], full queue) without taking a place.
+     * For work worth skipping when the request would be turned away anyway, such as downloading its images;
+     * [generate] still checks again when the request arrives.
+     */
+    fun admissionCheck(): EngineException? =
+        rejection() ?: EngineException.QueueFull(config.queueRetryAfterSeconds).takeIf { admitted.get() >= 1 + config.maxWaiting }
+
     /** Reason to reject a request: first a running measurement, then the [gate]. */
     private fun rejection(): EngineException? =
         if (mutableState.value.optimizing) EngineException.Optimizing() else gate.rejection()
