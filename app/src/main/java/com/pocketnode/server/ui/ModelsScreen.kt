@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.Surface
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -115,7 +116,24 @@ fun ModelsScreen(viewModel: ModelsViewModel, modifier: Modifier = Modifier) {
                 Card(Modifier.fillMaxWidth()) {
                     Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text(row.id, style = MaterialTheme.typography.titleMedium)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(row.id, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f, fill = false))
+                                if (row.vision) {
+                                    // A badge, not an icon library: the app has no icon dependency.
+                                    Surface(
+                                        shape = MaterialTheme.shapes.small,
+                                        color = MaterialTheme.colorScheme.secondaryContainer,
+                                        modifier = Modifier.padding(start = 8.dp),
+                                    ) {
+                                        Text(
+                                            "\uD83D\uDDBC " + stringResource(R.string.models_vision),
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        )
+                                    }
+                                }
+                            }
                             val detail = stringResource(R.string.models_size, row.sizeMb.toInt()) + when {
                                 row.loaded -> " · " + stringResource(R.string.models_loaded)
                                 row.loading -> " · " + stringResource(R.string.models_loading)

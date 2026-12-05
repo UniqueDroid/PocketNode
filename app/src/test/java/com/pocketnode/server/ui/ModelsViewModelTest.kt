@@ -7,6 +7,7 @@ import com.pocketnode.server.engine.EngineError
 import com.pocketnode.server.engine.EngineException
 import com.pocketnode.server.engine.EngineState
 import com.pocketnode.server.engine.LoadedModel
+import com.pocketnode.server.engine.ModelCapabilities
 import com.pocketnode.server.engine.ModelFile
 import com.pocketnode.server.models.DownloadResult
 import com.pocketnode.server.models.FailureReason
@@ -88,6 +89,25 @@ class ModelsViewModelTest {
             modelRows(files, engine),
         )
         assertEquals(listOf(false), modelRows(listOf(ModelFile("a", "/a", 1)), null).map { it.loaded })
+    }
+
+    @Test
+    fun `models that read images are marked, read on the io dispatcher`() {
+        file("eins.litertlm")
+        file("zwei.litertlm")
+        val io = StandardTestDispatcher()
+        val readOn = mutableListOf<String>()
+        val vm = ModelsViewModel(
+            catalog = DirectoryModelCatalog(dir),
+            importer = ModelImporter(dir),
+            status = status,
+            loadModel = {},
+            io = io,
+            capabilities = { readOn += it.id; ModelCapabilities(vision = it.id == "zwei") },
+        )
+        assertEquals(emptyList<String>(), readOn, "nothing is read before the io dispatcher runs")
+        io.scheduler.advanceUntilIdle()
+        assertEquals(mapOf("eins" to false, "zwei" to true), vm.state.value.models.associate { it.id to it.vision })
     }
 
     @Test

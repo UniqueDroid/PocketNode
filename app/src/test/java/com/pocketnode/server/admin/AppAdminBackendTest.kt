@@ -165,7 +165,7 @@ class AppAdminBackendTest {
         assertEquals(
             AdminSettings(
                 port = port, authDisabled = false, accelerator = "cpu", autoSwitch = true, corsEnabled = false,
-                autostart = false, idleUnloadMinutes = 15, conversationReuse = true,
+                autostart = false, idleUnloadMinutes = 15, conversationReuse = true, internetAccess = true,
             ),
             backend.settings(),
         )
@@ -177,6 +177,31 @@ class AppAdminBackendTest {
         assertNull(backend.status().modelMemoryMb)
         // The selection stays for the next start, like an idle unload.
         assertEquals("m2", store.current().selectedModel)
+    }
+
+    @Test
+    fun `admin settings expose and patch internet_access`() = runBlocking {
+        val (controller, backend) = setUp()
+        store.update { it.copy(port = freePort()) }
+        controller.start()
+        assertTrue(backend.settings().internetAccess)
+        val change = backend.updateSettings(AdminSettingsPatch(internetAccess = false))
+        assertEquals(false, change.restarting)
+        assertFalse(store.current().internetAccess)
+        assertFalse(backend.settings().internetAccess)
+        assertEquals(0, restarts)
+        assertFalse(backend.updateSettings(AdminSettingsPatch(autostart = true)).restarting)
+        assertFalse(backend.settings().internetAccess, "a patch without the field keeps it")
+    }
+
+    @Test
+    fun `admin models report vision`() = runBlocking {
+        store.update { it.copy(port = freePort()) }
+        val (controller, backend) = setUp(FakeBackend(vision = true, textOnlyModels = setOf("m2")))
+        controller.start()
+        assertEquals(listOf(true, false, true), backend.models().map { it.vision })
+        backend.load("m2")
+        assertEquals(listOf(true, false, true), backend.models().map { it.vision })
     }
 
     @Test
@@ -222,7 +247,7 @@ class AppAdminBackendTest {
         assertEquals(
             AdminSettings(
                 port = next, authDisabled = true, accelerator = "auto", autoSwitch = true, corsEnabled = false,
-                autostart = true, idleUnloadMinutes = 0, conversationReuse = false,
+                autostart = true, idleUnloadMinutes = 0, conversationReuse = false, internetAccess = true,
             ),
             backend.settings(),
         )

@@ -158,6 +158,17 @@ class SettingsViewModelTest {
     }
 
     @Test
+    fun `switching internet access does not restart the server`() = runBlocking {
+        status.value = ServerStatus.Running(8080, EngineState())
+        val vm = viewModel()
+        vm.setInternetAccess(false).join()
+        assertEquals(false, store.current().internetAccess)
+        vm.setInternetAccess(true).join()
+        assertEquals(true, store.current().internetAccess)
+        assertEquals(0, restarts)
+    }
+
+    @Test
     fun `admin password shorter than 8 is refused with a message`() = runBlocking<Unit> {
         val vm = viewModel()
         vm.setAdminPassword("1234567", "1234567").join()

@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.pocketnode.server.engine.EngineError
 import com.pocketnode.server.engine.EngineException
 import com.pocketnode.server.engine.EngineState
+import com.pocketnode.server.engine.ModelCapabilities
 import com.pocketnode.server.engine.ModelCatalog
 import com.pocketnode.server.engine.ModelFile
 import com.pocketnode.server.engine.ModelSource
@@ -37,7 +38,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineDispatcher
 import java.io.InputStream
 
-data class ModelRow(val id: String, val sizeMb: Long, val loaded: Boolean, val loading: Boolean, val fromFolder: Boolean = false)
+data class ModelRow(val id: String, val sizeMb: Long, val loaded: Boolean, val loading: Boolean, val fromFolder: Boolean = false, val vision: Boolean = false)
 
 sealed interface ModelsMessage {
     data class Imported(val id: String) : ModelsMessage
@@ -64,8 +65,11 @@ data class ModelsUiState(
 
 private const val MB = 1024L * 1024L
 
-fun modelRows(files: List<ModelFile>, engine: EngineState?): List<ModelRow> = files.map {
-    ModelRow(it.id, it.sizeBytes / MB, loaded = engine?.loaded?.id == it.id, loading = engine?.loading == it.id, fromFolder = it.source == ModelSource.FOLDER)
+fun modelRows(files: List<ModelFile>, engine: EngineState?, vision: Set<String> = emptySet()): List<ModelRow> = files.map {
+    ModelRow(
+        it.id, it.sizeBytes / MB, loaded = engine?.loaded?.id == it.id, loading = engine?.loading == it.id,
+        fromFolder = it.source == ModelSource.FOLDER, vision = it.id in vision,
+    )
 }
 
 class ModelsViewModel(
@@ -80,6 +84,8 @@ class ModelsViewModel(
     private val pollDownloads: () -> Unit = {},
     private val dismissDownload: (String) -> Unit = {},
     private val cancelDownload: (String) -> Unit = {},
+    /** What a model file can do; read on [io] (the first read of a file opens it). */
+    private val capabilities: (ModelFile) -> ModelCapabilities = { ModelCapabilities() },
     /** Emits when the model folder setting changes; the list is reloaded then. */
     private val modelFolder: Flow<String?> = emptyFlow(),
     /** Process RSS in bytes; `null` when unreadable. Sampled only while a model loads and the UI collects [loadProgress]. */
@@ -141,9 +147,12 @@ class ModelsViewModel(
     fun refresh(): Job = viewModelScope.launch { reload() }
 
     private suspend fun reload() {
-        val files = withContext(io) { catalog.list() }
+        val (files, vision) = withContext(io) {
+            val listed = catalog.list()
+            listed to listed.filter { capabilities(it).vision }.mapTo(HashSet()) { it.id }
+        }
         val engine = (status.value as? ServerStatus.Running)?.engine
-        mutableState.update { it.copy(models = modelRows(files, engine)) }
+        mutableState.update { it.copy(models = modelRows(files, engine, vision)) }
     }
 
     fun import(displayName: String, open: () -> InputStream): Job = viewModelScope.launch {

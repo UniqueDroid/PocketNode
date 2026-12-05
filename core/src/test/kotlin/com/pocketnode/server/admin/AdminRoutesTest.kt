@@ -568,6 +568,34 @@ class AdminRoutesTest {
     }
 
     @Test
+    fun `admin settings expose and patch internet_access`() {
+        val events = CopyOnWriteArrayList<String>()
+        val fixture = AdminFixture()
+        val backend = FakeAdminBackend(fixture.backend.hash, events)
+        testApplication {
+            application { pocketNodeModule(fixture.deps(AdminDeps(fixture.state, backend))) }
+            val cookie = signIn()
+            val before = client.get("/admin/api/settings") { header(HttpHeaders.Cookie, cookie) }.json()
+            assertTrue(before.getValue("internet_access").jsonPrimitive.boolean)
+            val answer = client.patch("/admin/api/settings") {
+                page(cookie)
+                jsonBody("""{"internet_access":false}""")
+            }.json()
+            assertFalse(answer.getValue("restarting").jsonPrimitive.boolean)
+            assertFalse(backend.settings.internetAccess)
+            assertFalse(client.get("/admin/api/settings") { header(HttpHeaders.Cookie, cookie) }.json().getValue("internet_access").jsonPrimitive.boolean)
+            assertEquals(listOf("updateSettings"), events, "no restart")
+        }
+    }
+
+    @Test
+    fun `admin models report vision`() = AdminFixture().run {
+        val cookie = signIn()
+        val model = client.get("/admin/api/models") { header(HttpHeaders.Cookie, cookie) }.array().single().jsonObject
+        assertTrue(model.getValue("vision").jsonPrimitive.boolean)
+    }
+
+    @Test
     fun `a port change to a busy port is 409 port_in_use and changes nothing`() {
         val events = CopyOnWriteArrayList<String>()
         val fixture = AdminFixture()
@@ -737,7 +765,7 @@ class AdminRoutesTest {
         assertEquals("size_bytes", get("/admin/api/models").array().single().jsonObject.keys.first { "_" in it })
         val settings = get("/admin/api/settings").json()
         assertEquals(
-            setOf("port", "auth_disabled", "accelerator", "auto_switch", "cors_enabled", "autostart", "idle_unload_minutes", "conversation_reuse"),
+            setOf("port", "auth_disabled", "accelerator", "auto_switch", "cors_enabled", "autostart", "idle_unload_minutes", "conversation_reuse", "internet_access"),
             settings.keys,
         )
         assertEquals(setOf("running"), get("/admin/api/optimize").json().keys)

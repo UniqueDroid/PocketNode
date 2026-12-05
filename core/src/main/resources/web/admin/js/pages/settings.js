@@ -59,6 +59,7 @@ export function mount(root, ctx) {
       check('cors_enabled', t('settings.cors')),
       check('autostart', t('settings.autostart')),
       check('conversation_reuse', t('settings.conversation_reuse'), t('settings.conversation_reuse_hint')),
+      check('internet_access', t('settings.internet_access'), t('settings.internet_access_hint')),
       el('div', { class: 'field' },
         el('label', { for: 'set-idle', class: 'label' }, t('settings.idle_unload')),
         fields.idle_unload_minutes),
@@ -80,7 +81,7 @@ export function mount(root, ctx) {
     fields.port.value = String(s.port);
     fields.accelerator.value = s.accelerator;
     fields.idle_unload_minutes.value = String(s.idle_unload_minutes);
-    for (const name of ['auto_switch', 'cors_enabled', 'autostart', 'conversation_reuse', 'auth_disabled']) {
+    for (const name of ['auto_switch', 'cors_enabled', 'autostart', 'conversation_reuse', 'internet_access', 'auth_disabled']) {
       fields[name].checked = Boolean(s[name]);
     }
   }
@@ -97,6 +98,7 @@ export function mount(root, ctx) {
       cors_enabled: fields.cors_enabled.checked,
       autostart: fields.autostart.checked,
       conversation_reuse: fields.conversation_reuse.checked,
+      internet_access: fields.internet_access.checked,
       auth_disabled: fields.auth_disabled.checked,
     };
     return Object.fromEntries(Object.entries(current).filter(([k, v]) => saved[k] !== v));

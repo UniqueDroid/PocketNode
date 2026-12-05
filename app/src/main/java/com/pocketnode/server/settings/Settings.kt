@@ -23,6 +23,8 @@ data class Settings(
     val modelFolder: String? = null,
     /** Keep the last LiteRT conversation so follow-up requests do not re-read the whole history. */
     val conversationReuse: Boolean = true,
+    /** Lets the server download images from links (and later search the web). `data:` images work without it. */
+    val internetAccess: Boolean = true,
 ) {
     companion object {
         const val DEFAULT_PORT = 8080

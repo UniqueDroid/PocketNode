@@ -105,6 +105,7 @@ class AppAdminBackend(
                 source = if (file.source == ModelSource.FOLDER) "folder" else "imported",
                 loaded = file.id == loaded,
                 profiled = profiles?.measured(file) == true,
+                vision = controller.capabilities(file).vision,
             )
         }
     }
@@ -141,6 +142,7 @@ class AppAdminBackend(
                     autostart = patch.autostart ?: s.autostart,
                     idleUnloadMinutes = patch.idleUnloadMinutes ?: s.idleUnloadMinutes,
                     conversationReuse = patch.conversationReuse ?: s.conversationReuse,
+                    internetAccess = patch.internetAccess ?: s.internetAccess,
                 )
             },
             // The route answers first and then calls restartInBackground.
@@ -214,6 +216,7 @@ class AppAdminBackend(
         autostart = autostart,
         idleUnloadMinutes = idleUnloadMinutes,
         conversationReuse = conversationReuse,
+        internetAccess = internetAccess,
     )
 
     /** Same fraction as the app's load bar: memory the process gained since the load began, against the estimate. */

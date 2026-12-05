@@ -28,6 +28,7 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         val serverModeOnStart = booleanPreferencesKey("server_mode_on_start")
         val modelFolder = stringPreferencesKey("model_folder")
         val conversationReuse = booleanPreferencesKey("conversation_reuse")
+        val internetAccess = booleanPreferencesKey("internet_access")
     }
 
     val settings: Flow<Settings> = dataStore.data.map { it.toSettings() }
@@ -52,6 +53,7 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
             prefs[Keys.serverModeOnStart] = next.serverModeOnStart
             if (next.modelFolder != null) prefs[Keys.modelFolder] = next.modelFolder else prefs.remove(Keys.modelFolder)
             prefs[Keys.conversationReuse] = next.conversationReuse
+            prefs[Keys.internetAccess] = next.internetAccess
         }
     }
 
@@ -70,5 +72,6 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         serverModeOnStart = this[Keys.serverModeOnStart] ?: false,
         modelFolder = this[Keys.modelFolder],
         conversationReuse = this[Keys.conversationReuse] ?: true,
+        internetAccess = this[Keys.internetAccess] ?: true,
     )
 }

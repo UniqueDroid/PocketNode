@@ -133,6 +133,7 @@ class MainActivity : ComponentActivity() {
                 dismissDownload = { app.downloader.dismiss(it) },
                 cancelDownload = { app.downloader.cancel(it) },
                 modelFolder = app.modelFolder,
+                capabilities = { app.controller.capabilities(it) },
                 readRss = ::readOwnRssBytes,
             )
             SettingsViewModel::class.java -> SettingsViewModel(
