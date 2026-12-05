@@ -1,10 +1,13 @@
-// Chat: list of chats, model and system instruction, streamed answers as Markdown, text and PDF attachments.
-// Chats stay in this browser (chatStore.js). Titles come from the first user message, never from a model request.
+// Chat: list of chats, model and system instruction, streamed answers as Markdown, text and PDF attachments, images.
+// Chats stay in this browser (chatStore.js), their images in IndexedDB (imageStore.js). Titles come from the first
+// user message, never from a model request.
 import { api, apiStream } from '../api.js';
 import { confirmDialog, el, openDialog, setChildren, toast } from '../dom.js';
 import { errorText, fmtNumber, t } from '../i18n.js';
 import { renderMarkdown } from '../markdown.js';
 import { ACCEPT, AttachmentError, MAX_BYTES, MAX_FILES, estimateTokens, messageContent, readAttachment } from '../attachments.js';
+import { IMAGE_ACCEPT, ImageError, MAX_IMAGES, dataUrl, imageFiles, isImage, prepareImage } from '../images.js';
+import * as imageStore from '../imageStore.js';
 import * as store from '../chatStore.js';
 
 export const title = () => t('nav.chat');
@@ -13,6 +16,8 @@ export const title = () => t('nav.chat');
 const CONTEXT_SHARE = 0.9;
 const UNKNOWN_CONTEXT_TOKENS = 6000;
 const MAX_MB = MAX_BYTES / (1024 * 1024);
+/** Rough token cost of one image for the context warning (Gemma reads an image as a few hundred tokens). */
+const IMAGE_TOKENS = 260;
 
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
@@ -27,6 +32,12 @@ export function mount(root, ctx) {
   let status = ctx.status();
   /** Attachments of the message being written: { name, text, tokens, reading }. */
   let pending = [];
+  /** Images of the message being written: { name, reading, blob, mime, sha256, url }. */
+  let pendingImages = [];
+  /** Object URLs of the thumbnails in the conversation; revoked when it is drawn again or the page is left. */
+  let thumbUrls = new Set();
+  /** True while a request is being put together (images read from storage), before the answer starts. */
+  let preparing = false;
   /** The running answer: { chat, answer, controller, id, waiting }. */
   let stream = null;
   /** Rendered nodes of each message, so a streamed answer updates only its own part. */
@@ -52,8 +63,20 @@ export function mount(root, ctx) {
     },
   });
   const attachButton = el('button', { type: 'button', class: 'btn chat-attach', onclick: () => fileInput.click() }, t('chat.attach'));
+  const imageInput = el('input', {
+    type: 'file', multiple: true, accept: IMAGE_ACCEPT, class: 'offscreen', tabindex: '-1', 'aria-hidden': 'true',
+    onchange: () => {
+      addImages([...imageInput.files]);
+      imageInput.value = '';
+    },
+  });
+  const imageButton = el('button', {
+    type: 'button', class: 'btn chat-attach', 'aria-describedby': 'chat-vision-hint', onclick: () => imageInput.click(),
+  }, t('chat.add_image'));
+  const visionHint = el('p', { id: 'chat-vision-hint', class: 'small chat-vision-hint', role: 'status', hidden: true });
+  const imageBanner = el('p', { class: 'banner banner-warn chat-banner', hidden: true }, t('chat.images_not_saved'));
   const input = el('textarea', {
-    id: 'chat-input', class: 'input chat-input', rows: '2', onkeydown: onKey, oninput: updateComposer,
+    id: 'chat-input', class: 'input chat-input', rows: '2', onkeydown: onKey, oninput: updateComposer, onpaste: onPaste,
   });
   const sendButton = el('button', { type: 'submit', class: 'btn btn-primary chat-send' }, t('chat.send'));
   const stopButton = el('button', { type: 'button', class: 'btn btn-danger chat-send', hidden: true, onclick: stop }, t('chat.stop'));
@@ -63,23 +86,19 @@ export function mount(root, ctx) {
       event.preventDefault();
       send();
     },
-    ondragover: (event) => event.preventDefault(),
-    ondrop: (event) => {
-      event.preventDefault();
-      if (event.dataTransfer?.files?.length) addFiles(event.dataTransfer.files);
-    },
   },
   chips,
+  visionHint,
   el('div', { class: 'chat-compose-row' },
     el('label', { for: 'chat-input', class: 'sr-only' }, t('chat.message')),
-    input, fileInput, attachButton, sendButton, stopButton));
+    input, fileInput, attachButton, imageInput, imageButton, sendButton, stopButton));
 
   root.append(el('div', { class: 'chat' },
     el('aside', { class: 'chat-aside', 'aria-label': t('chat.list') },
       newButton,
       listNode,
       el('p', { class: 'tiny muted chat-note' }, t('chat.browser_only'))),
-    el('section', { class: 'chat-main' },
+    el('section', { class: 'chat-main', ondragover: onDragOver, ondrop: onDrop },
       el('header', { class: 'chat-head' },
         titleNode,
         el('div', { class: 'row wrap chat-tools' },
@@ -89,14 +108,17 @@ export function mount(root, ctx) {
           systemButton)),
       systemLine,
       storageBanner,
+      imageBanner,
       log,
       form,
-      el('p', { class: 'tiny muted chat-hint' }, t('chat.hint', { max: MAX_FILES, mb: MAX_MB })))));
+      el('p', { class: 'tiny muted chat-hint' },
+        t('chat.hint', { max: MAX_FILES, mb: MAX_MB }), ' ', t('chat.image_hint', { max: MAX_IMAGES })))));
 
   window.addEventListener('storage', onStorage);
   // Closing or reloading the page stops a running answer, so it is saved as stopped rather than as a broken connection.
   window.addEventListener('beforeunload', stop);
   renderAll();
+  imageStore.persistent().then((ok) => { if (!ok) imageBanner.hidden = false; });
 
   // Chats
 
@@ -111,15 +133,15 @@ export function mount(root, ctx) {
   }
 
   function select(chat) {
-    if (stream || chat === current) return;
+    if (stream || preparing || chat === current) return;
     current = chat;
-    pending = [];
+    clearComposerFiles();
     renderAll();
     input.focus();
   }
 
   function startNewChat() {
-    if (stream) return;
+    if (stream || preparing) return;
     // An empty chat is reused instead of piling up empty ones.
     const empty = chats.find((c) => c.messages.length === 0);
     if (empty) {
@@ -128,7 +150,18 @@ export function mount(root, ctx) {
       return;
     }
     current = addChat(null);
-    pending = [];
+    clearComposerFiles();
+    renderAll();
+    input.focus();
+  }
+
+  /** Opens a new (or the empty) chat with the same model and keeps what is in the composer. */
+  function moveComposerToNewChat() {
+    if (stream || preparing) return;
+    const model = modelSelect.value || current.model || null;
+    current = chats.find((c) => c.messages.length === 0) ?? addChat(model);
+    current.model = model;
+    save();
     renderAll();
     input.focus();
   }
@@ -164,8 +197,11 @@ export function mount(root, ctx) {
     if (!ok) return;
     chats = chats.filter((c) => c !== chat);
     save();
+    // Images only this chat used go too; one sent in another chat as well stays.
+    const used = store.usedImages(chats);
+    imageStore.deleteImages([...new Set(chat.messages.flatMap(store.imagesOf))].filter((hash) => !used.has(hash)));
     current = chats[0] ?? addChat(null);
-    pending = [];
+    clearComposerFiles();
     renderAll();
   }
 
@@ -208,8 +244,11 @@ export function mount(root, ctx) {
 
   // Attachments
 
+  /** Text and PDF files become attachments, images go to addImages. */
   function addFiles(fileList) {
-    for (const file of [...fileList]) {
+    const images = [...fileList].filter(isImage);
+    if (images.length > 0) addImages(images);
+    for (const file of [...fileList].filter((f) => !isImage(f))) {
       if (pending.length >= MAX_FILES) {
         toast(t('chat.too_many_files', { max: MAX_FILES }), 'error');
         break;
@@ -242,6 +281,176 @@ export function mount(root, ctx) {
     input.focus();
   }
 
+  // Images
+
+  /** Whether the chosen model reads images: true or false from the model list, null while that is unknown. */
+  function selectedVision() {
+    const model = models.find((m) => m.id === modelSelect.value);
+    return model ? model.vision === true : null;
+  }
+
+  function addImages(files) {
+    if (files.length === 0) return;
+    if (selectedVision() === false) {
+      toast(t('chat.no_vision', { model: modelName(modelSelect.value) }), 'error');
+      return;
+    }
+    for (const file of files) {
+      if (pendingImages.length >= MAX_IMAGES) {
+        toast(t('chat.too_many_images_message', { max: MAX_IMAGES }), 'error');
+        break;
+      }
+      const entry = { name: file.name || t('chat.image'), reading: true, blob: null, mime: null, sha256: null, url: null };
+      pendingImages.push(entry);
+      prepareImage(file)
+        .then((image) => {
+          // Removed while it was being read.
+          if (!pendingImages.includes(entry)) return;
+          entry.blob = image.blob;
+          entry.mime = image.mime;
+          entry.sha256 = image.sha256;
+          entry.url = URL.createObjectURL(image.blob);
+        })
+        .catch((e) => {
+          pendingImages = pendingImages.filter((p) => p !== entry);
+          toast(imageErrorText(e, entry.name), 'error');
+        })
+        .finally(() => {
+          entry.reading = false;
+          renderChips();
+          updateComposer();
+        });
+    }
+    renderChips();
+    updateComposer();
+  }
+
+  function removeImage(entry) {
+    if (entry.url) URL.revokeObjectURL(entry.url);
+    pendingImages = pendingImages.filter((p) => p !== entry);
+    renderChips();
+    updateComposer();
+    input.focus();
+  }
+
+  /** Empties the composer's files and images (not its text). */
+  function clearComposerFiles() {
+    for (const entry of pendingImages) if (entry.url) URL.revokeObjectURL(entry.url);
+    pending = [];
+    pendingImages = [];
+  }
+
+  /** Pasted images become image chips; pasted text still goes into the field. */
+  function onPaste(event) {
+    const files = imageFiles(event.clipboardData);
+    if (files.length === 0) return;
+    if (![...(event.clipboardData.types || [])].includes('text/plain')) event.preventDefault();
+    addImages(files);
+  }
+
+  function onDragOver(event) {
+    if (!event.dataTransfer?.types?.includes('Files')) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = stream ? 'none' : 'copy';
+  }
+
+  function onDrop(event) {
+    if (!event.dataTransfer?.files?.length) return;
+    event.preventDefault();
+    if (stream) return;
+    addFiles(event.dataTransfer.files);
+  }
+
+  /** Images in the chat's history that go out with the next request. */
+  function historyImageCount(chat) {
+    return store.history(chat).reduce((n, m) => n + (m.images?.length ?? 0), 0);
+  }
+
+  /** Why images cannot go to the chosen model right now, or null. */
+  function visionProblem() {
+    if (selectedVision() !== false) return null;
+    const model = modelName(modelSelect.value);
+    if (historyImageCount(current) > 0) return t('chat.history_images_no_vision', { model });
+    if (pendingImages.length > 0) return t('chat.no_vision', { model });
+    return null;
+  }
+
+  /** Keeps the new images in IndexedDB (or for this session); shows the notice when they cannot be kept. */
+  async function keepImages(images) {
+    const results = await Promise.all(images.map((i) => imageStore.putImage(i.sha256, i.blob, i.mime)));
+    if (results.includes(false)) imageBanner.hidden = false;
+  }
+
+  /** The request's messages: images as data URLs from the exact stored bytes, before the text of their message. */
+  async function requestMessages(messages, blobs) {
+    const urls = new Map();
+    const result = [];
+    for (const m of messages) {
+      if (!m.images) {
+        result.push({ role: m.role, content: m.content });
+        continue;
+      }
+      const parts = [];
+      for (const hash of m.images) {
+        if (!urls.has(hash)) {
+          const blob = blobs.get(hash) ?? (await imageStore.getImage(hash))?.blob;
+          if (!blob) throw new ImageError('missing', hash);
+          urls.set(hash, await dataUrl(blob));
+        }
+        parts.push({ type: 'image_url', image_url: { url: urls.get(hash) } });
+      }
+      if (m.content) parts.push({ type: 'text', text: m.content });
+      result.push({ role: m.role, content: parts });
+    }
+    return result;
+  }
+
+  /** The request would carry more images than the server takes. Offers a new chat for what is in the composer. */
+  async function tooManyImages(total, earlier, offerNewChat) {
+    const choice = await openDialog({
+      title: t('chat.too_many_images_title'),
+      content: [el('p', null, t('chat.too_many_images_text', { max: MAX_IMAGES, history: earlier, total }))],
+      actions: [
+        { label: t('common.cancel'), value: false },
+        offerNewChat ? { label: t('chat.new'), kind: 'primary', value: 'new' } : null,
+      ].filter(Boolean),
+    });
+    if (choice === 'new') moveComposerToNewChat();
+  }
+
+  function enlarge(image) {
+    openDialog({
+      title: image.alt,
+      wide: true,
+      content: [el('img', { class: 'dialog-image', src: image.src, alt: image.alt })],
+      actions: [{ label: t('common.close'), kind: 'primary', value: null }],
+    });
+  }
+
+  /** A thumbnail of a sent image; opens large on click. Shows a note when this browser no longer has the image. */
+  function thumbnail(hash, index) {
+    const alt = t('chat.image_n', { n: index + 1 });
+    const image = el('img', { class: 'msg-thumb', alt });
+    const button = el('button', {
+      type: 'button', class: 'msg-thumb-button', 'aria-label': t('chat.image_enlarge', { n: index + 1 }), onclick: () => enlarge(image),
+    }, image);
+    imageStore.getImage(hash).then((record) => {
+      if (!record) {
+        button.replaceWith(el('span', { class: 'msg-thumb-missing tiny' }, t('chat.image_gone')));
+        return;
+      }
+      const url = URL.createObjectURL(record.blob);
+      thumbUrls.add(url);
+      image.src = url;
+    });
+    return button;
+  }
+
+  function revokeThumbnails() {
+    for (const url of thumbUrls) URL.revokeObjectURL(url);
+    thumbUrls = new Set();
+  }
+
   // Sending
 
   function onKey(event) {
@@ -252,8 +461,9 @@ export function mount(root, ctx) {
   }
 
   function canSend() {
-    if (stream || pending.some((p) => p.reading)) return false;
-    return input.value.trim() !== '' || pending.length > 0;
+    if (stream || preparing || pending.some((p) => p.reading) || pendingImages.some((p) => p.reading)) return false;
+    if (visionProblem()) return false;
+    return input.value.trim() !== '' || pending.length > 0 || pendingImages.length > 0;
   }
 
   /** Context of the chosen model if it is the loaded one; otherwise unknown. */
@@ -268,12 +478,16 @@ export function mount(root, ctx) {
     if (!canSend()) return;
     const text = input.value;
     const files = pending.filter((p) => p.text != null);
+    const images = pendingImages.filter((p) => p.blob);
     const question = { role: 'user', content: messageContent(text, files), attachments: files.map((f) => ({ name: f.name, tokens: f.tokens })) };
     if (files.length > 0) question.text = text.trim();
+    if (images.length > 0) question.images = images.map((i) => i.sha256);
+    const blobs = new Map(images.map((i) => [i.sha256, i.blob]));
     await ask(current, question, () => {
       input.value = '';
-      pending = [];
-    });
+      clearComposerFiles();
+      keepImages(images);
+    }, { blobs, offerNewChat: true });
   }
 
   /** Sends an unanswered question again, as a new turn at the end of the chat. */
@@ -282,6 +496,8 @@ export function mount(root, ctx) {
     const chat = current;
     const question = { role: 'user', content: old.content, attachments: old.attachments || [] };
     if (old.text != null) question.text = old.text;
+    const images = store.imagesOf(old);
+    if (images.length > 0) question.images = images;
     await ask(chat, question, () => {
       chat.messages = chat.messages.filter((m) => m !== old);
     });
@@ -290,12 +506,23 @@ export function mount(root, ctx) {
   /**
    * Streams the answer to question. commit runs once the question is really sent (after a possible context warning).
    * If no text arrives (failure or stop), the question stays unanswered and is left out of later requests.
+   * blobs: the bytes of the question's new images by hash (the others are read from the image store).
+   * offerNewChat: the too-many-images dialog may move the composer to a new chat.
    */
-  async function ask(chat, question, commit) {
+  async function ask(chat, question, commit, { blobs = new Map(), offerNewChat = false } = {}) {
     const model = modelSelect.value || chat.model || null;
-    const messages = [...store.history(chat), { role: 'user', content: question.content }];
+    const earlier = store.history(chat);
+    const messages = [...earlier, question.images ? { role: 'user', content: question.content, images: question.images } : { role: 'user', content: question.content }];
 
-    const estimate = estimateTokens(messages.map((m) => m.content).join(''));
+    // The server counts the images of the whole request, history included.
+    const earlierImages = earlier.reduce((n, m) => n + (m.images?.length ?? 0), 0);
+    const imageCount = earlierImages + (question.images?.length ?? 0);
+    if (imageCount > MAX_IMAGES) {
+      await tooManyImages(imageCount, earlierImages, offerNewChat && earlierImages > 0);
+      return;
+    }
+
+    const estimate = estimateTokens(messages.map((m) => m.content).join('')) + imageCount * IMAGE_TOKENS;
     const limit = contextLimit(model);
     if (estimate > limit.tokens) {
       const go = await confirmDialog({
@@ -308,11 +535,26 @@ export function mount(root, ctx) {
       if (!go || stream || chat !== current) return;
     }
 
+    let wire;
+    preparing = true;
+    updateComposer();
+    try {
+      wire = await requestMessages(messages, blobs);
+    } catch {
+      toast(t('chat.image_missing'), 'error');
+      return;
+    } finally {
+      preparing = false;
+      updateComposer();
+    }
+    if (stream || chat !== current) return;
+
     commit();
     const answer = { role: 'assistant', content: '' };
     chat.messages.push(question, answer);
     if (!chat.title) {
-      chat.title = store.titleFrom(store.shownText(question)) || store.titleFrom(question.attachments.map((a) => a.name).join(', '));
+      chat.title = store.titleFrom(store.shownText(question)) || store.titleFrom(question.attachments.map((a) => a.name).join(', '))
+        || (question.images ? t('chat.image') : '');
     }
     chat.model = model;
     chat.updatedAt = Date.now();
@@ -325,7 +567,7 @@ export function mount(root, ctx) {
     // Another model is loaded first: poll soon so its loading state shows.
     if (model && model !== status?.model) setTimeout(ctx.refreshNow, 300);
 
-    const body = { stream: true, messages };
+    const body = { stream: true, messages: wire };
     if (model) body.model = model;
     let finished = false;
     try {
@@ -445,7 +687,10 @@ export function mount(root, ctx) {
   function renderModels() {
     // The polled status is fresher than the model list, which is fetched only when the loaded model changes.
     const loaded = status?.model ?? models.find((m) => m.loaded)?.id ?? null;
-    const options = models.map((m) => el('option', { value: m.id }, m.loaded ? t('overview.option_loaded', { model: m.name }) : m.name));
+    const options = models.map((m) => {
+      const name = m.vision ? t('chat.option_vision', { model: m.name }) : m.name;
+      return el('option', { value: m.id }, m.loaded ? t('overview.option_loaded', { model: name }) : name);
+    });
     // A chat keeps its model even if it is no longer installed; sending then reports that.
     if (current.model && !models.some((m) => m.id === current.model)) {
       options.push(el('option', { value: current.model }, t('chat.model_missing', { model: current.model })));
@@ -458,6 +703,7 @@ export function mount(root, ctx) {
 
   function renderMessages() {
     nodes = new WeakMap();
+    revokeThumbnails();
     if (current.messages.length === 0) {
       setChildren(log, el('p', { class: 'muted chat-empty' }, t('chat.empty')));
       return;
@@ -469,7 +715,9 @@ export function mount(root, ctx) {
   function messageNode(message) {
     if (message.role === 'user') {
       const shown = store.shownText(message);
+      const images = store.imagesOf(message);
       return el('div', { class: ['msg', 'msg-user', message.unanswered ? 'msg-unanswered' : null] },
+        images.length > 0 ? el('div', { class: 'msg-images' }, images.map(thumbnail)) : null,
         shown ? el('div', { class: 'msg-text' }, shown) : null,
         (message.attachments || []).length > 0
           ? el('ul', { class: 'chips chips-sent', 'aria-label': t('chat.attachments') },
@@ -535,11 +783,25 @@ export function mount(root, ctx) {
       }, '×') : null);
   }
 
+  function imageChip(entry) {
+    return el('li', { class: 'chip chip-image' },
+      entry.url
+        ? el('img', { class: 'chip-thumb', src: entry.url, alt: '' })
+        : el('span', { class: 'chip-thumb chip-thumb-empty', 'aria-hidden': 'true' }),
+      el('span', { class: 'chip-name' }, entry.name),
+      entry.reading ? el('span', { class: 'chip-detail muted' }, t('chat.reading')) : null,
+      el('button', {
+        type: 'button', class: 'chip-remove', 'aria-label': t('chat.remove_file', { name: entry.name }), onclick: () => removeImage(entry),
+      }, '×'));
+  }
+
   function renderChips() {
-    setChildren(chips, pending.map((p) => chip(p.name,
-      p.reading ? t('chat.reading') : t('chat.tokens_estimate', { tokens: fmtNumber(p.tokens) }),
-      () => removeFile(p))));
-    chips.hidden = pending.length === 0;
+    setChildren(chips,
+      pendingImages.map(imageChip),
+      pending.map((p) => chip(p.name,
+        p.reading ? t('chat.reading') : t('chat.tokens_estimate', { tokens: fmtNumber(p.tokens) }),
+        () => removeFile(p))));
+    chips.hidden = pending.length === 0 && pendingImages.length === 0;
   }
 
   function updateComposer() {
@@ -548,6 +810,14 @@ export function mount(root, ctx) {
     stopButton.hidden = !running;
     sendButton.disabled = !canSend();
     attachButton.disabled = running;
+    const vision = selectedVision();
+    imageButton.disabled = running || vision === false;
+    const problem = visionProblem();
+    // A blocking problem is a warning; otherwise a text model only gets a short note why the image button is off.
+    const note = problem ?? (vision === false ? t('chat.no_vision_short', { model: modelName(modelSelect.value) }) : null);
+    visionHint.textContent = note ?? '';
+    visionHint.hidden = !note;
+    visionHint.classList.toggle('chat-vision-problem', Boolean(problem));
     deleteButton.disabled = running;
     for (const button of log.querySelectorAll('.msg-resend')) button.disabled = running;
     log.setAttribute('aria-busy', running ? 'true' : 'false');
@@ -580,11 +850,22 @@ export function mount(root, ctx) {
       window.removeEventListener('storage', onStorage);
       window.removeEventListener('beforeunload', stop);
       cancelAnimationFrame(frame);
+      revokeThumbnails();
+      clearComposerFiles();
       // Leaving the page stops a running answer; it is kept as stopped.
       stream?.controller.abort();
       root.classList.remove('page-chat');
     },
   };
+}
+
+function imageErrorText(error, name) {
+  if (!(error instanceof ImageError)) return t('chat.image_unreadable', { name });
+  switch (error.code) {
+    case 'unsupported': return t('chat.image_unsupported', { name });
+    case 'too_large': return t('chat.image_too_large', { name });
+    default: return t('chat.image_unreadable', { name });
+  }
 }
 
 function attachmentErrorText(error, name) {

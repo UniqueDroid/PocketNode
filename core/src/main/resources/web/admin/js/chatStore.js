@@ -1,12 +1,14 @@
 // Chats live in this browser only (localStorage key pocketnode.chats.v1). Without storage they last for the session.
 //
 // Chat: { id, title, model, system, messages, updatedAt }
-// Message: { role: 'user', content, attachments: [{ name, tokens }], text?, unanswered?, error? }
+// Message: { role: 'user', content, attachments: [{ name, tokens }], images?: [sha256], text?, unanswered?, error? }
 //        | { role: 'assistant', content, stats?: { tokens, tokens_per_second, reused }, stopped?, error? }
 // content is exactly what goes to the model, so a follow-up re-sends identical history and the server can reuse it.
 // text: the typed part when files are attached. unanswered: the request failed or was stopped before the first token
 // (error says why, if it failed); such a message is shown with "resend" and left out of later requests.
 // stats is set (possibly empty) once an answer finished; an answer with none of stats, stopped, error was cut off.
+// images: SHA-256 hashes of the message's images in order; the bytes are in IndexedDB (imageStore.js) and go out
+// again with every later request, so the server sees identical history.
 
 export const STORAGE_KEY = 'pocketnode.chats.v1';
 const TITLE_LENGTH = 40;
@@ -111,8 +113,14 @@ export function shownText(message) {
   return message.text ?? message.content;
 }
 
+/** The image hashes of a message (none for answers and older messages). */
+export function imagesOf(message) {
+  return message?.role === 'user' && Array.isArray(message.images) ? message.images.filter((h) => typeof h === 'string') : [];
+}
+
 /**
- * Messages for the server: system instruction (if set), then every stored message with content, as stored.
+ * Messages for the server: system instruction (if set), then every stored message with content or images, as
+ * stored; user messages with images carry `images` (hashes), which the page turns into image parts.
  * Unanswered questions are left out; resending one appends it anew.
  */
 export function history(chat) {
@@ -120,9 +128,16 @@ export function history(chat) {
   if (chat.system && chat.system.trim()) messages.push({ role: 'system', content: chat.system });
   for (const m of chat.messages) {
     if (m.unanswered) continue;
-    if ((m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content) {
-      messages.push({ role: m.role, content: m.content });
+    if ((m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string') {
+      const images = imagesOf(m);
+      if (!m.content && images.length === 0) continue;
+      messages.push(images.length > 0 ? { role: m.role, content: m.content, images } : { role: m.role, content: m.content });
     }
   }
   return messages;
+}
+
+/** Hashes of every image the chats use, unanswered questions included (they can be resent). */
+export function usedImages(chats) {
+  return new Set(chats.flatMap((chat) => chat.messages.flatMap(imagesOf)));
 }
