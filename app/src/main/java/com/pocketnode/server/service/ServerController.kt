@@ -42,7 +42,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.net.BindException
+import java.net.InetSocketAddress
+import java.net.ServerSocket
 
 sealed interface ServerStatus {
     data object Stopped : ServerStatus
@@ -204,6 +207,17 @@ class ServerController(
             startUnlocked()
         }
     }.await()
+
+    /**
+     * True when a server could listen on [port] of this controller's host right now: a socket is opened there and
+     * closed again. Another program may still take the port before a restart binds it.
+     */
+    fun portAvailable(port: Int): Boolean = try {
+        ServerSocket().use { it.bind(InetSocketAddress(host, port)) }
+        true
+    } catch (_: IOException) {
+        false
+    }
 
     /** For the UI: restart independent of the lifecycle of the activity or the ViewModel. */
     fun restartInBackground(): Job = scope.launch { restart() }

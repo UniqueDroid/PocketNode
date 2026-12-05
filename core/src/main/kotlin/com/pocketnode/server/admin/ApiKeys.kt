@@ -64,6 +64,12 @@ class KeyNameTakenException : IllegalArgumentException("A key with this name exi
 class NoSuchKeyException : IllegalArgumentException("No such key")
 
 /**
+ * The stored keys could not be read at start, so no change is saved (it would replace them). Still an
+ * [IllegalStateException], as before; the web admin answers `keys_unreadable` for it.
+ */
+class KeysUnreadableException : IllegalStateException("The stored API keys could not be read; they are not overwritten")
+
+/**
  * Several API keys, stored as hashes. Reads ([authenticate], [list]) are lock-free and safe from many threads;
  * writes are serialised by a mutex. Request counts are kept as in-memory deltas (see [recordUse])
  * and merged into the persisted keys by [flushUsage].
@@ -93,7 +99,7 @@ class ApiKeyStore(
     @Volatile
     private var loadFailed = false
 
-    /** Loads the stored keys. If that fails, the error is thrown and every write throws [IllegalStateException]. */
+    /** Loads the stored keys. If that fails, the error is thrown and every write throws [KeysUnreadableException]. */
     suspend fun init() = writeLock.withLock {
         try {
             keys = persistence.load()
@@ -213,7 +219,7 @@ class ApiKeyStore(
     private fun merged(key: ApiKey): ApiKey = usage[key.id]?.let { merge(key, it) } ?: key
 
     private suspend fun commit(updated: List<ApiKey>) {
-        check(!loadFailed) { "The stored API keys could not be read; they are not overwritten" }
+        if (loadFailed) throw KeysUnreadableException()
         persistence.save(updated)
         keys = updated
     }

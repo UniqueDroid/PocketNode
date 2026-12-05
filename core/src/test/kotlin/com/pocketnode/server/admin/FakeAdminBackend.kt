@@ -19,13 +19,23 @@ class FakeAdminBackend(
         conversationReuse = true,
     )
     @Volatile var optimizationStarts = true
+
+    /** Ports [updateSettings] reports as taken by another program. */
+    @Volatile var busyPorts: Set<Int> = emptySet()
+
+    /** Called after every [passwordHash] read, e.g. to change the password while a sign-in verifies the old one. */
+    @Volatile var onPasswordHashRead: (() -> Unit)? = null
     val logEntries = listOf(
         AdminLogEntry(1, 1_000, "info", "Server started", null),
         AdminLogEntry(2, 2_000, "warn", "Hot", "41 °C"),
         AdminLogEntry(3, 3_000, "error", "Load failed", null),
     )
 
-    override fun passwordHash(): String? = hash
+    override fun passwordHash(): String? {
+        val current = hash
+        onPasswordHashRead?.invoke()
+        return current
+    }
 
     override fun status() = AdminStatus(
         running = true, port = settings.port, endpoints = listOf("http://192.168.1.5:${settings.port}/v1"),
@@ -50,6 +60,7 @@ class FakeAdminBackend(
     override suspend fun updateSettings(patch: AdminSettingsPatch): SettingsChange {
         events += "updateSettings"
         val old = settings
+        patch.port?.takeIf { it != old.port && it in busyPorts }?.let { throw PortInUseException(it) }
         settings = old.copy(
             port = patch.port ?: old.port,
             authDisabled = patch.authDisabled ?: old.authDisabled,

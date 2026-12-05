@@ -1,6 +1,7 @@
 package com.pocketnode.server.admin
 
 import com.pocketnode.server.EventLog
+import com.pocketnode.server.api.ServerLog
 import com.pocketnode.server.engine.Accelerator
 import com.pocketnode.server.engine.ModelCatalog
 import com.pocketnode.server.engine.ModelSource
@@ -10,22 +11,26 @@ import com.pocketnode.server.profile.ModelMeasurement
 import com.pocketnode.server.profile.OptimizationProgress
 import com.pocketnode.server.profile.ProfileCoordinator
 import com.pocketnode.server.profile.healthName
+import com.pocketnode.server.service.FailureCause
 import com.pocketnode.server.service.ServerController
 import com.pocketnode.server.service.ServerStatus
 import com.pocketnode.server.settings.AcceleratorPreference
 import com.pocketnode.server.settings.Settings
 import com.pocketnode.server.settings.SettingsChanges
 import com.pocketnode.server.settings.SettingsStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import java.io.File
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * The web admin on top of the objects the app's own screens use: [ServerController], [SettingsStore] via
@@ -40,16 +45,21 @@ class AppAdminBackend(
     private val eventLog: EventLog,
     private val passwordHash: () -> String?,
     private val heat: StateFlow<HeatReading>,
-    scope: CoroutineScope,
+    private val scope: CoroutineScope,
     private val profiles: ProfileCoordinator? = null,
     /** The device's local IPv4 addresses (Wi-Fi, Ethernet, Tailscale). */
     private val addresses: () -> List<String> = { emptyList() },
     private val freeMemoryBytes: () -> Long? = { null },
     /** Memory of the app process (RSS); shown as the model's memory while one is loaded. */
     private val processMemoryBytes: () -> Long? = { null },
+    /** Whether the server could listen on a port now (see [ServerController.portAvailable]). */
+    private val portAvailable: (Int) -> Boolean = controller::portAvailable,
 ) : AdminBackend {
     /** The settings without a DataStore read per call. */
     private val cachedSettings: StateFlow<Settings?> = settingsStore.settings.stateIn(scope, SharingStarted.Eagerly, null)
+
+    /** (old port, new port) of a saved port change whose restart [restartInBackground] has not started yet. */
+    private val pendingPortChange = AtomicReference<Pair<Int, Int>?>(null)
 
     override fun passwordHash(): String? = passwordHash.invoke()
 
@@ -110,6 +120,16 @@ class AppAdminBackend(
             AcceleratorPreference.entries.firstOrNull { it.name.equals(name, ignoreCase = true) }
                 ?: throw IllegalArgumentException("Accelerator must be auto, gpu or cpu")
         }
+        val requestedPort = patch.port
+        val before = settingsStore.current()
+        val running = controller.status.value is ServerStatus.Running
+        // A port the server cannot take would leave it down after the restart and the browser cut off: refused before
+        // anything is saved. An invalid port is left to the store's own check.
+        if (requestedPort != null && requestedPort != before.port && running && requestedPort in Settings.PORT_RANGE &&
+            !portAvailable(requestedPort)
+        ) {
+            throw PortInUseException(requestedPort)
+        }
         val restarting = settingsChanges.apply(
             { s ->
                 s.copy(
@@ -127,15 +147,40 @@ class AppAdminBackend(
             restartNow = false,
         )
         val saved = settingsStore.current()
+        pendingPortChange.set(if (restarting && saved.port != before.port) before.port to saved.port else null)
         // Read your own write: the next GET must not show the old values. The cache follows within moments; the
         // limit only matters if another change replaced this one in the meantime.
         withTimeoutOrNull(SETTINGS_CATCH_UP_MS) { cachedSettings.first { it == saved } }
         return SettingsChange(restarting, saved.port)
     }
 
-    /** Asynchronous on purpose: the route has answered already, the stop's grace period lets the answer go out. */
+    /**
+     * Asynchronous on purpose: the route has answered already, the stop's grace period lets the answer go out.
+     * After a port change from the browser, a restart that finds the new port taken (another program got it after
+     * the check in [updateSettings]) writes the old port back and starts there, so the browser can reach the server
+     * again. If the old port is taken too, the server stays failed, as after any failed start.
+     */
     override fun restartInBackground() {
-        controller.restartInBackground()
+        val portChange = pendingPortChange.getAndSet(null)
+        val restart = controller.restartInBackground()
+        if (portChange == null) return
+        val (oldPort, newPort) = portChange
+        scope.launch {
+            restart.join()
+            if (controller.status.value != ServerStatus.Failed(FailureCause.PortInUse(newPort))) return@launch
+            try {
+                var restored = false
+                // Only if nobody chose another port in the meantime.
+                settingsStore.update { s -> if (s.port == newPort) s.copy(port = oldPort).also { restored = true } else s }
+                if (!restored) return@launch
+                eventLog.log(ServerLog.Level.WARN, "Port $newPort in use, back on port $oldPort", null)
+                controller.start()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                eventLog.log(ServerLog.Level.ERROR, "Could not go back to port $oldPort", e)
+            }
+        }
     }
 
     override fun startOptimization(modelId: String?): Boolean = controller.startOptimization(modelId) != null

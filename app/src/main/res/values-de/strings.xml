@@ -260,7 +260,9 @@
     <string name="keys_delete_text">Schlüssel \"%1$s\" löschen? Clients, die ihn nutzen, werden ab der nächsten Anfrage abgewiesen.</string>
     <string name="keys_name_taken">Ein Schlüssel mit diesem Namen existiert schon.</string>
     <string name="keys_name_invalid">Der Name braucht 1 bis 40 Zeichen.</string>
-    <string name="keys_unavailable">Die gespeicherten Schlüssel konnten nicht gelesen werden. Starte die App neu.</string>
+    <string name="keys_unavailable">Die gespeicherte Schlüsselliste ist nicht lesbar, Schlüssel lassen sich daher nicht ändern. Bleibt das nach einem Neustart der App so, hilft nur das Löschen der App-Daten: Es setzt die Schlüssel zurück, löscht aber auch Admin-Passwort, Einstellungen und importierte Modelle.</string>
+    <!-- Name of the key taken over from stage 8, set once at the update in the device language. -->
+    <string name="keys_legacy_name">Bisheriger Schlüssel</string>
     <string name="keys_failed">Speichern fehlgeschlagen.</string>
     <string name="keys_secret_title">Neuer API-Schlüssel</string>
     <string name="keys_secret_once">Nur jetzt sichtbar – kopiere ihn jetzt.</string>

@@ -52,35 +52,44 @@ object PasswordHasher {
 
 /**
  * In-memory admin sessions. A token is valid for [idleMs] after its last use and [absoluteMs] after creation,
- * whichever ends first. Thread-safe.
+ * whichever ends first, and only while the admin password is still the one it was created under: a sign-in that
+ * verified the old password while the password changed cannot outlive the change. Thread-safe.
  */
 class SessionStore(
     private val clock: () -> Long = System::currentTimeMillis,
     private val idleMs: Long = 12 * 3_600_000L,
     private val absoluteMs: Long = 7 * 86_400_000L,
 ) {
-    private class Session(val createdAt: Long, var lastUsedAt: Long)
+    private class Session(val passwordHash: String, val createdAt: Long, var lastUsedAt: Long)
 
     private val random = SecureRandom()
     private val sessions = HashMap<String, Session>()
 
-    /** A new session; returns its token (32 random bytes, URL-safe Base64 without padding). */
+    /**
+     * A new session under [passwordHash], the encoded password the sign-in was verified against; returns its token
+     * (32 random bytes, URL-safe Base64 without padding).
+     */
     @Synchronized
-    fun create(): String {
+    fun create(passwordHash: String): String {
         val now = clock()
         purge(now)
         val token = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32).also(random::nextBytes))
-        sessions[token] = Session(now, now)
+        sessions[token] = Session(passwordHash, now, now)
         return token
     }
 
-    /** True for a live session; also counts as use and restarts its idle time. */
+    /**
+     * True for a live session created under [currentHash], the encoded password stored now (null: none is set);
+     * also counts as use and restarts its idle time. A session that fails the check is removed.
+     */
     @Synchronized
-    fun valid(token: String?): Boolean {
+    fun valid(token: String?, currentHash: String?): Boolean {
         if (token == null) return false
         val session = sessions[token] ?: return false
         val now = clock()
-        if (now - session.createdAt >= absoluteMs || now - session.lastUsedAt >= idleMs) {
+        if (currentHash == null || session.passwordHash != currentHash ||
+            now - session.createdAt >= absoluteMs || now - session.lastUsedAt >= idleMs
+        ) {
             sessions.remove(token)
             return false
         }

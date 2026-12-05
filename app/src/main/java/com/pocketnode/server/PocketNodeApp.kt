@@ -110,7 +110,8 @@ class AppContainer(context: Context) {
             try {
                 adminPasswordRead.await()
                 adminState.keys.init()
-                adminStore.migrateLegacyKey(adminState.keys)
+                // Named in the device language at the time of the update; the user can rename it later.
+                adminStore.migrateLegacyKey(adminState.keys, appContext.getString(R.string.keys_legacy_name))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

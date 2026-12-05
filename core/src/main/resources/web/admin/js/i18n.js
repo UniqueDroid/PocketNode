@@ -272,6 +272,8 @@ const STRINGS = {
     'error.unavailable': 'Gerade nicht verfügbar. Versuch es gleich noch einmal.',
     'error.key_not_found': 'Diesen Schlüssel gibt es nicht mehr.',
     'error.invalid_settings': 'Ungültige Einstellung. Prüfe die Werte.',
+    'error.port_in_use': 'Port {port} ist belegt – Einstellung nicht übernommen.',
+    'error.keys_unreadable': 'Die gespeicherte Schlüsselliste ist nicht lesbar, Schlüssel lassen sich daher nicht ändern. Bleibt das nach einem Neustart der App so, hilft nur das Löschen der App-Daten: Es setzt die Schlüssel zurück, löscht aber auch Admin-Passwort, Einstellungen und importierte Modelle.',
     'error.internal': 'Interner Fehler. Einzelheiten stehen im Log.',
     'error.model_not_loaded': 'Das Modell ist nicht geladen und das automatische Umschalten ist ausgeschaltet.',
     'error.sign_in_locked': 'Zu viele Fehlversuche. Versuch es später noch einmal.',
@@ -552,6 +554,8 @@ const STRINGS = {
     'error.unavailable': 'Not available right now. Try again in a moment.',
     'error.key_not_found': 'This key does not exist any more.',
     'error.invalid_settings': 'Invalid setting. Check the values.',
+    'error.port_in_use': 'Port {port} is in use – setting not applied.',
+    'error.keys_unreadable': 'The stored key list cannot be read, so keys cannot be changed. If this stays after restarting the app, only clearing the app data helps: it resets the keys, but also deletes the admin password, the settings and imported models.',
     'error.internal': 'Internal error. Details are in the log.',
     'error.model_not_loaded': 'The model is not loaded and automatic model switching is turned off.',
     'error.sign_in_locked': 'Too many failed attempts. Try again later.',
@@ -724,6 +728,8 @@ export function errorText(error) {
     case 'key_name_taken': return t('keys.name_taken');
     case 'invalid_key_name': return t('keys.name_length');
     case 'invalid_settings': return t('error.invalid_settings');
+    case 'port_in_use': return t('error.port_in_use', { port: error?.port ?? '–' });
+    case 'keys_unreadable': return t('error.keys_unreadable');
     case 'optimization_not_started': return t('opt.not_started');
     case 'stream_incomplete': return t('error.stream_incomplete');
     case 'internal_error': return t('error.internal');

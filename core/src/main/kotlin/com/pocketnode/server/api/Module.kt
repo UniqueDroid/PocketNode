@@ -1,6 +1,7 @@
 package com.pocketnode.server.api
 
 import com.pocketnode.server.admin.AdminDeps
+import com.pocketnode.server.admin.AdminSecurityHeaders
 import com.pocketnode.server.admin.ApiKeyStore
 import com.pocketnode.server.admin.Caller
 import com.pocketnode.server.admin.CallerKind
@@ -83,6 +84,7 @@ fun Application.pocketNodeModule(deps: ApiDeps) {
     }
     // Read once: a change needs a server restart. Before everything else, so error answers carry CORS headers too.
     if (deps.corsEnabled()) install(PublicApiCors)
+    if (deps.admin != null) install(AdminSecurityHeaders)
     // If the client disconnects, the call is cancelled: waiting requests give up their place,
     // a running generation stops.
     install(HttpRequestLifecycle) {

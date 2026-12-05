@@ -264,7 +264,9 @@
     <string name="keys_delete_text">Delete the key \"%1$s\"? Clients that use it are rejected from the next request on.</string>
     <string name="keys_name_taken">A key with this name exists.</string>
     <string name="keys_name_invalid">The name needs 1 to 40 characters.</string>
-    <string name="keys_unavailable">The stored keys could not be read. Restart the app.</string>
+    <string name="keys_unavailable">The stored key list cannot be read, so keys cannot be changed. If this stays after restarting the app, only clearing the app data helps: it resets the keys, but also deletes the admin password, the settings and imported models.</string>
+    <!-- Name of the key taken over from stage 8, set once at the update in the device language. -->
+    <string name="keys_legacy_name">Previous key</string>
     <string name="keys_failed">Saving failed.</string>
     <string name="keys_secret_title">New API key</string>
     <string name="keys_secret_once">Shown only now – copy it now.</string>

@@ -14,6 +14,7 @@ import com.pocketnode.server.profile.DeviceIdentity
 import com.pocketnode.server.profile.HardwareCapabilities
 import com.pocketnode.server.profile.ProfileCoordinator
 import com.pocketnode.server.profile.ProfileStore
+import com.pocketnode.server.service.FailureCause
 import com.pocketnode.server.service.ServerController
 import com.pocketnode.server.service.ServerStatus
 import com.pocketnode.server.settings.AcceleratorPreference
@@ -32,6 +33,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
+import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.URI
 import java.net.http.HttpClient
@@ -86,6 +88,8 @@ class AppAdminBackendTest {
         backend: FakeBackend = FakeBackend(),
         profiles: ProfileCoordinator? = null,
         password: String? = "pbkdf2-sha256\$1\$c2FsdA==\$aGFzaA==",
+        /** null: the real check of the controller. */
+        portAvailable: ((Int) -> Boolean)? = null,
     ): Pair<ServerController, AppAdminBackend> {
         lateinit var adminBackend: AppAdminBackend
         val controller = ServerController(
@@ -107,6 +111,7 @@ class AppAdminBackendTest {
             addresses = { listOf("192.168.1.20", "100.64.0.7") },
             freeMemoryBytes = { 3L * 1024 * 1024 * 1024 },
             processMemoryBytes = { 2L * 1024 * 1024 * 1024 },
+            portAvailable = portAvailable ?: controller::portAvailable,
         )
         return controller to adminBackend
     }
@@ -231,18 +236,6 @@ class AppAdminBackendTest {
         store.update { it.copy(port = port) }
         val (controller, _) = setUp(password = PasswordHasher.hash("admin-password", 1_000))
         controller.start()
-        val http = HttpClient.newHttpClient()
-        fun send(port: Int, method: String, path: String, body: String? = null, cookie: String? = null): HttpResponse<String> =
-            http.send(
-                HttpRequest.newBuilder(URI("http://127.0.0.1:$port$path"))
-                    .method(method, body?.let { HttpRequest.BodyPublishers.ofString(it) } ?: HttpRequest.BodyPublishers.noBody())
-                    .header("Content-Type", "application/json")
-                    .header("X-PocketNode-Admin", "1")
-                    .apply { if (cookie != null) header("Cookie", cookie) }
-                    .build(),
-                HttpResponse.BodyHandlers.ofString(),
-            )
-
         val login = send(port, "POST", "/admin/api/login", """{"password":"admin-password"}""")
         assertEquals(200, login.statusCode(), login.body())
         val cookie = login.headers().firstValue("Set-Cookie").get().substringBefore(';')
@@ -271,6 +264,93 @@ class AppAdminBackendTest {
         assertTrue("\"running\":true" in body, body)
         assertEquals(next, (controller.status.value as ServerStatus.Running).port)
         assertTrue(runCatching { ServerSocket(port).close() }.isSuccess, "the old port is free again")
+    }
+
+    private val http = HttpClient.newHttpClient()
+
+    private fun send(port: Int, method: String, path: String, body: String? = null, cookie: String? = null): HttpResponse<String> =
+        http.send(
+            HttpRequest.newBuilder(URI("http://127.0.0.1:$port$path"))
+                .method(method, body?.let { HttpRequest.BodyPublishers.ofString(it) } ?: HttpRequest.BodyPublishers.noBody())
+                .header("Content-Type", "application/json")
+                .header("X-PocketNode-Admin", "1")
+                .apply { if (cookie != null) header("Cookie", cookie) }
+                .build(),
+            HttpResponse.BodyHandlers.ofString(),
+        )
+
+    @Test
+    fun `a port change from the browser to a busy port is 409 port_in_use and changes nothing`() = runBlocking {
+        val port = freePort()
+        store.update { it.copy(port = port) }
+        val (controller, _) = setUp(password = PasswordHasher.hash("admin-password", 1_000))
+        controller.start()
+        val login = send(port, "POST", "/admin/api/login", """{"password":"admin-password"}""")
+        assertEquals(200, login.statusCode(), login.body())
+        val cookie = login.headers().firstValue("Set-Cookie").get().substringBefore(';')
+        ServerSocket(0, 50, InetAddress.getByName("127.0.0.1")).use { busy ->
+            val patch = send(port, "PATCH", "/admin/api/settings", """{"port":${busy.localPort},"autostart":true}""", cookie)
+            assertEquals(409, patch.statusCode(), patch.body())
+            assertTrue("\"code\":\"port_in_use\"" in patch.body(), patch.body())
+            assertEquals(port, store.current().port)
+            assertFalse(store.current().autostart, "nothing of the change is saved")
+            // No restart: the server keeps answering on the old port with the same session.
+            delay(300)
+            assertEquals(port, (controller.status.value as ServerStatus.Running).port)
+            assertEquals(200, send(port, "GET", "/admin/api/status", cookie = cookie).statusCode())
+            assertTrue(eventLog.entries.value.none { "could not start" in it.message }, eventLog.entries.value.toString())
+        }
+    }
+
+    @Test
+    fun `a restart that cannot bind the new port goes back to the old port`() = runBlocking {
+        val port = freePort()
+        store.update { it.copy(port = port) }
+        // The check before saving passes; another program takes the port before the restart binds it.
+        val (controller, backend) = setUp(portAvailable = { true })
+        controller.start()
+        ServerSocket(0, 50, InetAddress.getByName("127.0.0.1")).use { busy ->
+            val next = busy.localPort
+            assertEquals(SettingsChange(restarting = true, port = next), backend.updateSettings(AdminSettingsPatch(port = next)))
+            backend.restartInBackground()
+            withTimeout(15_000) {
+                while (eventLog.entries.value.none { it.message == "Port $next in use, back on port $port" }) delay(20)
+                while ((controller.status.value as? ServerStatus.Running)?.port != port) delay(20)
+            }
+            val warning = eventLog.entries.value.single { it.message == "Port $next in use, back on port $port" }
+            assertEquals(ServerLog.Level.WARN, warning.level)
+            assertEquals(port, store.current().port)
+            assertEquals(port, backend.settings().port)
+            assertEquals(200, send(port, "GET", "/admin/api/state").statusCode())
+        }
+    }
+
+    @Test
+    fun `a failed restart on the old port after a fallback stays failed`() = runBlocking {
+        val port = freePort()
+        store.update { it.copy(port = port) }
+        val (controller, backend) = setUp(portAvailable = { true })
+        controller.start()
+        ServerSocket(0, 50, InetAddress.getByName("127.0.0.1")).use { busy ->
+            val next = busy.localPort
+            backend.updateSettings(AdminSettingsPatch(port = next))
+            controller.stop()
+            // The old port is taken too while the server is down.
+            ServerSocket(port, 50, InetAddress.getByName("127.0.0.1")).use {
+                controller.start()
+                assertEquals(ServerStatus.Failed(FailureCause.PortInUse(next)), controller.status.value)
+                backend.restartInBackground()
+                withTimeout(15_000) {
+                    while (eventLog.entries.value.none { it.message == "Port $next in use, back on port $port" }) delay(20)
+                    while (controller.status.value != ServerStatus.Failed(FailureCause.PortInUse(port))) delay(20)
+                }
+                assertEquals(port, store.current().port)
+                // One try on the old port, no loop.
+                delay(300)
+                assertEquals(1, eventLog.entries.value.count { it.message.startsWith("Port $next in use") })
+                assertEquals(ServerStatus.Failed(FailureCause.PortInUse(port)), controller.status.value)
+            }
+        }
     }
 
     @Test

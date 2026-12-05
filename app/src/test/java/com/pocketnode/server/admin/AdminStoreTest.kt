@@ -56,9 +56,10 @@ class AdminStoreTest {
         writeLegacy(data, LEGACY)
         val admin = AdminStore(data)
         val keys = keysOf(admin)
-        admin.migrateLegacyKey(keys)
+        // The app passes the name in the device language at migration time.
+        admin.migrateLegacyKey(keys, "Bisheriger Schlüssel")
         val key = keys.list().single()
-        assertEquals("Previous key", key.name)
+        assertEquals("Bisheriger Schlüssel", key.name)
         assertEquals(LEGACY.take(7), key.prefix)
         assertEquals(sha256Hex(LEGACY), key.hash)
         val prefs = data.data.first()
@@ -72,7 +73,7 @@ class AdminStoreTest {
         val data = dataStore()
         writeLegacy(data, LEGACY)
         val admin = AdminStore(data)
-        admin.migrateLegacyKey(keysOf(admin))
+        admin.migrateLegacyKey(keysOf(admin), "Previous key")
         // A later process start reads the migrated key from the file.
         closeAll()
         val reopened = keysOf(AdminStore(dataStore()))
@@ -86,11 +87,11 @@ class AdminStoreTest {
         writeLegacy(data, LEGACY)
         val admin = AdminStore(data)
         val keys = keysOf(admin)
-        admin.migrateLegacyKey(keys)
+        admin.migrateLegacyKey(keys, "Previous key")
         val first = keys.list().single()
-        admin.migrateLegacyKey(keys)
+        admin.migrateLegacyKey(keys, "Previous key")
         val again = keysOf(admin)
-        admin.migrateLegacyKey(again)
+        admin.migrateLegacyKey(again, "Previous key")
         assertEquals(listOf(first), again.list())
         assertEquals(listOf(first), keys.list())
     }
@@ -103,7 +104,7 @@ class AdminStoreTest {
         keys.importLegacy(LEGACY, "Previous key")
         // As if an earlier run saved the key but stopped before removing the plain value.
         writeLegacy(data, LEGACY)
-        admin.migrateLegacyKey(keys)
+        admin.migrateLegacyKey(keys, "Previous key")
         assertEquals(LEGACY.take(7), keys.list().single().prefix)
         assertNull(data.data.first()[LEGACY_PREF])
     }
@@ -117,7 +118,7 @@ class AdminStoreTest {
         // E.g. a list that replaced an unreadable one: the old key is not in it, so its only copy must stay.
         val created = keys.create("Laptop")
         writeLegacy(data, LEGACY)
-        admin.migrateLegacyKey(keys)
+        admin.migrateLegacyKey(keys, "Previous key")
         assertEquals(LEGACY, data.data.first()[LEGACY_PREF])
         assertEquals(listOf(created.key.id), keys.list().map { it.id })
         assertEquals(1, warnings.size, warnings.toString())
@@ -131,7 +132,7 @@ class AdminStoreTest {
         val admin = AdminStore(data)
         val keys = ApiKeyStore(admin)
         assertFailsWith<IllegalArgumentException> { keys.init() }
-        assertFailsWith<IllegalStateException> { admin.migrateLegacyKey(keys) }
+        assertFailsWith<IllegalStateException> { admin.migrateLegacyKey(keys, "Previous key") }
         assertFailsWith<IllegalStateException> { keys.create("Laptop") }
         val prefs = data.data.first()
         assertEquals("not json", prefs[KEYS_PREF])
@@ -143,7 +144,7 @@ class AdminStoreTest {
         val data = dataStore()
         val admin = AdminStore(data)
         val keys = keysOf(admin)
-        admin.migrateLegacyKey(keys)
+        admin.migrateLegacyKey(keys, "Previous key")
         assertEquals(emptyList(), keys.list())
         assertEquals(0, keys.activeCount())
         assertEquals(emptyList(), keysOf(admin).list())
@@ -160,26 +161,27 @@ class AdminStoreTest {
         assertFailsWith<IllegalArgumentException> { admin.setPassword("short") }
         assertNull(admin.passwordHash.first())
 
-        val before = sessions.create()
+        // Sessions are bound to a hash; what matters here is that every change ends them all.
+        val before = sessions.create(OLD_HASH)
         admin.setPassword("correct horse")
         val hash = assertNotNull(admin.passwordHash.first())
         assertTrue(hash.startsWith("pbkdf2-sha256$"))
         assertFalse("correct horse" in hash)
         assertTrue(PasswordHasher.verify("correct horse", hash))
         assertFalse(PasswordHasher.verify("wrong horse", hash))
-        assertFalse(sessions.valid(before))
+        assertFalse(sessions.valid(before, OLD_HASH))
 
-        val during = sessions.create()
+        val during = sessions.create(hash)
         admin.setPassword("battery staple")
         val changed = assertNotNull(admin.passwordHash.first())
         assertTrue(PasswordHasher.verify("battery staple", changed))
         assertFalse(PasswordHasher.verify("correct horse", changed))
-        assertFalse(sessions.valid(during))
+        assertFalse(sessions.valid(during, hash))
 
-        val last = sessions.create()
+        val last = sessions.create(changed)
         admin.setPassword(null)
         assertNull(admin.passwordHash.first())
-        assertFalse(sessions.valid(last))
+        assertFalse(sessions.valid(last, changed))
     }
 
     @Test
@@ -208,5 +210,6 @@ class AdminStoreTest {
         val LEGACY_PREF = stringPreferencesKey("api_key")
         val KEYS_PREF = stringPreferencesKey("api_keys")
         const val LEGACY = "pn-A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v"
+        const val OLD_HASH = "pbkdf2-sha256\$1\$c2FsdA==\$aGFzaA=="
     }
 }

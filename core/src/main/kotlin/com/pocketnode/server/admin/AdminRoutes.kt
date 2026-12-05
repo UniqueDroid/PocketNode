@@ -13,11 +13,13 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
+import io.ktor.server.application.createApplicationPlugin
 import io.ktor.server.application.createRouteScopedPlugin
 import io.ktor.server.application.install
 import io.ktor.server.http.content.staticResources
 import io.ktor.server.request.header
 import io.ktor.server.request.httpMethod
+import io.ktor.server.request.path
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondRedirect
@@ -46,6 +48,21 @@ const val ADMIN_HEADER = "X-PocketNode-Admin"
 private const val INVALID_REQUEST = "invalid_request_error"
 
 /**
+ * Security headers on every `/admin` response (page, files, API, errors): no MIME sniffing, no framing, no referrer.
+ * API answers are never cached. Set before routing, so redirects, 404s and error answers carry them too.
+ */
+internal val AdminSecurityHeaders = createApplicationPlugin("PocketNodeAdminHeaders") {
+    onCall { call ->
+        val path = call.request.path()
+        if (path != "/admin" && !path.startsWith("/admin/")) return@onCall
+        call.response.header("X-Content-Type-Options", "nosniff")
+        call.response.header("X-Frame-Options", "DENY")
+        call.response.header("Referrer-Policy", "no-referrer")
+        if (path.startsWith("/admin/api/")) call.response.header(HttpHeaders.CacheControl, "no-store")
+    }
+}
+
+/**
  * The web admin: `/` redirects to `/admin/`, `/admin/…` serves the page from the resources under `web/admin`,
  * `/admin/api/…` is the JSON API. Every API route except `/state` and `/login` needs a session; every
  * state-changing API request must pass [ADMIN_HEADER] and a matching `Origin`.
@@ -56,8 +73,9 @@ internal fun Route.adminRoutes(deps: ApiDeps, admin: AdminDeps) {
     // One password check at a time: the lock-out decision and the failure count cannot be raced by parallel tries.
     val signInLock = Mutex()
 
+    // The session must belong to the password stored now: one hash read, so a change in between cannot pass.
     fun ApplicationCall.signedIn(): Boolean =
-        backend.passwordHash() != null && state.sessions.valid(request.cookies[SESSION_COOKIE, CookieEncoding.RAW])
+        state.sessions.valid(request.cookies[SESSION_COOKIE, CookieEncoding.RAW], backend.passwordHash())
 
     get("/") { call.respondRedirect("/admin/") }
     // The page's relative asset URLs only resolve under "/admin/".
@@ -97,7 +115,8 @@ internal fun Route.adminRoutes(deps: ApiDeps, admin: AdminDeps) {
                     throw ApiError(401, "authentication_error", "invalid_password", "Wrong password")
                 }
                 state.throttle.success(ip)
-                state.sessions.create()
+                // Bound to the hash just verified: if the password changed meanwhile, the session is never valid.
+                state.sessions.create(hash)
             }
             call.response.cookies.append(sessionCookie(token))
             call.respondAdmin(AdminStateDto(signedIn = true, passwordSet = true, version = deps.version))
@@ -151,6 +170,8 @@ private fun Route.signedInRoutes(deps: ApiDeps, state: AdminState, backend: Admi
             backend.updateSettings(patch)
         } catch (e: IllegalArgumentException) {
             throw ApiError.badRequest("invalid_settings", e.message ?: "Invalid settings")
+        } catch (e: PortInUseException) {
+            throw ApiError(409, INVALID_REQUEST, "port_in_use", "Port ${e.port} is in use; the settings were not changed")
         }
         // The answer goes out before the restart takes this server down.
         call.respondAdmin(change)
@@ -191,9 +212,14 @@ private fun Route.keyRoutes(keys: ApiKeyStore) {
     fun notFound() = ApiError(404, INVALID_REQUEST, "key_not_found", "No such key")
     fun requireKey(id: String) = keys.list().firstOrNull { it.id == id } ?: throw notFound()
 
-    /** Runs a store change; its [IllegalArgumentException]s become 404 (key gone) or 400 (name taken or bad name). */
+    /**
+     * Runs a store change; its [IllegalArgumentException]s become 404 (key gone) or 400 (name taken or bad name), an
+     * unreadable key list 500 `keys_unreadable`.
+     */
     suspend fun <T> change(id: String?, block: suspend () -> T): T = try {
         block()
+    } catch (e: KeysUnreadableException) {
+        throw ApiError(500, "server_error", "keys_unreadable", e.message ?: "The stored API keys could not be read")
     } catch (e: IllegalArgumentException) {
         if (e is NoSuchKeyException || (id != null && keys.list().none { it.id == id })) throw notFound()
         if (e is KeyNameTakenException) throw ApiError.badRequest("key_name_taken", e.message ?: "A key with this name exists")

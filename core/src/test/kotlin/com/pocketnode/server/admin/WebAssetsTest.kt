@@ -287,7 +287,7 @@ class WebAssetsTest {
 
         /** `| file | package@version | file in the npm package | sha256 |` in vendor/VERSIONS.md. */
         val VERSION_ROW = Regex("""^\|\s*`?([\w./-]+)`?\s*\|\s*`?([\w.-]+@[\w.-]+)`?\s*\|\s*`?([\w./-]+)`?\s*\|\s*`?([0-9a-f]{64})`?\s*\|$""")
-        val PINNED = setOf("marked" to "marked@15.0.12", "dompurify" to "dompurify@3.2.6", "pdfjs" to "pdfjs-dist@4.10.38")
+        val PINNED = setOf("marked" to "marked@15.0.12", "dompurify" to "dompurify@3.4.18", "pdfjs" to "pdfjs-dist@4.10.38")
 
         val REMOTE = Regex("""\b(?:https?|wss?)://""", RegexOption.IGNORE_CASE)
         val HTML_SINKS = Regex("""\.(?:inner|outer)HTML\s*\+?=(?!=)|\binsertAdjacentHTML\b|\bdocument\.write(?:ln)?\b|\bcreateContextualFragment\b""")

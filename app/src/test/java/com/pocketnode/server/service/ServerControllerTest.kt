@@ -328,7 +328,7 @@ class ServerControllerTest {
         val controller = controller(adminBackend = PasswordOnlyBackend)
         controller.start()
         assertEquals(200, chat(port).statusCode())
-        val token = admin.sessions.create()
+        val token = admin.sessions.create(PasswordOnlyBackend.passwordHash())
         controller.restart()
         val response = http.send(
             HttpRequest.newBuilder(URI("http://127.0.0.1:$port/admin/api/requests")).header("Cookie", "pn_admin=$token").build(),

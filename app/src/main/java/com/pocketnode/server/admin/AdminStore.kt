@@ -64,15 +64,15 @@ class AdminStore(
     }
 
     /**
-     * Moves the plain key of an older version into [store] as "Previous key" (if the store has no keys yet) and
+     * Moves the plain key of an older version into [store] under [name] (if the store has no keys yet) and
      * removes the plain value, but only once [store] holds that key: if other keys exist without it (e.g. a list
      * that replaced an unreadable one), the plain value is its only copy and stays, with a warning. Idempotent.
      * [store] must be initialised from this persistence; after a failed load it throws [IllegalStateException].
      */
-    suspend fun migrateLegacyKey(store: ApiKeyStore) {
+    suspend fun migrateLegacyKey(store: ApiKeyStore, name: String) {
         val legacy = dataStore.data.first()[Keys.legacyApiKey] ?: return
         if (legacy.isNotBlank()) {
-            store.importLegacy(legacy, LEGACY_KEY_NAME)
+            store.importLegacy(legacy, name)
             val hash = sha256Hex(legacy)
             if (store.list().none { it.hash == hash }) {
                 log.log(ServerLog.Level.WARN, "The key of the previous version is not among the stored keys; it is kept and not migrated", null)
@@ -81,9 +81,5 @@ class AdminStore(
         }
         // Saved first, removed second: a crash in between leaves the plain value, and the next start removes it.
         dataStore.edit { it.remove(Keys.legacyApiKey) }
-    }
-
-    private companion object {
-        const val LEGACY_KEY_NAME = "Previous key"
     }
 }

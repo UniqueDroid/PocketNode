@@ -143,7 +143,7 @@ class AdminRoutesTest {
             assertTrue("HttpOnly" in attributes, cookie)
             assertTrue("SameSite=Strict" in attributes, cookie)
             assertTrue("Path=/admin" in attributes, cookie)
-            assertTrue(fixture.state.sessions.valid(token))
+            assertTrue(fixture.state.sessions.valid(token, fixture.backend.hash))
             assertFalse(token in response.bodyAsText())
         }
     }
@@ -253,6 +253,66 @@ class AdminRoutesTest {
             assertFalse(state.getValue("signed_in").jsonPrimitive.boolean)
             assertFalse(state.getValue("password_set").jsonPrimitive.boolean)
         }
+    }
+
+    @Test
+    fun `a sign-in in flight when the password changes leaves no valid session`() {
+        val fixture = AdminFixture()
+        val changed = PasswordHasher.hash("battery staple", 1_000)
+        // The login has read the old hash; while it verifies, the app stores a new password and ends all sessions.
+        fixture.backend.onPasswordHashRead = {
+            fixture.backend.onPasswordHashRead = null
+            fixture.backend.hash = changed
+            fixture.state.sessions.clear()
+        }
+        fixture.run {
+            val response = login()
+            val cookie = response.headers[HttpHeaders.SetCookie]?.substringBefore(';')
+            if (cookie != null) {
+                client.get("/admin/api/status") { header(HttpHeaders.Cookie, cookie) }
+                    .assertError(401, "authentication_error", "not_signed_in")
+                val state = client.get("/admin/api/state") { header(HttpHeaders.Cookie, cookie) }.json()
+                assertFalse(state.getValue("signed_in").jsonPrimitive.boolean)
+            }
+            // The new password signs in as usual.
+            val fresh = login("battery staple")
+            assertEquals(200, fresh.status.value, fresh.bodyAsText())
+            val freshCookie = fresh.headers[HttpHeaders.SetCookie]!!.substringBefore(';')
+            assertEquals(200, client.get("/admin/api/status") { header(HttpHeaders.Cookie, freshCookie) }.status.value)
+        }
+    }
+
+    @Test
+    fun `admin responses carry security headers, api responses also no-store`() = AdminFixture().run {
+        val noRedirects = createClient { followRedirects = false }
+        fun HttpResponse.assertSecurityHeaders(what: String) {
+            assertEquals("nosniff", headers["X-Content-Type-Options"], what)
+            assertEquals("DENY", headers["X-Frame-Options"], what)
+            assertEquals("no-referrer", headers["Referrer-Policy"], what)
+        }
+        fun HttpResponse.assertNoStore(what: String) =
+            assertTrue(headers.getAll(HttpHeaders.CacheControl).orEmpty().any { "no-store" in it }, "$what: ${headers.getAll(HttpHeaders.CacheControl)}")
+
+        for (path in listOf("/admin/", "/admin/js/app.js", "/admin/missing.js")) {
+            client.get(path).assertSecurityHeaders(path)
+        }
+        noRedirects.get("/admin").assertSecurityHeaders("/admin redirect")
+        val cookie = signIn()
+        val api = listOf(
+            client.get("/admin/api/state") to "state",
+            login() to "login",
+            client.get("/admin/api/status") { header(HttpHeaders.Cookie, cookie) } to "status",
+            client.get("/admin/api/status") to "status without session (401)",
+            client.post("/admin/api/unload") to "without page header (403)",
+            client.get("/admin/api/nothing") { header(HttpHeaders.Cookie, cookie) } to "unknown api path (404)",
+        )
+        for ((response, what) in api) {
+            response.assertSecurityHeaders(what)
+            response.assertNoStore(what)
+        }
+        // The public API keeps its headers as they were.
+        val v1 = client.get("/v1/models") { header(HttpHeaders.Authorization, "Bearer $TEST_KEY") }
+        assertNull(v1.headers["X-Frame-Options"])
     }
 
     @Test
@@ -499,6 +559,48 @@ class AdminRoutesTest {
             assertFalse(noRestart.getValue("restarting").jsonPrimitive.boolean)
             assertEquals(listOf("updateSettings", "response sent"), events)
             assertTrue(backend.settings.autostart)
+        }
+    }
+
+    @Test
+    fun `a port change to a busy port is 409 port_in_use and changes nothing`() {
+        val events = CopyOnWriteArrayList<String>()
+        val fixture = AdminFixture()
+        val backend = FakeAdminBackend(fixture.backend.hash, events).apply { busyPorts = setOf(9091) }
+        testApplication {
+            application { pocketNodeModule(fixture.deps(AdminDeps(fixture.state, backend))) }
+            val cookie = signIn()
+            val message = client.patch("/admin/api/settings") {
+                page(cookie)
+                jsonBody("""{"port":9091,"autostart":true}""")
+            }.assertError(409, "invalid_request_error", "port_in_use")
+            assertTrue("9091" in message, message)
+            assertEquals(8080, backend.settings.port)
+            assertFalse(backend.settings.autostart)
+            assertEquals(listOf("updateSettings"), events, "no restart")
+        }
+    }
+
+    @Test
+    fun `a key change while the stored keys are unreadable is keys_unreadable`() {
+        val api = ApiFixture()
+        val unreadable = ApiKeyStore(
+            object : ApiKeyPersistence {
+                override suspend fun load(): List<ApiKey> = throw IllegalArgumentException("corrupt")
+                override suspend fun save(keys: List<ApiKey>) = error("must not be called")
+            },
+        ).also { runCatching { kotlinx.coroutines.runBlocking { it.init() } } }
+        val state = AdminState(unreadable, api.requests)
+        val backend = FakeAdminBackend(PasswordHasher.hash(PASSWORD, 1_000))
+        testApplication {
+            application {
+                pocketNodeModule(ApiDeps(api.engine, api.catalog, keys = unreadable, requests = api.requests, admin = AdminDeps(state, backend)))
+            }
+            val cookie = signIn()
+            client.post("/admin/api/keys") {
+                page(cookie)
+                jsonBody("""{"name":"Laptop"}""")
+            }.assertError(500, "server_error", "keys_unreadable")
         }
     }
 

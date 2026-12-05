@@ -240,8 +240,18 @@ async function waitForSameAddress() {
 }
 
 /**
- * New port: the CSP only allows this origin, so the page watches this address go down, then moves after a
- * short countdown. If this address answers again, the server could not take the new port and came back on the old.
+ * The page moves to the new port only after this address has been down this long without a break. A restart that
+ * cannot bind the new port puts the server back on the old one (the app writes the old port back and starts there);
+ * that comes back well within this time.
+ */
+const MOVE_AFTER_DOWN_MS = 8000;
+
+/**
+ * New port. The CSP only allows this origin, so the page cannot ask the new address; it watches this one instead:
+ * - this address never goes down (15 s): the restart did not happen, the page stays and says the port was not taken;
+ * - this address goes down and answers again within MOVE_AFTER_DOWN_MS: the new port was taken by another program and
+ *   the server is back on the old port, the page stays and says so;
+ * - this address stays down for MOVE_AFTER_DOWN_MS: the server runs on the new port, the page moves there.
  */
 async function waitForPortChange(port) {
   const target = `${location.protocol}//${location.hostname}:${port}/admin/${location.hash}`;
@@ -249,18 +259,20 @@ async function waitForPortChange(port) {
   $('overlay-detail').replaceChildren(t('restart.new_address_label'), ' ', link);
 
   const started = Date.now();
-  let down = false;
-  while (!down && Date.now() - started < 15_000) {
+  let downSince = 0;
+  while (!downSince && Date.now() - started < 15_000) {
     await sleep(500);
-    down = (await answers()) == null;
+    if ((await answers()) == null) downSince = Date.now();
   }
-  if (!down) {
+  if (!downSince) {
     portFailed(port);
     return;
   }
-  for (let seconds = 3; seconds > 0; seconds--) {
-    $('overlay-text').textContent = t('restart.moving', { seconds });
-    await sleep(1000);
+  for (;;) {
+    const left = Math.ceil((MOVE_AFTER_DOWN_MS - (Date.now() - downSince)) / 1000);
+    if (left <= 0) break;
+    $('overlay-text').textContent = t('restart.moving', { seconds: left });
+    await sleep(500);
     if (await answers()) {
       portFailed(port);
       return;

@@ -130,7 +130,14 @@ export function mount(root, ctx) {
       toast(t('settings.saved'));
       await load();
     } catch (e) {
-      if (e.status !== 401) toast(errorText(e), 'error');
+      if (e.code === 'port_in_use') {
+        // Nothing was saved: show the stored values again, the old port included.
+        e.port = change.port;
+        toast(errorText(e), 'error');
+        await load().catch(() => {});
+      } else if (e.status !== 401) {
+        toast(errorText(e), 'error');
+      }
     } finally {
       saving = false;
     }

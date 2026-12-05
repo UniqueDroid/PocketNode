@@ -11,6 +11,9 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
+/** The password hash sessions are bound to in these tests; its content does not matter. */
+private const val HASH = "pbkdf2-sha256\$1000\$c2FsdA==\$aGFzaA=="
+
 class AdminAuthTest {
     // Few iterations keep the tests fast; the format and the default are checked separately.
     private val fast = 1_000
@@ -68,11 +71,11 @@ class AdminAuthTest {
     @Test
     fun `session token is 32 random bytes as url-safe base64 without padding`() {
         val store = SessionStore()
-        val token = store.create()
+        val token = store.create(HASH)
         assertEquals(43, token.length)
         assertTrue(Regex("[A-Za-z0-9_-]{43}").matches(token), token)
         assertEquals(32, Base64.getUrlDecoder().decode(token).size)
-        assertNotEquals(token, store.create())
+        assertNotEquals(token, store.create(HASH))
     }
 
     @Test
@@ -81,50 +84,60 @@ class AdminAuthTest {
         val store = SessionStore(clock = { now })
         val hour = 3_600_000L
 
-        val idle = store.create()
+        val idle = store.create(HASH)
         now += 11 * hour
-        assertTrue(store.valid(idle))
+        assertTrue(store.valid(idle, HASH))
         now += 11 * hour // 22 h since creation, 11 h since the last use: idle refreshed
-        assertTrue(store.valid(idle))
+        assertTrue(store.valid(idle, HASH))
         now += 12 * hour + 1 // more than 12 h unused
-        assertFalse(store.valid(idle))
-
+        assertFalse(store.valid(idle, HASH))
     }
 
     @Test
     fun `absolute limit applies to a constantly used session`() {
         var now = 0L
         val store = SessionStore(clock = { now })
-        val token = store.create()
+        val token = store.create(HASH)
         val step = 6 * 3_600_000L
         while (now < 7 * 86_400_000L - step) {
             now += step
-            assertTrue(store.valid(token))
+            assertTrue(store.valid(token, HASH))
         }
         now = 7 * 86_400_000L
-        assertFalse(store.valid(token))
+        assertFalse(store.valid(token, HASH))
     }
 
     @Test
     fun `unknown and null tokens are invalid`() {
         val store = SessionStore()
-        assertFalse(store.valid(null))
-        assertFalse(store.valid(""))
-        assertFalse(store.valid("nope"))
+        assertFalse(store.valid(null, HASH))
+        assertFalse(store.valid("", HASH))
+        assertFalse(store.valid("nope", HASH))
     }
 
     @Test
     fun `removed and cleared sessions are invalid`() {
         val store = SessionStore()
-        val a = store.create()
-        val b = store.create()
-        val c = store.create()
+        val a = store.create(HASH)
+        val b = store.create(HASH)
+        val c = store.create(HASH)
         store.remove(a)
-        assertFalse(store.valid(a))
-        assertTrue(store.valid(b))
+        assertFalse(store.valid(a, HASH))
+        assertTrue(store.valid(b, HASH))
         store.clear()
-        assertFalse(store.valid(b))
-        assertFalse(store.valid(c))
+        assertFalse(store.valid(b, HASH))
+        assertFalse(store.valid(c, HASH))
+    }
+
+    @Test
+    fun `a session is valid only under the password hash it was created with`() {
+        val store = SessionStore()
+        val token = store.create(HASH)
+        assertFalse(store.valid(token, null), "no password set")
+        val other = store.create(HASH)
+        assertFalse(store.valid(other, "pbkdf2-sha256\$1000\$b3RoZXI=\$b3RoZXI="), "password changed")
+        // A session that failed against a changed password stays gone even if the old hash came back.
+        assertFalse(store.valid(other, HASH))
     }
 
     @Test
@@ -227,13 +240,13 @@ class AdminAuthTest {
     fun `sessions survive a new ApiDeps`() {
         val fixture = ApiFixture()
         val state = AdminState(keys = fixture.keys, requests = fixture.requests)
-        val token = state.sessions.create()
+        val token = state.sessions.create(HASH)
 
         fun deps() = ApiDeps(fixture.engine, fixture.catalog, keys = state.keys, requests = state.requests)
         val first = deps()
         val second = deps() // e.g. after a server restart for a settings change
         assertSame(first.keys, second.keys)
         assertSame(first.requests, second.requests)
-        assertTrue(state.sessions.valid(token))
+        assertTrue(state.sessions.valid(token, HASH))
     }
 }

@@ -19,7 +19,11 @@ interface AdminBackend {
 
     fun settings(): AdminSettings
 
-    /** Stores the change. Does not restart; the routes call [restartInBackground] after answering when needed. */
+    /**
+     * Stores the change. Does not restart; the routes call [restartInBackground] after answering when needed.
+     * Throws [IllegalArgumentException] for invalid values and [PortInUseException] for a new port that another
+     * program holds while the server runs; nothing is saved then.
+     */
     suspend fun updateSettings(patch: AdminSettingsPatch): SettingsChange
 
     /** Restarts a running server without blocking the caller (never stops it for good). */
@@ -38,3 +42,6 @@ interface AdminBackend {
 
 /** The web admin's dependencies. [state] is created once per process, so sessions survive a server restart. */
 class AdminDeps(val state: AdminState, val backend: AdminBackend)
+
+/** The requested port is taken by another program; nothing was saved. */
+class PortInUseException(val port: Int) : Exception("Port $port is in use")
