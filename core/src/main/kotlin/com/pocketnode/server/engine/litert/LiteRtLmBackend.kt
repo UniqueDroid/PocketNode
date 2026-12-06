@@ -139,8 +139,10 @@ class LiteRtLmBackend(
 
     /**
      * Opens [model] on [accelerator] with a context of [context] tokens (`null`: the model file's), with the vision
-     * backend if [vision]. If the engine does not start with the vision backend but does without it, the model is used
-     * text-only (WARN); if it does not start at all, the first error is thrown. Returns the session and whether it reads images.
+     * backend if [vision]. With [stepping] each open that fails is tried again with the next smaller context (WARN per
+     * step), first with the vision backend; only when that fails even at the smallest size, the model is used text-only
+     * (WARN), again starting at [context]. If it does not start at all, the vision error is thrown. Returns the session
+     * and whether it reads images.
      */
     private fun openSession(
         model: ModelFile,
@@ -149,8 +151,22 @@ class LiteRtLmBackend(
         options: EngineOptions,
         vision: Boolean,
         context: Int?,
+        stepping: Boolean,
     ): Pair<LiteRtSession, Boolean> {
-        fun open(withVision: Boolean) = runtime.open(model.path, accelerator, cpuThreads, cacheDir, context, npuLibraryDir, log, options, withVision)
+        fun open(withVision: Boolean): LiteRtSession {
+            var size = context
+            while (true) {
+                try {
+                    return runtime.open(model.path, accelerator, cpuThreads, cacheDir, size, npuLibraryDir, log, options, withVision)
+                } catch (e: Throwable) {
+                    val smaller = if (stepping && e !is CancellationException) size?.let(::stepDown) else null
+                    if (smaller == null) throw e
+                    val what = if (withVision) " with image support and" else " with"
+                    log.log(ServerLog.Level.WARN, "Model '${model.id}' did not start on $accelerator$what a context of $size tokens; trying $smaller", e)
+                    size = smaller
+                }
+            }
+        }
         if (!vision) return open(false) to false
         val visionError = try {
             return open(true) to true
@@ -171,7 +187,8 @@ class LiteRtLmBackend(
     /**
      * Tries the tiers for [preferred] in order; throws [BackendLoadException] if none works. Only on [dispatcher].
      * A model with a dynamic context gets the context setting; when that fails, each smaller size down to the smallest is
-     * tried on the same accelerator (WARN per step) before the next tier. A model with a fixed context is tried once per tier.
+     * tried on the same accelerator (WARN per step) before the next tier, except for [strict] loads: measurements compare
+     * candidates at the configured context. A model with a fixed context is tried once per tier.
      */
     private fun loadTiers(model: ModelFile, preferred: Accelerator, cpuThreads: Int, strict: Boolean, options: EngineOptions): LoadedModel {
         val order = when {
@@ -185,32 +202,18 @@ class LiteRtLmBackend(
         val requested = if (runtime.isDynamicContext(model.path)) contextTokens() else null
         var lastError: Throwable? = null
         for (accelerator in order) {
-            var context = requested
-            while (true) {
-                try {
-                    val (opened, readsImages) = openSession(model, accelerator, cpuThreads, options, vision, context)
-                    session = opened
-                    modelId = model.id
-                    sessionVision = readsImages
-                    val visionText = if (readsImages) " with image support" else ""
-                    log.log(ServerLog.Level.INFO, "Model '${model.id}' loaded on $accelerator${optionsText(options)}$visionText", null)
-                    return LoadedModel(model.id, accelerator, opened.contextTokens, vision = readsImages, contextFixed = opened.contextFixed)
-                } catch (e: Throwable) {
-                    lastError = e
-                    val smaller = context?.let(::stepDown)
-                    if (smaller != null && e !is CancellationException) {
-                        log.log(
-                            ServerLog.Level.WARN,
-                            "Model '${model.id}' did not start on $accelerator with a context of $context tokens; trying $smaller",
-                            e,
-                        )
-                        context = smaller
-                        continue
-                    }
-                    if (accelerator != order.last()) {
-                        log.log(ServerLog.Level.WARN, "$accelerator not usable for '${model.id}', trying the next tier", e)
-                    }
-                    break
+            try {
+                val (opened, readsImages) = openSession(model, accelerator, cpuThreads, options, vision, requested, stepping = !strict)
+                session = opened
+                modelId = model.id
+                sessionVision = readsImages
+                val visionText = if (readsImages) " with image support" else ""
+                log.log(ServerLog.Level.INFO, "Model '${model.id}' loaded on $accelerator${optionsText(options)}$visionText${contextText(opened)}", null)
+                return LoadedModel(model.id, accelerator, opened.contextTokens, vision = readsImages, contextFixed = opened.contextFixed)
+            } catch (e: Throwable) {
+                lastError = e
+                if (accelerator != order.last()) {
+                    log.log(ServerLog.Level.WARN, "$accelerator not usable for '${model.id}', trying the next tier", e)
                 }
             }
         }
@@ -446,6 +449,13 @@ class LiteRtLmBackend(
 }
 
 /** " with speculative decoding, YNNPACK" for the load log line, empty without options. */
+/** The context in use for the "loaded" line; empty when the session does not know it. */
+private fun contextText(session: LiteRtSession): String = when {
+    session.contextTokens <= 0 -> ""
+    session.contextFixed -> " with a fixed context of ${session.contextTokens} tokens"
+    else -> " with a context of ${session.contextTokens} tokens"
+}
+
 private fun optionsText(options: EngineOptions): String {
     val names = listOfNotNull("speculative decoding".takeIf { options.speculativeDecoding }, "YNNPACK".takeIf { options.ynnpack })
     return if (names.isEmpty()) "" else " with ${names.joinToString(", ")}"

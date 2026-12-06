@@ -84,7 +84,7 @@ class LiteRtEngineOptionsRealModelTest {
             println("Serving load with options: $loaded log=${lines.filter { "loaded" in it }}")
             assertEquals(Accelerator.CPU, loaded.accelerator)
             if (lines.any { "trying again without engine options" in it }) {
-                assertTrue(lines.last { "loaded on" in it }.endsWith("loaded on CPU"), lines.toString())
+                assertTrue("loaded on CPU with" in lines.last { "loaded on" in it } && "speculative" !in lines.last { "loaded on" in it }, lines.toString())
             }
         } finally {
             backend.unload()
