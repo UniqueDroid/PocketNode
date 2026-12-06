@@ -2,6 +2,7 @@ package com.pocketnode.server
 
 import android.util.Log
 import com.pocketnode.server.api.ServerLog
+import com.pocketnode.server.api.causeChainText
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,7 +24,7 @@ class EventLog(private val capacity: Int = 200) : ServerLog {
             ServerLog.Level.WARN -> Log.w(TAG, message, error)
             ServerLog.Level.ERROR -> Log.e(TAG, message, error)
         }
-        val detail = error?.let { "${it::class.simpleName}: ${it.message}" }
+        val detail = error?.causeChainText()
         synchronized(this) {
             val entry = LogEntry(System.currentTimeMillis(), level, message, detail, ++lastSeq)
             mutableEntries.value = (mutableEntries.value + entry).takeLast(capacity)
