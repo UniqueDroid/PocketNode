@@ -852,10 +852,50 @@ class AdminRoutesTest {
     }
 
     @Test
+    fun `load takes force from the body, an empty body is a normal load`() {
+        val fixture = AdminFixture()
+        fixture.run {
+            val cookie = signIn()
+            assertEquals(204, client.post("/admin/api/models/x/load") { page(cookie); jsonBody("""{"force":true}""") }.status.value)
+            assertEquals(204, client.post("/admin/api/models/x/load") { page(cookie); jsonBody("""{"force":false}""") }.status.value)
+            assertEquals(204, client.post("/admin/api/models/x/load") { page(cookie) }.status.value)
+            assertEquals(listOf("load:x:force", "load:x", "load:x"), fixture.backend.events)
+        }
+    }
+
+    @Test
+    fun `load anyway skips the memory check, chat requests never do`() {
+        // No free memory at all: every model is refused by the check.
+        val fixture = AdminFixture(api = ApiFixture(availableMemoryBytes = { 0L }))
+        val engine = fixture.api.engine
+        val backend = object : AdminBackend by fixture.backend {
+            override suspend fun load(modelId: String, force: Boolean) {
+                engine.load(modelId, skipMemoryCheck = force)
+            }
+        }
+        testApplication {
+            application { pocketNodeModule(fixture.deps(AdminDeps(fixture.state, backend))) }
+            val cookie = signIn()
+            client.post("/v1/chat/completions") { chat() }.assertError(503, "server_error", "insufficient_memory")
+            val refused = client.post("/admin/api/models/m1/load") { page(cookie) }
+            refused.assertError(503, "server_error", "insufficient_memory")
+            // The page shows both numbers in its own language, so they come as fields, not only inside the message.
+            val error = refused.json().getValue("error").jsonObject
+            assertEquals("m1", error.getValue("model").jsonPrimitive.content)
+            assertEquals(512L, error.getValue("required_mb").jsonPrimitive.long)
+            assertEquals(0L, error.getValue("available_mb").jsonPrimitive.long)
+            assertEquals(null, engine.state.value.loaded)
+            assertEquals(204, client.post("/admin/api/models/m1/load") { page(cookie); jsonBody("""{"force":true}""") }.status.value)
+            assertEquals("m1", engine.state.value.loaded?.id)
+            assertEquals(listOf("m1"), fixture.api.backend.loadCalls)
+        }
+    }
+
+    @Test
     fun `engine errors from the backend keep the api error shape`() {
         val fixture = AdminFixture()
         val backend = object : AdminBackend by fixture.backend {
-            override suspend fun load(modelId: String) = throw com.pocketnode.server.engine.EngineException.ModelNotFound(modelId)
+            override suspend fun load(modelId: String, force: Boolean) = throw com.pocketnode.server.engine.EngineException.ModelNotFound(modelId)
         }
         testApplication {
             application { pocketNodeModule(fixture.deps(AdminDeps(fixture.state, backend))) }

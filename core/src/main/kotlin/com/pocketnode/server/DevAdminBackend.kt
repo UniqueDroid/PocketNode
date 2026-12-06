@@ -153,10 +153,10 @@ class DevAdminBackend(
         }
     }
 
-    override suspend fun load(modelId: String) {
+    override suspend fun load(modelId: String, force: Boolean) {
         loadStartedAt = System.currentTimeMillis()
         try {
-            engine.load(modelId)
+            engine.load(modelId, skipMemoryCheck = force)
             log.info("Model $modelId loaded")
         } finally {
             loadStartedAt = null

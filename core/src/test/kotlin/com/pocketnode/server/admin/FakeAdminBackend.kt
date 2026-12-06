@@ -49,8 +49,8 @@ class FakeAdminBackend(
 
     override fun models() = listOf(AdminModel("m1", "M1", 1_000, "folder", loaded = true, profiled = true, vision = true))
 
-    override suspend fun load(modelId: String) {
-        events += "load:$modelId"
+    override suspend fun load(modelId: String, force: Boolean) {
+        events += if (force) "load:$modelId:force" else "load:$modelId"
     }
 
     override suspend fun unload() {

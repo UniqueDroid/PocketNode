@@ -111,7 +111,7 @@ class AppAdminBackend(
         }
     }
 
-    override suspend fun load(modelId: String) = controller.loadModel(modelId)
+    override suspend fun load(modelId: String, force: Boolean) = controller.loadModel(modelId, force)
 
     override suspend fun unload() = controller.unloadModel()
 

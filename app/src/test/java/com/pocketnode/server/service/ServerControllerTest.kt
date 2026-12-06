@@ -107,6 +107,7 @@ class ServerControllerTest {
         backendFactory: () -> InferenceBackend = { backend },
         logHook: (String) -> Unit = {},
         adminBackend: AdminBackend? = null,
+        measurements: com.pocketnode.server.engine.MemoryMeasurements = com.pocketnode.server.engine.InMemoryMeasurements(),
         adminReady: suspend () -> Unit = {},
     ): ServerController =
         ServerController(
@@ -119,6 +120,7 @@ class ServerControllerTest {
             usedLibraries = usedLibraries,
             adminBackend = { adminBackend },
             adminReady = adminReady,
+            memoryMeasurements = measurements,
         )
             .also { controllers += it }
 
@@ -352,7 +354,7 @@ class ServerControllerTest {
         override fun passwordHash() = "set"
         override fun status() = error("unused")
         override fun models() = error("unused")
-        override suspend fun load(modelId: String) = error("unused")
+        override suspend fun load(modelId: String, force: Boolean) = error("unused")
         override suspend fun unload() = error("unused")
         override fun settings() = error("unused")
         override suspend fun updateSettings(patch: AdminSettingsPatch) = error("unused")
@@ -1183,6 +1185,33 @@ class ServerControllerTest {
         assertEquals("m1", engine.loaded?.id)
         assertEquals(Accelerator.CPU, engine.loaded?.accelerator)
         assertEquals("m1", settings.current().selectedModel)
+    }
+
+    @Test
+    fun `load anyway skips the memory check and the optimization and records the measured memory`() = runBlocking {
+        freeMemory = 1L
+        val models = GrowingCatalog()
+        val store = profileStore()
+        val profiles = coordinator(store)
+        val measurements = com.pocketnode.server.engine.InMemoryMeasurements()
+        settings.update { it.copy(port = freePort(), contextTokens = 65536) }
+        val controller = controller(profiles = profiles, catalog = models, measurements = measurements)
+        controller.start()
+        models.models += ModelFile("m1", "/m1", 1)
+
+        controller.loadModel("m1", force = true)
+
+        val engine = (controller.status.value as ServerStatus.Running).engine
+        assertEquals("m1", engine.loaded?.id)
+        assertEquals(listOf("m1"), backend.loadCalls)
+        assertNull(store.attempt(pixel, "m1", 1))
+        assertEquals("m1", settings.current().selectedModel)
+        assertTrue(leveledLogs.any { (level, message) -> level == ServerLog.Level.WARN && "memory check skipped" in message }, logs.toString())
+        // Recorded under the context in use (the fake's 4096) and the one the setting asks for. The value depends on the
+        // test process's own memory (the controller reads the real RSS), so only its presence is checked.
+        val used = measurements.factorFor(com.pocketnode.server.engine.MeasurementKey("m1", 1, 4096))
+        assertNotNull(used)
+        assertEquals(used, measurements.factorFor(com.pocketnode.server.engine.MeasurementKey("m1", 1, 65536)))
     }
 
     @Test

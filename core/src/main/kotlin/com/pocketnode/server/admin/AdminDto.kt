@@ -90,6 +90,10 @@ data class AdminSettingsPatch(
     @SerialName("context_tokens") val contextTokens: Int? = null,
 )
 
+/** Body of `POST /models/{id}/load`; an empty body is a normal load. [force] skips the memory check ("load anyway"). */
+@Serializable
+data class AdminLoadRequest(val force: Boolean = false)
+
 /** Result of a settings change: whether the server restarts now, and the port it will listen on. */
 @Serializable
 data class SettingsChange(val restarting: Boolean, val port: Int)

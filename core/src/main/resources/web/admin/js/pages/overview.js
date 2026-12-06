@@ -1,6 +1,6 @@
 // Overview: status, endpoint, loaded model with switch, four figures, recent requests.
 import { api } from '../api.js';
-import { badge, copyWithToast, el, meter, pageHeader, setChildren, setMeter, toast } from '../dom.js';
+import { badge, copyWithToast, el, loadAnywayNotice, meter, pageHeader, setChildren, setMeter, toast } from '../dom.js';
 import {
   acceleratorText, callerText, errorText, fmtMb, fmtNumber, fmtPercent, fmtSeconds, fmtTime,
   outcomeText, profileText, t, thermalText,
@@ -20,6 +20,7 @@ export function mount(root, ctx) {
   const picker = el('select', { id: 'model-pick', class: 'input', onchange: () => updateButtons() });
   const loadButton = el('button', { type: 'button', class: 'btn btn-primary grow', onclick: load }, t('models.load'));
   const unloadButton = el('button', { type: 'button', class: 'btn grow', onclick: unload }, t('models.unload'));
+  const loadNotice = el('div', { class: 'stack' });
 
   const figures = {
     queue: figure(t('overview.queue')),
@@ -39,7 +40,8 @@ export function mount(root, ctx) {
       el('div', { class: 'model-switch' },
         el('label', { for: 'model-pick', class: 'label' }, t('overview.switch_model')),
         picker,
-        el('div', { class: 'row' }, loadButton, unloadButton))),
+        el('div', { class: 'row' }, loadButton, unloadButton),
+        loadNotice)),
     el('section', { class: 'figures', 'aria-label': t('overview.figures') }, Object.values(figures).map((f) => f.node)),
     el('section', { class: 'card' }, el('h2', null, t('overview.recent')), requestsBody),
   );
@@ -53,22 +55,31 @@ export function mount(root, ctx) {
   async function load() {
     const id = picker.value;
     if (!id) return;
-    await act(() => api(`models/${encodeURIComponent(id)}/load`, { method: 'POST' }));
+    await loadModel(id);
+  }
+
+  /** A refusal for lack of memory shows a notice under the buttons that offers to load the model anyway. */
+  function loadModel(id, force = false) {
+    return act(() => api(`models/${encodeURIComponent(id)}/load`, { method: 'POST', body: force ? { force: true } : undefined }),
+      (e) => loadAnywayNotice(e, () => loadModel(id, true)));
   }
 
   async function unload() {
     await act(() => api('unload', { method: 'POST' }));
   }
 
-  async function act(call) {
+  async function act(call, noticeFor = () => null) {
     busy = true;
+    setChildren(loadNotice);
     updateButtons();
     // A load takes a while: poll at once so the progress shows, not only after the next 2 s tick.
     const early = setTimeout(ctx.refreshNow, 300);
     try {
       await call();
     } catch (e) {
-      if (e.status !== 401) toast(errorText(e), 'error');
+      const shown = e.status !== 401 ? noticeFor(e) : null;
+      if (shown) setChildren(loadNotice, shown);
+      else if (e.status !== 401) toast(errorText(e), 'error');
     } finally {
       clearTimeout(early);
       busy = false;

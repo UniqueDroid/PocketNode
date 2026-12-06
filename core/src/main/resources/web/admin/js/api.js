@@ -62,6 +62,12 @@ async function toError(response, notifyUnauthorized) {
     detail.type || null,
     Number.isFinite(retry) ? retry : null,
   );
+  // insufficient_memory carries the model and both numbers, so the page can show them in its own language.
+  if (detail.required_mb != null && detail.available_mb != null) {
+    error.model = detail.model ?? null;
+    error.requiredMb = detail.required_mb;
+    error.availableMb = detail.available_mb;
+  }
   if (response.status === 401 && notifyUnauthorized) unauthorized(error);
   return error;
 }

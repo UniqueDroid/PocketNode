@@ -1,5 +1,5 @@
 // DOM helpers. Every piece of text goes in as a text node or textContent, never as HTML.
-import { t } from './i18n.js';
+import { errorText, t } from './i18n.js';
 
 /** Properties set after the children, so a select's value finds its options. */
 const PROPERTIES = new Set(['value', 'checked', 'disabled', 'selected', 'hidden', 'indeterminate']);
@@ -108,6 +108,18 @@ export async function copyText(text) {
 export async function copyWithToast(text) {
   const ok = await copyText(text);
   toast(ok ? t('common.copied') : t('common.copy_failed'), ok ? 'ok' : 'error');
+}
+
+/**
+ * A load refused for lack of memory: the reason with both numbers, a "Load anyway" button that calls [onForce] and a
+ * short warning under it. Null for any other error (the caller shows a toast then).
+ */
+export function loadAnywayNotice(error, onForce) {
+  if (error?.code !== 'insufficient_memory') return null;
+  return el('div', { class: 'banner banner-warn stack', role: 'alert' },
+    el('p', null, errorText(error)),
+    el('div', null, el('button', { type: 'button', class: 'btn btn-small', onclick: onForce }, t('models.load_anyway'))),
+    el('p', { class: 'tiny' }, t('models.load_anyway_hint')));
 }
 
 let toastTimer = 0;

@@ -45,6 +45,7 @@ import com.pocketnode.server.profile.NpuLibraryStore
 import com.pocketnode.server.profile.ProfileStore
 import com.pocketnode.server.profile.cpuThreadOptions
 import com.pocketnode.server.profile.readBundledProfiles
+import com.pocketnode.server.settings.MemoryMeasurementStore
 import com.pocketnode.server.settings.SettingsChanges
 import com.pocketnode.server.settings.SettingsStore
 import com.pocketnode.server.admin.AdminState
@@ -76,6 +77,12 @@ class AppContainer(context: Context) {
 
     /** Lives as long as the process. Service and UI control the server through it. */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /**
+     * Memory factors measured on real loads, per model file and context size (same DataStore, key `measured_memory`).
+     * Reads and saves on IO.
+     */
+    private val memoryMeasurements = MemoryMeasurementStore(settingsData, CoroutineScope(scope.coroutineContext + Dispatchers.IO))
 
     /** API keys and admin password; a password change ends every admin session. */
     private val adminStore: AdminStore =
@@ -291,6 +298,7 @@ class AppContainer(context: Context) {
         usedLibraries = { backendLibraries[it] ?: UNKNOWN_LIBRARIES },
         adminBackend = { adminBackend },
         adminReady = { awaitAdminReady() },
+        memoryMeasurements = memoryMeasurements,
     )
 
     /** Settings changes from the app and from the web admin: one rule for when the server restarts. */

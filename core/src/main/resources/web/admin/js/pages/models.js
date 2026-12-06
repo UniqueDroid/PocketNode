@@ -1,15 +1,17 @@
 // Models: list with size, source, profile state and an image marker for vision models; load, unload and the load progress.
 import { api } from '../api.js';
-import { badge, el, meter, pageHeader, setChildren, toast } from '../dom.js';
+import { badge, el, loadAnywayNotice, meter, pageHeader, setChildren, toast } from '../dom.js';
 import { errorText, fmtBytes, sourceText, t } from '../i18n.js';
 
 export const title = () => t('nav.models');
 
 export function mount(root, ctx) {
   const body = el('div', { class: 'table-wrap' });
+  const notice = el('div', { class: 'stack' });
   root.append(
     pageHeader(t('nav.models')),
     el('p', { class: 'lead' }, t('models.lead')),
+    notice,
     el('section', { class: 'card' }, body),
   );
 
@@ -18,15 +20,24 @@ export function mount(root, ctx) {
   let busy = false;
   let renderedKey = '';
 
-  async function act(call) {
+  /** Loads a model; a refusal for lack of memory shows a notice that offers to load it anyway. */
+  function load(id, force = false) {
+    return act(() => api(`models/${encodeURIComponent(id)}/load`, { method: 'POST', body: force ? { force: true } : undefined }),
+      (e) => loadAnywayNotice(e, () => load(id, true)));
+  }
+
+  async function act(call, noticeFor = () => null) {
     busy = true;
+    setChildren(notice);
     render(true);
     // A load takes a while: poll at once so the progress shows, not only after the next 2 s tick.
     const early = setTimeout(ctx.refreshNow, 300);
     try {
       await call();
     } catch (e) {
-      if (e.status !== 401) toast(errorText(e), 'error');
+      const shown = e.status !== 401 ? noticeFor(e) : null;
+      if (shown) setChildren(notice, shown);
+      else if (e.status !== 401) toast(errorText(e), 'error');
     } finally {
       clearTimeout(early);
       busy = false;
@@ -74,7 +85,7 @@ export function mount(root, ctx) {
                 type: 'button',
                 class: 'btn btn-small btn-primary',
                 disabled: busy || Boolean(loading),
-                onclick: () => act(() => api(`models/${encodeURIComponent(m.id)}/load`, { method: 'POST' })),
+                onclick: () => load(m.id),
               }, t('models.load'))));
       }))));
   }

@@ -148,7 +148,8 @@ private fun Route.signedInRoutes(deps: ApiDeps, state: AdminState, backend: Admi
     // Reading the capabilities touches files; keep it off the event loop like /v1/models.
     get("/models") { call.respondAdmin(withContext(Dispatchers.IO) { backend.models() }) }
     post("/models/{id}/load") {
-        backend.load(call.parameters["id"]!!)
+        val request = call.receiveAdmin(default = AdminLoadRequest())
+        backend.load(call.parameters["id"]!!, request.force)
         call.respond(HttpStatusCode.NoContent)
     }
     post("/unload") {

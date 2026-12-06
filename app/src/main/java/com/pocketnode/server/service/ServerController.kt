@@ -12,6 +12,8 @@ import com.pocketnode.server.engine.EngineConfig
 import com.pocketnode.server.engine.EngineException
 import com.pocketnode.server.engine.EngineManager
 import com.pocketnode.server.engine.IdleUnloader
+import com.pocketnode.server.engine.InMemoryMeasurements
+import com.pocketnode.server.engine.MemoryMeasurements
 import com.pocketnode.server.hardware.HeatGuard
 import com.pocketnode.server.hardware.HeatReading
 import com.pocketnode.server.hardware.THERMAL_RETRY_AFTER_SECONDS
@@ -100,6 +102,8 @@ class ServerController(
     private val adminBackend: () -> AdminBackend? = { null },
     /** Awaited before a server listens: the key store must be loaded (and migrated) before the first request. */
     private val adminReady: suspend () -> Unit = {},
+    /** Memory factors measured on earlier loads; shared by every engine started here. */
+    private val memoryMeasurements: MemoryMeasurements = InMemoryMeasurements(),
 ) {
     private val mutableStatus = MutableStateFlow<ServerStatus>(ServerStatus.Stopped)
     val status: StateFlow<ServerStatus> = mutableStatus.asStateFlow()
@@ -240,6 +244,9 @@ class ServerController(
         val settings = settingsStore.current()
         // The factory may hash large libraries: on IO, never on the calling thread.
         val (newBackend, newLibraries) = withContext(Dispatchers.IO) { backendFactory().let { it to usedLibraries(it) } }
+        // Keys, the auth switch and the context size are read on every use: a change applies immediately.
+        val current = java.util.concurrent.atomic.AtomicReference(settings)
+        val settingsJob = scope.launch { settingsStore.settings.collect { current.set(it) } }
         val newEngine = EngineManager(
             backend = newBackend,
             catalog = catalog,
@@ -256,10 +263,10 @@ class ServerController(
             availableMemoryBytes = availableMemoryBytes,
             choiceFor = { file -> profiles?.choiceFor(file, settings.accelerator) },
             processMemoryBytes = ::readOwnRssBytes,
+            measurements = memoryMeasurements,
+            contextTokens = { current.get().contextTokens },
+            log = log,
         )
-        // Keys and the auth switch are read on every request: a new or blocked key and the switch apply immediately.
-        val current = java.util.concurrent.atomic.AtomicReference(settings)
-        val settingsJob = scope.launch { settingsStore.settings.collect { current.set(it) } }
         val newServer = PocketNodeServer(
             ApiDeps(
                 engine = newEngine,
@@ -351,11 +358,14 @@ class ServerController(
      * without a profile (and as long as the attempt log allows it) the automatic optimization measures first and
      * loads the winner. A silent load through an API request deliberately does not trigger it (the request
      * would otherwise get a 503 for minutes). If the measurement yields no winner, the model is loaded normally.
+     *
+     * [force] is the user's "load anyway" after a refusal for lack of memory: it skips the memory check and the
+     * automatic optimization (which checks memory the same way, so it would only use up an attempt).
      */
-    suspend fun loadModel(id: String) {
+    suspend fun loadModel(id: String, force: Boolean = false) {
         val (active, libraries) = lifecycle.withLock { engine?.let { it to engineLibraries } }
             ?: throw IllegalStateException("The server is not running")
-        val coordinator = profiles
+        val coordinator = profiles.takeUnless { force }
         if (coordinator != null) {
             // In the controller's scope: the catalog lookup (lists the model folder), the attempt log and the
             // start of the run (UNDISPATCHED) read files. None of it on the calling (main) thread.
@@ -374,7 +384,7 @@ class ServerController(
             }
         }
         // EngineManager.load looks the model up in the catalog (lists the model folders): never on the calling (main) thread.
-        withContext(Dispatchers.IO) { active.load(id) }
+        withContext(Dispatchers.IO) { active.load(id, skipMemoryCheck = force) }
         settingsStore.update { it.copy(selectedModel = id) }
     }
 

@@ -126,7 +126,7 @@ class MainActivity : ComponentActivity() {
                 catalog = app.catalog,
                 importer = app.importer,
                 status = app.controller.status,
-                loadModel = { app.controller.loadModel(it) },
+                loadModel = { id, force -> app.controller.loadModel(id, force) },
                 startDownload = { url, token -> app.downloader.start(url, token) },
                 downloads = app.downloader.progress,
                 pollDownloads = { app.downloader.poll() },

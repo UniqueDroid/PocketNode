@@ -54,6 +54,10 @@ sealed interface ModelsMessage {
     data class DownloadFailed(val id: String, val reason: FailureReason?) : ModelsMessage
 }
 
+/** The message is a refusal for lack of memory: the screen offers to load the model anyway. */
+fun loadAnywayOffered(message: ModelsMessage): Boolean =
+    message is ModelsMessage.LoadFailed && message.error.code == "insufficient_memory"
+
 data class ModelsUiState(
     val models: List<ModelRow> = emptyList(),
     /** MB copied so far during an import, otherwise `null`. */
@@ -76,7 +80,8 @@ class ModelsViewModel(
     private val catalog: ModelCatalog,
     private val importer: ModelImporter,
     private val status: StateFlow<ServerStatus>,
-    private val loadModel: suspend (String) -> Unit,
+    /** Loads a model; the flag skips the memory check ("load anyway"). */
+    private val loadModel: suspend (id: String, force: Boolean) -> Unit,
     /** File accesses run here, never on the main thread. */
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val startDownload: (url: String, hfToken: String?) -> DownloadResult = { _, _ -> DownloadResult.Rejected(FailureReason.Raw("")) },
@@ -188,13 +193,21 @@ class ModelsViewModel(
         refresh()
     }
 
-    fun load(id: String) {
+    fun load(id: String) = load(id, force = false)
+
+    /** Repeats a load refused for lack of memory, skipping the memory check. The load may still fail. */
+    fun loadAnyway(id: String) {
+        mutableState.update { it.copy(message = null) }
+        load(id, force = true)
+    }
+
+    private fun load(id: String, force: Boolean) {
         if (status.value !is ServerStatus.Running) {
             mutableState.update { it.copy(message = ModelsMessage.ServerStopped) }
             return
         }
         viewModelScope.launch {
-            runCatching { loadModel(id) }
+            runCatching { loadModel(id, force) }
                 .onFailure { e ->
                     val error = (e as? EngineException)?.toEngineError() ?: EngineError("load_failed", e.message.orEmpty())
                     mutableState.update { it.copy(message = ModelsMessage.LoadFailed(id, error)) }

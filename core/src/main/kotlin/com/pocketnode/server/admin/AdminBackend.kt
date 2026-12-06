@@ -13,7 +13,8 @@ interface AdminBackend {
 
     fun models(): List<AdminModel>
 
-    suspend fun load(modelId: String)
+    /** [force]: load even if the memory check says the model does not fit ("load anyway"). */
+    suspend fun load(modelId: String, force: Boolean = false)
 
     suspend fun unload()
 

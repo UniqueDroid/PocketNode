@@ -86,6 +86,8 @@ const STRINGS = {
     'models.empty': 'Noch keine Modelle. Importiere in der App eine .litertlm-Datei oder lege dort einen Modellordner fest.',
     'models.none': 'Keine Modelle',
     'models.load': 'Laden',
+    'models.load_anyway': 'Trotzdem laden',
+    'models.load_anyway_hint': 'Kann fehlschlagen, wenn der Speicher wirklich nicht reicht.',
     'models.unload': 'Entladen',
     'models.loaded': 'geladen',
     'models.loading': 'lädt …',
@@ -300,6 +302,7 @@ const STRINGS = {
     'error.model_not_found': 'Dieses Modell ist nicht installiert.',
     'error.model_load_failed': 'Das Modell ließ sich nicht laden. Einzelheiten stehen im Log.',
     'error.insufficient_memory': 'Nicht genug freier Speicher für dieses Modell.',
+    'error.insufficient_memory_detail': 'Nicht genug freier Speicher für „{model}“: {required} MB nötig, {free} MB frei',
     'error.unavailable': 'Gerade nicht verfügbar. Versuch es gleich noch einmal.',
     'error.key_not_found': 'Diesen Schlüssel gibt es nicht mehr.',
     'error.invalid_settings': 'Ungültige Einstellung. Prüfe die Werte.',
@@ -406,6 +409,8 @@ const STRINGS = {
     'models.empty': 'No models yet. Import a .litertlm file in the app or set a model folder there.',
     'models.none': 'No models',
     'models.load': 'Load',
+    'models.load_anyway': 'Load anyway',
+    'models.load_anyway_hint': 'May fail if memory really runs out.',
     'models.unload': 'Unload',
     'models.loaded': 'loaded',
     'models.loading': 'loading …',
@@ -620,6 +625,7 @@ const STRINGS = {
     'error.model_not_found': 'This model is not installed.',
     'error.model_load_failed': 'The model could not be loaded. Details are in the log.',
     'error.insufficient_memory': 'Not enough free memory for this model.',
+    'error.insufficient_memory_detail': 'Not enough free memory for \'{model}\': {required} MB needed, {free} MB free',
     'error.unavailable': 'Not available right now. Try again in a moment.',
     'error.key_not_found': 'This key does not exist any more.',
     'error.invalid_settings': 'Invalid setting. Check the values.',
@@ -793,7 +799,10 @@ export function errorText(error) {
     case 'model_not_found': return t('error.model_not_found');
     case 'model_not_loaded': return t('error.model_not_loaded');
     case 'model_load_failed': return t('error.model_load_failed');
-    case 'insufficient_memory': return t('error.insufficient_memory');
+    case 'insufficient_memory':
+      return error.requiredMb != null && error.availableMb != null
+        ? t('error.insufficient_memory_detail', { model: error.model ?? '–', required: error.requiredMb, free: error.availableMb })
+        : t('error.insufficient_memory');
     case 'unavailable': return t('error.unavailable');
     case 'context_length_exceeded': return t('error.context_length');
     case 'request_too_large': return t('error.too_large');

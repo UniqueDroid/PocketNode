@@ -42,6 +42,8 @@
     <string name="models_loaded">geladen</string>
     <string name="models_loading">lädt …</string>
     <string name="models_load">Laden</string>
+    <string name="models_load_anyway">Trotzdem laden</string>
+    <string name="models_load_anyway_hint">Kann fehlschlagen, wenn der Speicher wirklich nicht reicht.</string>
     <string name="models_delete">Löschen</string>
     <string name="models_delete_title">%1$s löschen?</string>
     <string name="models_delete_text">Die Datei wird vom Gerät entfernt.</string>
