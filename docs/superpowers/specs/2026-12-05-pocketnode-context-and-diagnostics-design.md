@@ -30,7 +30,7 @@ Jan's stage 10 device test in Open WebUI showed four problems:
 
 ## Goals
 
-- A setting **"Kontextgröße" / "Context size"**: 4096, 8192, 16384 or 32768 tokens; default **8192**.
+- A setting **"Kontextgröße" / "Context size"**: 4096, 8192, 16384, 32768, 65536 or 131072 tokens; default **16384** (widened by Jan on 2026-12-06: "Die Contex größe, muss größer sein"). Long inputs take long to read on the phone; the step-down keeps loads from failing.
   - Applies to models with a dynamic context. Models with a fixed context keep the size from their file.
   - Takes effect the next time a model is loaded (hint text says so).
   - If the engine cannot be created with the chosen size on an accelerator, PocketNode retries on the same accelerator
