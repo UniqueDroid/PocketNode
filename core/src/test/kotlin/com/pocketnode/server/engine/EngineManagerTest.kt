@@ -448,8 +448,10 @@ class EngineManagerTest {
     @Test
     fun `too large model is rejected and the old model stays loaded`() = runTest {
         val backend = FakeBackend()
-        // small needs 1712 MiB, large 5312 MiB. Free: 3000 MiB, with small unloaded 4712 MiB.
-        val manager = EngineManager(backend, bigCatalog, availableMemoryBytes = { 3000 * mib })
+        // small needs 1712 MiB, large 5312 MiB. Loading small takes 1200 MiB (factor 1.2, as estimated).
+        // Free after it: 3000 MiB, with small unloaded 4712 MiB.
+        val eating = MemoryEatingBackend(backend, free = 4200 * mib, drop = 1200 * mib)
+        val manager = EngineManager(eating, bigCatalog, availableMemoryBytes = { eating.free })
         manager.generate("small", request).text()
         val error = assertFailsWith<EngineException.InsufficientMemory> { manager.generate("large", request).toList() }
         assertEquals("large", error.modelId)
@@ -463,9 +465,10 @@ class EngineManagerTest {
 
     @Test
     fun `memory of the loaded model counts as available for a switch`() = runTest {
-        val backend = FakeBackend()
-        // Free: 3700 MiB. large needs 5312 MiB; with small (1712 MiB) unloaded that is 5412 MiB.
-        val manager = EngineManager(backend, bigCatalog, availableMemoryBytes = { 3700 * mib })
+        // Free after small (which takes 1200 MiB, factor 1.2): 3700 MiB. large needs 5312 MiB; with small (1712 MiB)
+        // unloaded that is 5412 MiB.
+        val eating = MemoryEatingBackend(free = 4900 * mib, drop = 1200 * mib)
+        val manager = EngineManager(eating, bigCatalog, availableMemoryBytes = { eating.free })
         manager.generate("small", request).text()
         manager.generate("large", request).text()
         assertEquals("large", manager.state.value.loaded?.id)
@@ -554,17 +557,17 @@ class EngineManagerTest {
 
     @Test
     fun `memory of the loaded model is reclaimed with its own factor`() = runTest {
-        // small with factor 3.0 needs 3512 MiB. After that 2000 MiB are still free.
+        // small with factor 3.0 needs 3512 MiB, and its load really takes 3000 MiB. After that 2000 MiB are still free.
         // large needs 5312 MiB: 2000 + 3512 = 5512 is enough, with factor 1.2 (2000 + 1712 = 3712) it is not.
-        var free = 4000 * mib
+        val eating = MemoryEatingBackend(free = 5000 * mib, drop = 3000 * mib)
         val manager = EngineManager(
-            FakeBackend(),
+            eating,
             bigCatalog,
-            availableMemoryBytes = { free },
+            availableMemoryBytes = { eating.free },
             choiceFor = { file -> if (file.id == "small") EngineChoice(Accelerator.GPU, 4, 3.0) else null },
         )
         manager.load("small")
-        free = 2000 * mib
+        eating.free = 2000 * mib
         manager.generate("large", request).text()
         assertEquals("large", manager.state.value.loaded?.id)
     }
@@ -579,11 +582,12 @@ class EngineManagerTest {
             override fun list() = models.toList()
             override fun find(id: String) = models.firstOrNull { it.id == id }
         }
-        var free = 4000 * mib
-        val manager = EngineManager(FakeBackend(), dynamic, availableMemoryBytes = { free })
+        // Loading small takes 1200 MiB (factor 1.2, as estimated).
+        val eating = MemoryEatingBackend(free = 4000 * mib, drop = 1200 * mib)
+        val manager = EngineManager(eating, dynamic, availableMemoryBytes = { eating.free })
         manager.load("small")
         models.removeAll { it.id == "small" }
-        free = 3700 * mib
+        eating.free = 3700 * mib
         manager.load("large")
         assertEquals("large", manager.state.value.loaded?.id)
     }
@@ -662,6 +666,19 @@ class EngineManagerTest {
         val manager = EngineManager(FakeBackend(), qwenCatalog, measurements = measurements)
         manager.load("qwen")
         assertEquals(emptyList(), measurements.records)
+    }
+
+    @Test
+    fun `a switch reclaims what the loaded model measured, not the estimate`() = runTest {
+        // small (1000 MiB) is estimated at 1712 MiB but measured at 300 MiB growth: factor 1.0, so 1512 MiB.
+        // large needs 5312 MiB; free after the load 3700 MiB: with the estimate 5412 would pass, measured 5212 does not.
+        val backend = MemoryEatingBackend(free = 10 * gib, drop = 300 * mib)
+        val manager = EngineManager(backend, bigCatalog, availableMemoryBytes = { backend.free })
+        manager.load("small")
+        backend.free = 3700 * mib
+        val error = assertFailsWith<EngineException.InsufficientMemory> { manager.load("large") }
+        assertEquals(5212, error.availableMb)
+        assertEquals("small", manager.state.value.loaded?.id)
     }
 
     @Test

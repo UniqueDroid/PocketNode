@@ -19,6 +19,9 @@ import kotlinx.coroutines.runBlocking
  * restarts. The engine reads and records without suspending: the stored values are read once (in the background
  * from construction on; a lookup before that waits for the read), and each record is saved in [scope].
  *
+ * A save merges this process's records into what is stored at that moment, inside the DataStore update, so a read
+ * that failed (an I/O error) never makes a save drop stored measurements; the read is retried on the next lookup.
+ *
  * Stored as one line per measurement: `sizeBytes<TAB>contextTokens<TAB>factor<TAB>modelId` (the id last, so it may
  * hold any character but a line break). Lines that do not parse are dropped; unreadable data reads as empty.
  */
@@ -28,23 +31,27 @@ class MemoryMeasurementStore(
 ) : MemoryMeasurements {
     private val lock = Any()
 
-    /** Guarded by [lock]; `null` until the stored values were read. */
-    private var cache: MutableMap<MeasurementKey, Double>? = null
+    /** What the DataStore held at the last successful read; `null` before it (or while reading fails). Guarded by [lock]. */
+    private var stored: Map<MeasurementKey, Double>? = null
+
+    /** Measurements recorded by this process; they win over [stored]. Guarded by [lock]. */
+    private val recorded = mutableMapOf<MeasurementKey, Double>()
 
     /** Saves not yet finished, for [flush]. Guarded by [lock]. */
     private val pending = mutableListOf<Job>()
 
     init {
-        scope.launch { synchronized(lock) { loaded() } }
+        scope.launch { synchronized(lock) { ensureRead() } }
     }
 
-    override fun factorFor(key: MeasurementKey): Double? = synchronized(lock) { loaded()[key] }
+    override fun factorFor(key: MeasurementKey): Double? = synchronized(lock) {
+        recorded[key] ?: run { ensureRead(); stored?.get(key) }
+    }
 
     override fun record(key: MeasurementKey, factor: Double) {
         synchronized(lock) {
-            loaded()[key] = factor
+            recorded[key] = factor
             pending.removeAll { it.isCompleted }
-            // Each save writes the whole current map, so saves finishing out of order still end with the newest values.
             pending += scope.launch { save() }
         }
     }
@@ -56,22 +63,31 @@ class MemoryMeasurementStore(
     }
 
     /** The stored measurements, read from the DataStore. Empty when unreadable. */
-    suspend fun read(): Map<MeasurementKey, Double> = try {
+    suspend fun read(): Map<MeasurementKey, Double> = readOrNull().orEmpty()
+
+    /** The stored measurements, or `null` if the read threw (garbage text is no error: it reads as empty). */
+    private suspend fun readOrNull(): Map<MeasurementKey, Double>? = try {
         decode(dataStore.data.first()[KEY])
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
-        emptyMap()
+        null
     }
 
-    /** Call with [lock] held. Reads the stored values on first use. */
-    private fun loaded(): MutableMap<MeasurementKey, Double> =
-        cache ?: runBlocking { read() }.toMutableMap().also { cache = it }
+    /**
+     * Call with [lock] held. Reads the stored values until a read succeeds. Blocks the caller only for the first
+     * lookup after the process starts (the background read usually finishes first) or while reads keep failing.
+     */
+    private fun ensureRead() {
+        if (stored == null) stored = runBlocking { readOrNull() }
+    }
 
     private suspend fun save() {
         try {
-            // The map is loaded here: a save is only started by record, which loads it first.
-            dataStore.edit { prefs -> prefs[KEY] = encode(synchronized(lock) { cache.orEmpty().toMap() }) }
+            dataStore.edit { prefs ->
+                val ours = synchronized(lock) { recorded.toMap() }
+                prefs[KEY] = encode(decode(prefs[KEY]) + ours)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {

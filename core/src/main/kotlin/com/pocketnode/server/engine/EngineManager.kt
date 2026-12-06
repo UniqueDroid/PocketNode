@@ -357,10 +357,11 @@ class EngineManager(
                 choice?.cpuThreads ?: config.cpuThreads,
                 options = choice?.options ?: EngineOptions(),
             )
-            recordMeasurement(file, model, requestedContext, freeBefore, startRss)
+            val measuredFactor = recordMeasurement(file, model, requestedContext, freeBefore, startRss)
             mutableState.update { it.copy(loaded = model, loading = null, loadingRequiredBytes = null, loadStartRssBytes = null, lastError = null, requestedAccelerator = requested) }
             lastGoodModel = model.id
-            loadedRequiredBytes = required
+            // What a switch can reclaim: the measured requirement of this load if there is one, else the estimate.
+            loadedRequiredBytes = measuredFactor?.let { requiredMemoryBytes(file, it) } ?: required
             return model
         } catch (e: CancellationException) {
             // A cancelled load can leave a half-loaded model behind.
@@ -382,13 +383,14 @@ class EngineManager(
      * of the process: GPU memory does not always show in the process RSS. Nothing is recorded when neither is known.
      * The key is the context actually in use; when that differs from the requested one (a fixed model or a
      * step-down), the requested key gets the same factor, as the next load asking for it ends up the same way.
+     * Returns the measured factor, or `null` without a measurement.
      */
-    private fun recordMeasurement(file: ModelFile, model: LoadedModel, requestedContext: Int?, freeBefore: Long?, rssBefore: Long?) {
+    private fun recordMeasurement(file: ModelFile, model: LoadedModel, requestedContext: Int?, freeBefore: Long?, rssBefore: Long?): Double? {
         val freeAfter = if (freeBefore != null) runCatching(availableMemoryBytes).getOrNull() else null
         val rssAfter = if (rssBefore != null) runCatching(processMemoryBytes).getOrNull() else null
         val drop = if (freeBefore != null && freeAfter != null) freeBefore - freeAfter else null
         val growth = if (rssBefore != null && rssAfter != null) rssAfter - rssBefore else null
-        val used = listOfNotNull(drop, growth).maxOrNull() ?: return
+        val used = listOfNotNull(drop, growth).maxOrNull() ?: return null
         val factor = memoryFactor(used.coerceAtLeast(0), file.sizeBytes)
         runCatching {
             measurements.record(MeasurementKey(file.id, file.sizeBytes, model.contextTokens), factor)
@@ -396,5 +398,6 @@ class EngineManager(
                 measurements.record(MeasurementKey(file.id, file.sizeBytes, requestedContext), factor)
             }
         }.onFailure { log.log(ServerLog.Level.WARN, "Could not record the memory use of model '${file.id}'", it) }
+        return factor
     }
 }

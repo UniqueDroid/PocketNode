@@ -64,6 +64,28 @@ class MemoryMeasurementStoreTest {
     }
 
     @Test
+    fun `a failing read never makes a record drop the stored measurements`() = runTest {
+        val first = store()
+        first.record(qwen, 1.25)
+        first.flush()
+        scopes.forEach { it.coroutineContext[Job]!!.cancelAndJoin() }
+        val real = dataStore()
+        // Reading fails (an I/O error, not corrupt data); writing still works.
+        val failingReads = object : androidx.datastore.core.DataStore<androidx.datastore.preferences.core.Preferences> {
+            override val data = kotlinx.coroutines.flow.flow<androidx.datastore.preferences.core.Preferences> { throw java.io.IOException("disk busy") }
+            override suspend fun updateData(
+                transform: suspend (androidx.datastore.preferences.core.Preferences) -> androidx.datastore.preferences.core.Preferences,
+            ) = real.updateData(transform)
+        }
+        val s = store(failingReads)
+        assertNull(s.factorFor(qwen))
+        s.record(gemma, 1.0)
+        assertEquals(1.0, s.factorFor(gemma))
+        s.flush()
+        assertEquals(mapOf(qwen to 1.25, gemma to 1.0), MemoryMeasurementStore(real, CoroutineScope(Dispatchers.IO + SupervisorJob()).also { scopes += it }).read())
+    }
+
+    @Test
     fun `unreadable data reads as empty`() = runTest {
         val data = dataStore()
         data.edit { it[stringPreferencesKey("measured_memory")] = "not a measurement\n\u0000garbage" }
