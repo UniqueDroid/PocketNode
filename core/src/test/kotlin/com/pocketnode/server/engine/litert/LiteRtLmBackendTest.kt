@@ -5,6 +5,7 @@ import com.pocketnode.server.api.toApiError
 import com.pocketnode.server.engine.Accelerator
 import com.pocketnode.server.engine.BackendLoadException
 import com.pocketnode.server.engine.ChatMessage
+import com.pocketnode.server.engine.DEFAULT_CONTEXT_TOKENS
 import com.pocketnode.server.engine.EngineException
 import com.pocketnode.server.engine.EngineOptions
 import com.pocketnode.server.engine.FinishReason
@@ -65,8 +66,17 @@ private class FakeRuntime(
     val vision: Boolean? = false,
     /** Opening with the vision backend fails (e.g. its delegate cannot start); text-only works. */
     val failVisionInit: Boolean = false,
+    /** What the model file says about a dynamic context. */
+    val dynamicContext: Boolean = false,
+    /** Opening throws when this says so for the accelerator and the requested context. */
+    val failContext: (Accelerator, Int?) -> Boolean = { _, _ -> false },
 ) : LiteRtRuntime {
     val opened = CopyOnWriteArrayList<Pair<String, Accelerator>>()
+
+    /** The requested context (`maxTokens`) of every open, in order. */
+    val openedContext = CopyOnWriteArrayList<Int?>()
+
+    override fun isDynamicContext(modelPath: String): Boolean = dynamicContext
 
     /** The vision flag of every open, in order. */
     val openedVision = CopyOnWriteArrayList<Boolean>()
@@ -98,6 +108,7 @@ private class FakeRuntime(
         vision: Boolean,
     ): LiteRtSession {
         opened += modelPath to accelerator
+        openedContext += maxTokens
         openedVision += vision
         openedOptions += options
         logs += log
@@ -105,17 +116,20 @@ private class FakeRuntime(
         if (accelerator in failOn) throw IllegalStateException("$accelerator intentionally broken")
         if (failWithOptions && options.any) throw IllegalStateException("options not supported")
         if (failVisionInit && vision) throw IllegalStateException("vision delegate failed")
-        return FakeSession(this, sessions.size).also { sessions += it }
+        if (failContext(accelerator, maxTokens)) throw IllegalStateException("$accelerator cannot allocate $maxTokens tokens")
+        return FakeSession(this, sessions.size, maxTokens).also { sessions += it }
     }
 }
 
-private class FakeSession(val runtime: FakeRuntime, val number: Int) : LiteRtSession {
+/** [maxTokens]: the requested context; without one the session has the model file's 1280. */
+private class FakeSession(val runtime: FakeRuntime, val number: Int, maxTokens: Int? = null) : LiteRtSession {
     var closed = false
 
     /** The plans of all conversations opened in this session, in order. */
     val plans = CopyOnWriteArrayList<ConversationPlan>()
     val conversations = CopyOnWriteArrayList<FakeConversation>()
-    override val contextTokens = 1280
+    override val contextTokens = maxTokens ?: 1280
+    override val contextFixed = maxTokens == null
 
     var rejected = 0
 
@@ -214,15 +228,91 @@ class LiteRtLmBackendTest {
         if (error != null) logErrors += error
     }
 
-    private fun backend(runtime: FakeRuntime, dispatcher: kotlinx.coroutines.CoroutineDispatcher, reuse: () -> Boolean = { true }) =
-        LiteRtLmBackend(runtime = runtime, log = log, dispatcher = dispatcher, conversationReuse = reuse)
+    private fun backend(
+        runtime: FakeRuntime,
+        dispatcher: kotlinx.coroutines.CoroutineDispatcher,
+        reuse: () -> Boolean = { true },
+        context: () -> Int = { DEFAULT_CONTEXT_TOKENS },
+    ) = LiteRtLmBackend(runtime = runtime, log = log, dispatcher = dispatcher, conversationReuse = reuse, contextTokens = context)
 
     @Test
     fun `loads on GPU when it works`() = runTest {
         val runtime = FakeRuntime()
         val loaded = backend(runtime, StandardTestDispatcher(testScheduler)).load(model, Accelerator.GPU, 4)
-        assertEquals(LoadedModel("gemma", Accelerator.GPU, 1280), loaded)
+        assertEquals(LoadedModel("gemma", Accelerator.GPU, 1280, contextFixed = true), loaded)
         assertEquals(listOf("/models/gemma.litertlm" to Accelerator.GPU), runtime.opened.toList())
+    }
+
+    @Test
+    fun `dynamic model gets the context setting`() = runTest {
+        val runtime = FakeRuntime(dynamicContext = true)
+        val loaded = backend(runtime, StandardTestDispatcher(testScheduler), context = { 65536 }).load(model, Accelerator.GPU, 4)
+        assertEquals(listOf<Int?>(65536), runtime.openedContext.toList())
+        assertEquals(65536, loaded.contextTokens)
+        assertFalse(loaded.contextFixed)
+    }
+
+    @Test
+    fun `fixed model gets no context and keeps its own`() = runTest {
+        val runtime = FakeRuntime(dynamicContext = false)
+        val loaded = backend(runtime, StandardTestDispatcher(testScheduler), context = { 65536 }).load(model, Accelerator.GPU, 4)
+        assertEquals(listOf<Int?>(null), runtime.openedContext.toList())
+        assertEquals(1280, loaded.contextTokens)
+        assertTrue(loaded.contextFixed)
+    }
+
+    @Test
+    fun `the context setting is read per load`() = runTest {
+        val runtime = FakeRuntime(dynamicContext = true)
+        var setting = 8192
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler), context = { setting })
+        backend.load(model, Accelerator.CPU, 4)
+        setting = 32768
+        backend.load(model, Accelerator.CPU, 4)
+        assertEquals(listOf<Int?>(8192, 32768), runtime.openedContext.toList())
+    }
+
+    @Test
+    fun `steps down on the same accelerator before the next tier`() = runTest {
+        val runtime = FakeRuntime(dynamicContext = true, failContext = { acc, tokens -> acc == Accelerator.GPU && (tokens ?: 0) > 4096 })
+        val loaded = backend(runtime, StandardTestDispatcher(testScheduler)).load(model, Accelerator.GPU, 4)
+        assertEquals(listOf(Accelerator.GPU, Accelerator.GPU, Accelerator.GPU), runtime.opened.map { it.second })
+        assertEquals(listOf<Int?>(16384, 8192, 4096), runtime.openedContext.toList())
+        assertEquals(Accelerator.GPU, loaded.accelerator)
+        assertEquals(4096, loaded.contextTokens)
+        val warnings = logs.filter { it.first == ServerLog.Level.WARN }.map { it.second }
+        assertEquals(
+            listOf(
+                "Model 'gemma' did not start on GPU with a context of 16384 tokens; trying 8192",
+                "Model 'gemma' did not start on GPU with a context of 8192 tokens; trying 4096",
+            ),
+            warnings,
+        )
+        assertTrue(warnings.all { "context" in it })
+        // Only the successful session is left; the failed opens never returned one.
+        assertEquals(1, runtime.sessions.size)
+    }
+
+    @Test
+    fun `falls to the next tier when even the smallest context fails`() = runTest {
+        val runtime = FakeRuntime(dynamicContext = true, failOn = setOf(Accelerator.GPU))
+        val loaded = backend(runtime, StandardTestDispatcher(testScheduler)).load(model, Accelerator.GPU, 4)
+        assertEquals(
+            listOf(Accelerator.GPU to 16384, Accelerator.GPU to 8192, Accelerator.GPU to 4096, Accelerator.CPU to 16384),
+            runtime.opened.map { it.second }.zip(runtime.openedContext.map { it!! }),
+        )
+        assertEquals(Accelerator.CPU, loaded.accelerator)
+        assertEquals(16384, loaded.contextTokens)
+        val warnings = logs.filter { it.first == ServerLog.Level.WARN }.map { it.second }
+        assertEquals(2, warnings.count { "context" in it }, warnings.toString())
+        assertTrue(warnings.last().startsWith("GPU not usable"), warnings.toString())
+    }
+
+    @Test
+    fun `a fixed model is tried once per accelerator`() = runTest {
+        val runtime = FakeRuntime(dynamicContext = false, failOn = setOf(Accelerator.GPU))
+        backend(runtime, StandardTestDispatcher(testScheduler)).load(model, Accelerator.GPU, 4)
+        assertEquals(listOf(Accelerator.GPU to null, Accelerator.CPU to null), runtime.opened.map { it.second }.zip(runtime.openedContext))
     }
 
     @Test
@@ -515,7 +605,7 @@ class LiteRtLmBackendTest {
     fun `vision model opens the vision backend and images reach the engine as bytes`() = runTest {
         val runtime = FakeRuntime(vision = true)
         val backend = backend(runtime, StandardTestDispatcher(testScheduler))
-        assertEquals(LoadedModel("gemma", Accelerator.GPU, 1280, vision = true), backend.load(model, Accelerator.GPU, 4))
+        assertEquals(LoadedModel("gemma", Accelerator.GPU, 1280, vision = true, contextFixed = true), backend.load(model, Accelerator.GPU, 4))
         assertEquals(listOf(true), runtime.openedVision.toList())
         val events = backend.generate(imageTurn(ChatMessage(Role.USER, "What?", images = listOf(cat, dog)))).toList()
         assertEquals(Done(FinishReason.STOP, Usage(7, 2)), events.last())
@@ -528,7 +618,7 @@ class LiteRtLmBackendTest {
     fun `text model opens no vision backend and refuses images`() = runTest {
         val runtime = FakeRuntime(vision = false)
         val backend = backend(runtime, StandardTestDispatcher(testScheduler))
-        assertEquals(LoadedModel("gemma", Accelerator.GPU, 1280, vision = false), backend.load(model, Accelerator.GPU, 4))
+        assertEquals(LoadedModel("gemma", Accelerator.GPU, 1280, vision = false, contextFixed = true), backend.load(model, Accelerator.GPU, 4))
         assertEquals(listOf(false), runtime.openedVision.toList())
         val error = assertFailsWith<EngineException.ImagesNotSupported> {
             backend.generate(imageTurn(ChatMessage(Role.USER, "What?", images = listOf(cat)))).toList()
@@ -586,7 +676,7 @@ class LiteRtLmBackendTest {
         val runtime = FakeRuntime(vision = true, failVisionInit = true)
         val backend = backend(runtime, StandardTestDispatcher(testScheduler))
         val loaded = backend.load(model, Accelerator.GPU, 4)
-        assertEquals(LoadedModel("gemma", Accelerator.GPU, 1280, vision = false), loaded)
+        assertEquals(LoadedModel("gemma", Accelerator.GPU, 1280, vision = false, contextFixed = true), loaded)
         // Once with the vision backend, once without it on the same accelerator.
         assertEquals(listOf(Accelerator.GPU to true, Accelerator.GPU to false), runtime.opened.map { it.second }.zip(runtime.openedVision))
         val warning = logs.single { it.first == ServerLog.Level.WARN }.second
@@ -600,7 +690,7 @@ class LiteRtLmBackendTest {
     fun `a tier that fails with and without vision falls back to the next tier with vision`() = runTest {
         val runtime = FakeRuntime(vision = true, failOn = setOf(Accelerator.GPU))
         val loaded = backend(runtime, StandardTestDispatcher(testScheduler)).load(model, Accelerator.GPU, 4)
-        assertEquals(LoadedModel("gemma", Accelerator.CPU, 1280, vision = true), loaded)
+        assertEquals(LoadedModel("gemma", Accelerator.CPU, 1280, vision = true, contextFixed = true), loaded)
         assertEquals(
             listOf(Accelerator.GPU to true, Accelerator.GPU to false, Accelerator.CPU to true),
             runtime.opened.map { it.second }.zip(runtime.openedVision),

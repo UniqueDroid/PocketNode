@@ -18,6 +18,7 @@ class FakeAdminBackend(
         idleUnloadMinutes = 0,
         conversationReuse = true,
         internetAccess = true,
+        contextTokens = 16384,
     )
     @Volatile var optimizationStarts = true
 
@@ -72,6 +73,7 @@ class FakeAdminBackend(
             idleUnloadMinutes = patch.idleUnloadMinutes ?: old.idleUnloadMinutes,
             conversationReuse = patch.conversationReuse ?: old.conversationReuse,
             internetAccess = patch.internetAccess ?: old.internetAccess,
+            contextTokens = patch.contextTokens ?: old.contextTokens,
         )
         val new = settings
         val restart = new.port != old.port || new.accelerator != old.accelerator || new.autoSwitch != old.autoSwitch ||

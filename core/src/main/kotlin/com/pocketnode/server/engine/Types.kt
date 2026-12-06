@@ -16,8 +16,16 @@ data class ModelFile(val id: String, val path: String, val sizeBytes: Long, val 
 /**
  * Result of a load. [accelerator] is the accelerator actually in use. [vision]: the model reads images with this load
  * (false for a model without a vision encoder, and for one whose vision backend failed to start).
+ * [contextTokens] is the context size in use (after any step-down). [contextFixed]: the model file fixes that size, the
+ * context setting does not apply to it.
  */
-data class LoadedModel(val id: String, val accelerator: Accelerator, val contextTokens: Int, val vision: Boolean = false)
+data class LoadedModel(
+    val id: String,
+    val accelerator: Accelerator,
+    val contextTokens: Int,
+    val vision: Boolean = false,
+    val contextFixed: Boolean = false,
+)
 
 /** What a model file can do beyond text. [vision]: it has a vision encoder and can read images. */
 data class ModelCapabilities(val vision: Boolean = false)

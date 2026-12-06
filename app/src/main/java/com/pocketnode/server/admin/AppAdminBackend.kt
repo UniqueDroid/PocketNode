@@ -92,6 +92,7 @@ class AppAdminBackend(
             activeKeys = state.keys.activeCount(),
             authDisabled = settings.authDisabled,
             contextTokens = loaded?.contextTokens,
+            contextFixed = loaded?.contextFixed == true,
         )
     }
 
@@ -143,6 +144,7 @@ class AppAdminBackend(
                     idleUnloadMinutes = patch.idleUnloadMinutes ?: s.idleUnloadMinutes,
                     conversationReuse = patch.conversationReuse ?: s.conversationReuse,
                     internetAccess = patch.internetAccess ?: s.internetAccess,
+                    contextTokens = patch.contextTokens ?: s.contextTokens,
                 )
             },
             // The route answers first and then calls restartInBackground.
@@ -217,6 +219,7 @@ class AppAdminBackend(
         idleUnloadMinutes = idleUnloadMinutes,
         conversationReuse = conversationReuse,
         internetAccess = internetAccess,
+        contextTokens = contextTokens,
     )
 
     /** Same fraction as the app's load bar: memory the process gained since the load began, against the estimate. */

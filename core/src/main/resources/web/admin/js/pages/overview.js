@@ -115,7 +115,9 @@ export function mount(root, ctx) {
         acceleratorText(s.accelerator),
         profileText(s.profile),
         s.tokens_per_second != null ? t('overview.speed', { value: fmtNumber(s.tokens_per_second, 1) }) : null,
-        s.context_tokens != null ? t('overview.context', { tokens: fmtNumber(s.context_tokens) }) : null,
+        s.context_tokens != null
+          ? t('overview.context', { tokens: fmtNumber(s.context_tokens) }) + (s.context_fixed ? ` · ${t('overview.context_fixed')}` : '')
+          : null,
       ].filter(Boolean).join(' · ') : '';
       const used = s.model ? s.model_memory_mb : null;
       const free = s.free_memory_mb;

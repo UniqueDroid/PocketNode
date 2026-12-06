@@ -35,7 +35,9 @@ import com.google.ai.edge.litertlm.ToolCall as LtToolCall
 /** The only place that touches LiteRT-LM classes. Replaceable in tests. */
 interface LiteRtRuntime {
     /**
-     * Loads the model. Blocks and throws on errors. [npuLibraryDir] is the directory with the vendor's NPU libraries.
+     * Loads the model. Blocks and throws on errors. [maxTokens] is the context to request (`null`: the size the model file
+     * sets; only models with a dynamic context, see [isDynamicContext], take another one). [npuLibraryDir] is the directory
+     * with the vendor's NPU libraries.
      * [log] receives problems the session notices on its own. [options] apply to this engine only.
      * [vision] also starts the vision backend (only for models whose file has a vision encoder, see [hasVision]), so
      * the session's conversations can take images.
@@ -54,6 +56,9 @@ interface LiteRtRuntime {
 
     /** Whether the model file has a vision encoder. Reads the file; throws if it cannot be read. */
     fun hasVision(modelPath: String): Boolean = false
+
+    /** Whether the model's context size can be chosen at load time. Reads the file; false if it cannot be read. */
+    fun isDynamicContext(modelPath: String): Boolean = true
 }
 
 /** What a session produces: text chunks and, at most once per generation, the model's tool calls. */
@@ -72,6 +77,9 @@ sealed interface SessionOutput {
 interface LiteRtSession : AutoCloseable {
     /** Size of the context window in tokens, 0 if unknown. */
     val contextTokens: Int
+
+    /** The session was opened without a requested context: the model file sets [contextTokens]. */
+    val contextFixed: Boolean get() = false
 
     /**
      * Opens a conversation with the plan's system instruction, history, tools, sampler and output limit.
@@ -154,10 +162,13 @@ object RealLiteRtRuntime : LiteRtRuntime {
             throw e
         }
         val context = if (maxTokens != null && modelContext > 0) minOf(maxTokens, modelContext) else maxTokens ?: modelContext
-        return RealSession(engine, context, log)
+        return RealSession(engine, context, contextFixed = maxTokens == null, log)
     }
 
     override fun hasVision(modelPath: String): Boolean = ModelInfo.from(modelPath).use { it.inputModalities().vision }
+
+    override fun isDynamicContext(modelPath: String): Boolean =
+        runCatching { ModelInfo.from(modelPath).use { it.isDynamicContext() } }.getOrDefault(false)
 }
 
 /**
@@ -171,6 +182,7 @@ private const val MAX_IMAGES_PER_CONVERSATION = 4
 private class RealSession(
     private val engine: Engine,
     override val contextTokens: Int,
+    override val contextFixed: Boolean,
     private val log: ServerLog,
 ) : LiteRtSession {
     /** Conversations not closed yet; normally at most one (the one in use or kept). */

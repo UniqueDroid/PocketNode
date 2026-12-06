@@ -125,6 +125,9 @@
     <string name="settings_idle_unload">Unload model when idle</string>
     <string name="settings_idle_off">Never</string>
     <string name="settings_idle_minutes">%1$d min</string>
+    <string name="settings_context">Context size</string>
+    <string name="settings_context_k">%1$dk</string>
+    <string name="settings_context_hint">Takes effect the next time a model is loaded. More context needs more memory. Models with a fixed size keep theirs.</string>
     <string name="models_download">Download</string>
     <string name="models_download_url">Link to a .litertlm file (https)</string>
     <string name="models_download_token">Hugging Face token (optional)</string>

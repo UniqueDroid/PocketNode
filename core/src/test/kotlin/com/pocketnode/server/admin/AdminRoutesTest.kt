@@ -589,6 +589,38 @@ class AdminRoutesTest {
     }
 
     @Test
+    fun `admin settings patch context_tokens and refuse other sizes`() {
+        val events = CopyOnWriteArrayList<String>()
+        val fixture = AdminFixture()
+        val backend = FakeAdminBackend(fixture.backend.hash, events)
+        testApplication {
+            application { pocketNodeModule(fixture.deps(AdminDeps(fixture.state, backend))) }
+            val cookie = signIn()
+            val before = client.get("/admin/api/settings") { header(HttpHeaders.Cookie, cookie) }.json()
+            assertEquals(16384L, before.getValue("context_tokens").jsonPrimitive.long)
+            val answer = client.patch("/admin/api/settings") {
+                page(cookie)
+                jsonBody("""{"context_tokens":65536}""")
+            }.json()
+            assertFalse(answer.getValue("restarting").jsonPrimitive.boolean)
+            assertEquals(65536, backend.settings.contextTokens)
+            client.patch("/admin/api/settings") {
+                page(cookie)
+                jsonBody("""{"context_tokens":16384}""")
+            }
+            assertEquals(16384, backend.settings.contextTokens)
+            val message = client.patch("/admin/api/settings") {
+                page(cookie)
+                jsonBody("""{"context_tokens":12000,"autostart":true}""")
+            }.assertError(400, "invalid_request_error", "invalid_settings")
+            assertTrue("12000" in message, message)
+            assertEquals(16384, backend.settings.contextTokens)
+            assertFalse(backend.settings.autostart)
+            assertEquals(listOf("updateSettings", "updateSettings"), events, "the invalid patch never reaches the backend")
+        }
+    }
+
+    @Test
     fun `admin models report vision`() = AdminFixture().run {
         val cookie = signIn()
         val model = client.get("/admin/api/models") { header(HttpHeaders.Cookie, cookie) }.array().single().jsonObject
@@ -762,10 +794,11 @@ class AdminRoutesTest {
         }
         assertFalse("load_progress" in status.keys, "null fields are left out")
         assertEquals(4096L, status.getValue("context_tokens").jsonPrimitive.long)
+        assertFalse(status.getValue("context_fixed").jsonPrimitive.boolean)
         assertEquals("size_bytes", get("/admin/api/models").array().single().jsonObject.keys.first { "_" in it })
         val settings = get("/admin/api/settings").json()
         assertEquals(
-            setOf("port", "auth_disabled", "accelerator", "auto_switch", "cors_enabled", "autostart", "idle_unload_minutes", "conversation_reuse", "internet_access"),
+            setOf("port", "auth_disabled", "accelerator", "auto_switch", "cors_enabled", "autostart", "idle_unload_minutes", "conversation_reuse", "internet_access", "context_tokens"),
             settings.keys,
         )
         assertEquals(setOf("running"), get("/admin/api/optimize").json().keys)

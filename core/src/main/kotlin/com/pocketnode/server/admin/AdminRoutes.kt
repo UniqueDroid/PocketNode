@@ -7,6 +7,7 @@ import com.pocketnode.server.api.ServerLog
 import com.pocketnode.server.api.handleChatCompletion
 import com.pocketnode.server.api.readLimitedBody
 import com.pocketnode.server.api.respondJson
+import com.pocketnode.server.engine.CONTEXT_SIZES
 import io.ktor.http.Cookie
 import io.ktor.http.CookieEncoding
 import io.ktor.http.HttpHeaders
@@ -167,6 +168,10 @@ private fun Route.signedInRoutes(deps: ApiDeps, state: AdminState, backend: Admi
     get("/settings") { call.respondAdmin(backend.settings()) }
     patch("/settings") {
         val patch = call.receiveAdmin<AdminSettingsPatch>()
+        // Checked here for every backend: a size the engine does not step through would never be used as set.
+        patch.contextTokens?.let {
+            if (it !in CONTEXT_SIZES) throw ApiError.badRequest("invalid_settings", "Context size $it is not one of ${CONTEXT_SIZES.joinToString()}")
+        }
         val change = try {
             backend.updateSettings(patch)
         } catch (e: IllegalArgumentException) {

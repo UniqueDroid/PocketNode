@@ -123,6 +123,9 @@
     <string name="settings_idle_unload">Modell im Leerlauf entladen</string>
     <string name="settings_idle_off">Nie</string>
     <string name="settings_idle_minutes">%1$d Min.</string>
+    <string name="settings_context">Kontextgröße</string>
+    <string name="settings_context_k">%1$dk</string>
+    <string name="settings_context_hint">Gilt ab dem nächsten Laden eines Modells. Mehr Kontext braucht mehr Speicher. Modelle mit fester Größe behalten ihren Wert.</string>
     <string name="models_download">Herunterladen</string>
     <string name="models_download_url">Link auf eine .litertlm-Datei (https)</string>
     <string name="models_download_token">Hugging-Face-Token (optional)</string>

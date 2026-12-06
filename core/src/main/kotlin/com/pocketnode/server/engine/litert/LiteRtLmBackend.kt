@@ -3,6 +3,8 @@ package com.pocketnode.server.engine.litert
 import com.pocketnode.server.api.ServerLog
 import com.pocketnode.server.engine.Accelerator
 import com.pocketnode.server.engine.BackendLoadException
+import com.pocketnode.server.engine.CONTEXT_SIZES
+import com.pocketnode.server.engine.DEFAULT_CONTEXT_TOKENS
 import com.pocketnode.server.engine.EngineException
 import com.pocketnode.server.engine.EngineOptions
 import com.pocketnode.server.engine.FinishReason
@@ -14,6 +16,7 @@ import com.pocketnode.server.engine.ModelCapabilities
 import com.pocketnode.server.engine.ModelFile
 import com.pocketnode.server.engine.ToolCall
 import com.pocketnode.server.engine.Usage
+import com.pocketnode.server.engine.stepDown
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -34,7 +37,6 @@ import kotlin.random.Random
 class LiteRtLmBackend(
     private val runtime: LiteRtRuntime = RealLiteRtRuntime,
     private val cacheDir: String? = null,
-    private val maxTokens: Int? = null,
     /** Directory with the vendor's NPU libraries. The NPU only counts as supported when this is set. */
     private val npuLibraryDir: String? = null,
     private val log: ServerLog = ServerLog.Stderr,
@@ -44,6 +46,11 @@ class LiteRtLmBackend(
      * request whose history equals its content only sends the new message. Off: a new conversation per request.
      */
     private val conversationReuse: () -> Boolean = { true },
+    /**
+     * Setting "Context size", read per load. Applies to models with a dynamic context only; if the engine does not start
+     * with it, smaller sizes from [CONTEXT_SIZES] are tried on the same accelerator first.
+     */
+    private val contextTokens: () -> Int = { DEFAULT_CONTEXT_TOKENS },
 ) : InferenceBackend {
     override val name: String = "LiteRT-LM"
     override val supported: Set<Accelerator> =
@@ -131,12 +138,19 @@ class LiteRtLmBackend(
     }
 
     /**
-     * Opens [model] on [accelerator], with the vision backend if [vision]. If the engine does not start with the vision
-     * backend but does without it, the model is used text-only (WARN); if it does not start at all, the first error is
-     * thrown. Returns the session and whether it reads images.
+     * Opens [model] on [accelerator] with a context of [context] tokens (`null`: the model file's), with the vision
+     * backend if [vision]. If the engine does not start with the vision backend but does without it, the model is used
+     * text-only (WARN); if it does not start at all, the first error is thrown. Returns the session and whether it reads images.
      */
-    private fun openSession(model: ModelFile, accelerator: Accelerator, cpuThreads: Int, options: EngineOptions, vision: Boolean): Pair<LiteRtSession, Boolean> {
-        fun open(withVision: Boolean) = runtime.open(model.path, accelerator, cpuThreads, cacheDir, maxTokens, npuLibraryDir, log, options, withVision)
+    private fun openSession(
+        model: ModelFile,
+        accelerator: Accelerator,
+        cpuThreads: Int,
+        options: EngineOptions,
+        vision: Boolean,
+        context: Int?,
+    ): Pair<LiteRtSession, Boolean> {
+        fun open(withVision: Boolean) = runtime.open(model.path, accelerator, cpuThreads, cacheDir, context, npuLibraryDir, log, options, withVision)
         if (!vision) return open(false) to false
         val visionError = try {
             return open(true) to true
@@ -154,7 +168,11 @@ class LiteRtLmBackend(
         return textOnly to false
     }
 
-    /** Tries the tiers for [preferred] in order; throws [BackendLoadException] if none works. Only on [dispatcher]. */
+    /**
+     * Tries the tiers for [preferred] in order; throws [BackendLoadException] if none works. Only on [dispatcher].
+     * A model with a dynamic context gets the context setting; when that fails, each smaller size down to the smallest is
+     * tried on the same accelerator (WARN per step) before the next tier. A model with a fixed context is tried once per tier.
+     */
     private fun loadTiers(model: ModelFile, preferred: Accelerator, cpuThreads: Int, strict: Boolean, options: EngineOptions): LoadedModel {
         val order = when {
             // For measurements: exactly this accelerator, otherwise an error.
@@ -164,20 +182,35 @@ class LiteRtLmBackend(
             else -> listOf(Accelerator.GPU, Accelerator.CPU)
         }
         val vision = capabilities(model).vision
+        val requested = if (runtime.isDynamicContext(model.path)) contextTokens() else null
         var lastError: Throwable? = null
         for (accelerator in order) {
-            try {
-                val (opened, readsImages) = openSession(model, accelerator, cpuThreads, options, vision)
-                session = opened
-                modelId = model.id
-                sessionVision = readsImages
-                val visionText = if (readsImages) " with image support" else ""
-                log.log(ServerLog.Level.INFO, "Model '${model.id}' loaded on $accelerator${optionsText(options)}$visionText", null)
-                return LoadedModel(model.id, accelerator, opened.contextTokens, vision = readsImages)
-            } catch (e: Throwable) {
-                lastError = e
-                if (accelerator != order.last()) {
-                    log.log(ServerLog.Level.WARN, "$accelerator not usable for '${model.id}', trying the next tier", e)
+            var context = requested
+            while (true) {
+                try {
+                    val (opened, readsImages) = openSession(model, accelerator, cpuThreads, options, vision, context)
+                    session = opened
+                    modelId = model.id
+                    sessionVision = readsImages
+                    val visionText = if (readsImages) " with image support" else ""
+                    log.log(ServerLog.Level.INFO, "Model '${model.id}' loaded on $accelerator${optionsText(options)}$visionText", null)
+                    return LoadedModel(model.id, accelerator, opened.contextTokens, vision = readsImages, contextFixed = opened.contextFixed)
+                } catch (e: Throwable) {
+                    lastError = e
+                    val smaller = context?.let(::stepDown)
+                    if (smaller != null && e !is CancellationException) {
+                        log.log(
+                            ServerLog.Level.WARN,
+                            "Model '${model.id}' did not start on $accelerator with a context of $context tokens; trying $smaller",
+                            e,
+                        )
+                        context = smaller
+                        continue
+                    }
+                    if (accelerator != order.last()) {
+                        log.log(ServerLog.Level.WARN, "$accelerator not usable for '${model.id}', trying the next tier", e)
+                    }
+                    break
                 }
             }
         }

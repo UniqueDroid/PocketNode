@@ -169,6 +169,14 @@ class SettingsViewModelTest {
     }
 
     @Test
+    fun `changing the context size does not restart the server`() = runBlocking {
+        status.value = ServerStatus.Running(8080, EngineState())
+        viewModel().setContextTokens(65536).join()
+        assertEquals(65536, store.current().contextTokens)
+        assertEquals(0, restarts)
+    }
+
+    @Test
     fun `admin password shorter than 8 is refused with a message`() = runBlocking<Unit> {
         val vm = viewModel()
         vm.setAdminPassword("1234567", "1234567").join()

@@ -143,6 +143,10 @@ class AppContainer(context: Context) {
     /** Read by the engine per request; follows the setting without blocking on DataStore. */
     private val conversationReuse = ConversationReuseSwitch()
 
+    /** The context size setting, read by the engine per load; `null` until the DataStore was read once. */
+    @Volatile
+    private var contextTokens: Int? = null
+
     private val modelFolderState = MutableStateFlow<String?>(null)
     private val modelFolderLoaded = CompletableDeferred<Unit>()
 
@@ -154,6 +158,7 @@ class AppContainer(context: Context) {
 
     init {
         conversationReuse.follow(scope, settingsStore.settings.map { it.conversationReuse }.distinctUntilChanged())
+        scope.launch { settingsStore.settings.map { it.contextTokens }.distinctUntilChanged().collect { contextTokens = it } }
         // Never block the main thread on DataStore: the field is filled asynchronously.
         scope.launch {
             try {
@@ -249,7 +254,14 @@ class AppContainer(context: Context) {
                 eventLog.log(ServerLog.Level.WARN, "Could not set the NPU search path", e)
             }
         }
-        return LiteRtLmBackend(cacheDir = engineCacheDir.path, npuLibraryDir = npuPath, log = eventLog, conversationReuse = { conversationReuse.enabled })
+        return LiteRtLmBackend(
+            cacheDir = engineCacheDir.path,
+            npuLibraryDir = npuPath,
+            log = eventLog,
+            conversationReuse = { conversationReuse.enabled },
+            // Loads run on the engine's own thread, so a load right after the process start may wait for the DataStore.
+            contextTokens = { contextTokens ?: runBlocking { settingsStore.current().contextTokens } },
+        )
             .also { backendLibraries[it] = librariesLoadedBy(npuPath) }
     }
 
