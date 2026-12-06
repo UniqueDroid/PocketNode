@@ -18,7 +18,10 @@ enum class CallerKind {
 /** The authenticated caller of a request. [keyId] and [name] are only set for [CallerKind.KEY] callers with a stored key. */
 data class Caller(val kind: CallerKind, val keyId: String?, val name: String?)
 
-/** One finished chat request. [outcome] is `ok`, `error` or `cancelled`; token counts are null without a usage report. */
+/**
+ * One finished chat request. [outcome] is `ok`, `error` or `cancelled`; token counts are null without a usage report.
+ * [errorCode] is the API error code (e.g. `context_length_exceeded`) of an `error` outcome, null otherwise.
+ */
 @Serializable
 data class RequestRecord(
     val id: String,
@@ -32,6 +35,7 @@ data class RequestRecord(
     @SerialName("follow_up") val followUp: Boolean,
     @SerialName("duration_ms") val durationMs: Long,
     val outcome: String,
+    @SerialName("error_code") val errorCode: String? = null,
 ) {
     companion object {
         const val OK = "ok"

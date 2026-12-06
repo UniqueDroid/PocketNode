@@ -141,6 +141,7 @@ class AppAdminBackendTest {
         assertNull(status.loadProgress)
         assertEquals("cpu", status.accelerator)
         assertEquals(4096, status.contextTokens)
+        assertFalse(status.contextFixed)
         assertEquals(2048L, status.modelMemoryMb)
         assertEquals(3072L, status.freeMemoryMb)
         assertEquals(0, status.queue)
@@ -166,6 +167,7 @@ class AppAdminBackendTest {
             AdminSettings(
                 port = port, authDisabled = false, accelerator = "cpu", autoSwitch = true, corsEnabled = false,
                 autostart = false, idleUnloadMinutes = 15, conversationReuse = true, internetAccess = true,
+                contextTokens = 16384,
             ),
             backend.settings(),
         )
@@ -241,13 +243,14 @@ class AppAdminBackendTest {
         assertEquals(port, (controller.status.value as ServerStatus.Running).port)
 
         val change = backend.updateSettings(
-            AdminSettingsPatch(autostart = true, authDisabled = true, conversationReuse = false),
+            AdminSettingsPatch(autostart = true, authDisabled = true, conversationReuse = false, contextTokens = 65536),
         )
         assertEquals(SettingsChange(restarting = false, port = next), change)
         assertEquals(
             AdminSettings(
                 port = next, authDisabled = true, accelerator = "auto", autoSwitch = true, corsEnabled = false,
                 autostart = true, idleUnloadMinutes = 0, conversationReuse = false, internetAccess = true,
+                contextTokens = 65536,
             ),
             backend.settings(),
         )

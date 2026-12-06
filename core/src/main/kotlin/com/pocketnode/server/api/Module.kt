@@ -27,6 +27,7 @@ import io.ktor.server.http.HttpRequestLifecycle
 import io.ktor.server.plugins.statuspages.StatusPages
 import io.ktor.server.request.contentLength
 import io.ktor.server.request.header
+import io.ktor.server.request.path
 import io.ktor.server.request.receiveChannel
 import io.ktor.server.response.header
 import io.ktor.server.response.respondText
@@ -113,7 +114,8 @@ fun Application.pocketNodeModule(deps: ApiDeps) {
         exception<Throwable> { call, cause ->
             if (cause is CancellationException) throw cause
             val error = cause.toApiError()
-            if (error.code == "internal_error" || error.code == "model_load_failed") {
+            // A chat request writes its own line for every failure (see handleChatCompletion).
+            if (!call.logsOwnFailure && (error.code == "internal_error" || error.code == "model_load_failed")) {
                 deps.log.log(ServerLog.Level.ERROR, "Error at ${call.request.local.uri}: ${error.code}", cause)
             }
             call.respondError(error)
@@ -182,6 +184,12 @@ internal fun ModelCapabilities.toWire(): List<String>? = if (vision) listOf("vis
 
 internal fun nowSeconds(): Long = System.currentTimeMillis() / 1000
 
+/** Set on a call whose handler logs its own failure; [StatusPages] and the SSE writer then stay silent. */
+private val LogsOwnFailureAttribute = AttributeKey<Unit>("PocketNodeLogsOwnFailure")
+
+/** True when this call's handler writes the log line for its failure itself. */
+internal val ApplicationCall.logsOwnFailure: Boolean get() = attributes.contains(LogsOwnFailureAttribute)
+
 /** The caller that [requireAuth] admitted; set on every `/v1` call. */
 internal val CallerAttribute = AttributeKey<Caller>("PocketNodeCaller")
 
@@ -200,9 +208,11 @@ private fun ApiDeps.authenticate(header: String?): Caller {
 /**
  * Answers `POST /v1/chat/completions` for an already admitted [caller] and records one [RequestRecord]
  * for it, whatever the outcome: `ok`, `error` (bad request, rejection such as a full queue, engine failure)
- * or `cancelled` (the client went away).
+ * or `cancelled` (the client went away). A failed request also gets its error code and exactly one log line:
+ * WARN for a 4xx code, ERROR for a 5xx code.
  */
 internal suspend fun ApplicationCall.handleChatCompletion(deps: ApiDeps, caller: Caller) {
+    attributes.put(LogsOwnFailureAttribute, Unit)
     val startedAt = deps.requests.clock()
     val startNanos = System.nanoTime()
     val completionId = "chatcmpl-${UUID.randomUUID()}"
@@ -216,23 +226,34 @@ internal suspend fun ApplicationCall.handleChatCompletion(deps: ApiDeps, caller:
         throw e
     } catch (e: Throwable) {
         outcome = RequestRecord.ERROR
+        // The generation's own failure, if any, is the real cause; it is usually the same throwable.
+        if (progress.failure == null) progress.failure = e
         throw e
     } finally {
         val usage = progress.usage
+        val model = progress.model ?: progress.requestedModel
+        // The generation's own end wins: a stream writes engine errors into the body instead of throwing.
+        val finalOutcome = progress.outcome ?: outcome
+        val failure = progress.failure?.takeIf { finalOutcome == RequestRecord.ERROR }
+        val error = failure?.toApiError()
+        if (failure != null && error != null) {
+            val level = if (error.status in 400..499) ServerLog.Level.WARN else ServerLog.Level.ERROR
+            deps.log.log(level, "Request failed at ${request.path()}: ${error.code} (model ${model ?: "-"})", failure)
+        }
         deps.requests.record(
             RequestRecord(
                 id = completionId,
                 timeMillis = startedAt,
                 caller = caller.kind,
                 keyName = caller.name,
-                model = progress.model ?: progress.requestedModel,
+                model = model,
                 promptTokens = usage?.promptTokens,
                 completionTokens = usage?.completionTokens,
                 reusedTokens = usage?.reusedTokens ?: 0,
                 followUp = progress.followUp,
                 durationMs = (System.nanoTime() - startNanos) / 1_000_000,
-                // The generation's own end wins: a stream writes engine errors into the body instead of throwing.
-                outcome = progress.outcome ?: outcome,
+                outcome = finalOutcome,
+                errorCode = error?.code,
             ),
         )
     }
@@ -246,6 +267,8 @@ private class ChatProgress {
     @Volatile var usage: Usage? = null
     /** How the generation ended; null while it has not run or not ended. */
     @Volatile var outcome: String? = null
+    /** Why the request failed: the generation's error, or else what the handler caught. Not set for a cancel. */
+    @Volatile var failure: Throwable? = null
 
     fun track(events: Flow<GenerationEvent>): Flow<GenerationEvent> = events
         .onEach { event ->
@@ -256,6 +279,7 @@ private class ChatProgress {
             }
         }
         .onCompletion { cause ->
+            if (cause != null && cause !is CancellationException) failure = cause
             outcome = when (cause) {
                 null -> RequestRecord.OK
                 is CancellationException -> RequestRecord.CANCELLED

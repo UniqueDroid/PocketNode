@@ -122,7 +122,8 @@ suspend fun ApplicationCall.respondChatStream(
                 val cause = e.cause!!
                 if (cause is CancellationException) throw cause
                 val error = cause.toApiError()
-                if (error.code == "internal_error") {
+                // The chat handler logs its failures itself, once per request.
+                if (error.code == "internal_error" && !logsOwnFailure) {
                     log.log(ServerLog.Level.ERROR, "Generation failed in a running stream", cause)
                 }
                 send(ApiJson.encodeToString(error.toBody()))

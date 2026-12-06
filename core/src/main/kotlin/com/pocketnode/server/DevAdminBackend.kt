@@ -11,6 +11,8 @@ import com.pocketnode.server.admin.AdminStatus
 import com.pocketnode.server.admin.SettingsChange
 import com.pocketnode.server.api.ServerLog
 import com.pocketnode.server.engine.Accelerator
+import com.pocketnode.server.engine.CONTEXT_SIZES
+import com.pocketnode.server.engine.DEFAULT_CONTEXT_TOKENS
 import com.pocketnode.server.engine.EngineManager
 import com.pocketnode.server.engine.ModelCatalog
 import com.pocketnode.server.engine.ModelFile
@@ -83,6 +85,7 @@ class DevAdminBackend(
         idleUnloadMinutes = 0,
         conversationReuse = true,
         internetAccess = true,
+        contextTokens = DEFAULT_CONTEXT_TOKENS,
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -131,6 +134,7 @@ class DevAdminBackend(
             activeKeys = state.keys.activeCount(),
             authDisabled = settings.authDisabled,
             contextTokens = s.loaded?.contextTokens,
+            contextFixed = s.loaded?.contextFixed == true,
         )
     }
 
@@ -149,10 +153,10 @@ class DevAdminBackend(
         }
     }
 
-    override suspend fun load(modelId: String) {
+    override suspend fun load(modelId: String, force: Boolean) {
         loadStartedAt = System.currentTimeMillis()
         try {
-            engine.load(modelId)
+            engine.load(modelId, skipMemoryCheck = force)
             log.info("Model $modelId loaded")
         } finally {
             loadStartedAt = null
@@ -170,6 +174,7 @@ class DevAdminBackend(
         patch.port?.let { require(it in 1024..65535) { "Port must be between 1024 and 65535" } }
         patch.accelerator?.let { require(it in setOf("auto", "gpu", "cpu")) { "Accelerator must be auto, gpu or cpu" } }
         patch.idleUnloadMinutes?.let { require(it in 0..240) { "Idle unload must be 0 to 240 minutes" } }
+        patch.contextTokens?.let { require(it in CONTEXT_SIZES) { "Context size must be one of ${CONTEXT_SIZES.joinToString()}" } }
         val (old, new) = synchronized(this) {
             val old = settings
             settings = old.copy(
@@ -182,6 +187,7 @@ class DevAdminBackend(
                 idleUnloadMinutes = patch.idleUnloadMinutes ?: old.idleUnloadMinutes,
                 conversationReuse = patch.conversationReuse ?: old.conversationReuse,
                 internetAccess = patch.internetAccess ?: old.internetAccess,
+                contextTokens = patch.contextTokens ?: old.contextTokens,
             )
             old to settings
         }

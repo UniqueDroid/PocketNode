@@ -106,6 +106,12 @@ fun ModelsScreen(viewModel: ModelsViewModel, modifier: Modifier = Modifier) {
                     Text(messageText(message), Modifier.weight(1f))
                     TextButton(onClick = { viewModel.dismissMessage() }) { Text("OK") }
                 }
+                if (message is ModelsMessage.LoadFailed && loadAnywayOffered(message)) {
+                    Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
+                        OutlinedButton(onClick = { viewModel.loadAnyway(message.id) }) { Text(stringResource(R.string.models_load_anyway)) }
+                        Text(stringResource(R.string.models_load_anyway_hint), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
             }
         }
         if (state.models.isEmpty()) {
@@ -215,8 +221,8 @@ private fun messageText(message: ModelsMessage): String = when (message) {
     is ModelsMessage.ImportFailed -> stringResource(R.string.msg_import_failed, reasonString(message.reason))
     is ModelsMessage.DeleteLoaded -> stringResource(R.string.msg_delete_loaded, message.id)
     is ModelsMessage.LoadFailed ->
-        // A typed failure is a full sentence already; others keep the generic prefix.
-        if (isTypedLoadFailure(message.error)) engineErrorString(message.error, loadFailureContext = true)
+        // A typed failure and a refusal for lack of memory are full sentences already; others keep the generic prefix.
+        if (isTypedLoadFailure(message.error) || loadAnywayOffered(message)) engineErrorString(message.error, loadFailureContext = true)
         else stringResource(R.string.msg_load_failed, message.id, engineErrorString(message.error, loadFailureContext = true))
     ModelsMessage.ServerStopped -> stringResource(R.string.msg_server_stopped)
     is ModelsMessage.DownloadStarted -> stringResource(R.string.msg_download_started, message.id)

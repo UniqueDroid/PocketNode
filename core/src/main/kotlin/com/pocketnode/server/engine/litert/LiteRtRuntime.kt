@@ -35,7 +35,9 @@ import com.google.ai.edge.litertlm.ToolCall as LtToolCall
 /** The only place that touches LiteRT-LM classes. Replaceable in tests. */
 interface LiteRtRuntime {
     /**
-     * Loads the model. Blocks and throws on errors. [npuLibraryDir] is the directory with the vendor's NPU libraries.
+     * Loads the model. Blocks and throws on errors. [maxTokens] is the context to request (`null`: the size the model file
+     * sets; only models with a dynamic context, see [isDynamicContext], take another one). [npuLibraryDir] is the directory
+     * with the vendor's NPU libraries.
      * [log] receives problems the session notices on its own. [options] apply to this engine only.
      * [vision] also starts the vision backend (only for models whose file has a vision encoder, see [hasVision]), so
      * the session's conversations can take images.
@@ -54,6 +56,9 @@ interface LiteRtRuntime {
 
     /** Whether the model file has a vision encoder. Reads the file; throws if it cannot be read. */
     fun hasVision(modelPath: String): Boolean = false
+
+    /** Whether the model's context size can be chosen at load time. Reads the file; false if it cannot be read. */
+    fun isDynamicContext(modelPath: String): Boolean = true
 }
 
 /** What a session produces: text chunks and, at most once per generation, the model's tool calls. */
@@ -73,10 +78,14 @@ interface LiteRtSession : AutoCloseable {
     /** Size of the context window in tokens, 0 if unknown. */
     val contextTokens: Int
 
+    /** The session was opened without a requested context: the model file sets [contextTokens]. */
+    val contextFixed: Boolean get() = false
+
     /**
      * Opens a conversation with the plan's system instruction, history, tools, sampler and output limit.
      * The plan's last message is not sent; that is [LiteRtConversation.send]'s job.
-     * Throws [ToolsRejectedException] if the engine rejects the plan's tools (only when the plan has tools).
+     * Throws [ToolsRejectedException] if the engine rejects the plan's tools (only when the plan has tools), and
+     * [TemplateRejectedException] if it cannot apply the chat template.
      * [close] also closes conversations that are still open.
      */
     fun openConversation(plan: ConversationPlan): LiteRtConversation
@@ -92,8 +101,9 @@ interface LiteRtConversation : AutoCloseable {
      * [toolChoice] is passed only when not `null`.
      * After the last output [onDone] is called with the tokens read for this message and the tokens generated
      * (`null` if unknown). Cancellation stops the generation in the engine; the conversation stays open,
-     * the caller closes it. Throws [ToolsRejectedException] if the engine rejects the conversation's tools, and the
-     * exceptions of [imageErrorOf] for images the engine cannot use.
+     * the caller closes it. Throws [ToolsRejectedException] if the engine rejects the conversation's tools,
+     * [TemplateRejectedException] if it cannot apply the chat template, and the exceptions of [imageErrorOf] for images
+     * the engine cannot use.
      */
     fun send(
         message: LiteRtMessageSpec,
@@ -153,12 +163,22 @@ object RealLiteRtRuntime : LiteRtRuntime {
             runCatching { engine.close() }
             throw e
         }
-        val context = if (maxTokens != null && modelContext > 0) minOf(maxTokens, modelContext) else maxTokens ?: modelContext
-        return RealSession(engine, context, log)
+        return RealSession(engine, sessionContext(maxTokens, modelContext), contextFixed = maxTokens == null, log)
     }
 
     override fun hasVision(modelPath: String): Boolean = ModelInfo.from(modelPath).use { it.inputModalities().vision }
+
+    override fun isDynamicContext(modelPath: String): Boolean =
+        runCatching { ModelInfo.from(modelPath).use { it.isDynamicContext() } }.getOrDefault(false)
 }
+
+/**
+ * The context size a session reports. [maxTokens] is the size the engine was created with (dynamic models only, `null`
+ * for a model with a fixed size); [modelContext] is what the file states, 0 if unknown. A requested size is the size in
+ * use: for a dynamic model the file states only its default (4096 for gemma-4-E2B-it), and an engine that cannot
+ * provide the requested size fails to start instead (the backend then steps down).
+ */
+internal fun sessionContext(maxTokens: Int?, modelContext: Int): Int = maxTokens ?: modelContext
 
 /**
  * At most this many images per request (the API's limit, history included). A kept conversation only ever continues a
@@ -171,6 +191,7 @@ private const val MAX_IMAGES_PER_CONVERSATION = 4
 private class RealSession(
     private val engine: Engine,
     override val contextTokens: Int,
+    override val contextFixed: Boolean,
     private val log: ServerLog,
 ) : LiteRtSession {
     /** Conversations not closed yet; normally at most one (the one in use or kept). */
@@ -188,9 +209,11 @@ private class RealSession(
                     // The client executes tools; the engine must hand the calls back instead of running them.
                     automaticToolCalling = false,
                     maxOutputToken = plan.maxOutputTokens,
+                    chatTemplate = plan.chatTemplate,
                 ),
             )
         } catch (e: LiteRtLmJniException) {
+            if (isTemplateRejectionMessage(e.message)) throw TemplateRejectedException(e.message.orEmpty(), e)
             if (withTools && isToolRejectionMessage(e.message)) throw ToolsRejectedException(e.message.orEmpty(), e)
             imageErrorOf(e.message, e)?.let { throw it }
             throw e
@@ -248,6 +271,7 @@ private class RealConversation(
             runCatching { conversation.cancelProcess() }
             throw e
         } catch (e: LiteRtLmJniException) {
+            if (isTemplateRejectionMessage(e.message)) throw TemplateRejectedException(e.message.orEmpty(), e)
             // 0.20.0 reports inputs that are too long as "Input token ids are too long. Exceeding the maximum number of tokens …".
             if (e.message.orEmpty().contains("too long", ignoreCase = true)) {
                 throw EngineException.ContextLengthExceeded(contextTokens)
@@ -265,6 +289,30 @@ private class RealConversation(
         conversation.close()
     }
 }
+
+/**
+ * The engine could not apply the conversation's chat template. LiteRT-LM's Kotlin API always passes message content
+ * as a list of parts; templates that concatenate `message.content` as a string fail on that (seen with
+ * Qwen2.5-Coder-3B in 0.20.0: "Failed to apply template: invalid operation: tried to use + operator on unsupported
+ * types string and sequence").
+ */
+class TemplateRejectedException(message: String, cause: Throwable) : RuntimeException(message, cause)
+
+/** The marker of LiteRT-LM 0.20.0's template errors, at conversation creation and at send time. */
+internal fun isTemplateRejectionMessage(message: String?): Boolean = message.orEmpty().contains("Failed to apply template")
+
+private val chatMlFallback: String by lazy {
+    val stream = checkNotNull(LiteRtRuntime::class.java.getResourceAsStream("/templates/chatml-fallback.jinja")) {
+        "The ChatML fallback template is missing from the resources"
+    }
+    stream.use { it.readBytes().decodeToString() }
+}
+
+/**
+ * A plain ChatML template (Qwen's format) that reads string content and lists of text parts: used instead of a model's own
+ * template when the engine cannot apply that one. Loaded from the resources once.
+ */
+fun chatMlFallbackTemplate(): String = chatMlFallback
 
 /**
  * A process-global, nullable LiteRT-LM switch such as `ExperimentalFlags.enableYnnpack` (`null` = library default).

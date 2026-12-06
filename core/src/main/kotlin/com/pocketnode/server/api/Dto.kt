@@ -199,8 +199,19 @@ data class HealthResponse(
 @Serializable
 data class ErrorBody(val error: ErrorDetail)
 
+/**
+ * The OpenAI error fields, plus for `insufficient_memory` the model and both numbers (omitted otherwise), so a page can
+ * show them in its own language.
+ */
 @Serializable
-data class ErrorDetail(val message: String, val type: String, val code: String)
+data class ErrorDetail(
+    val message: String,
+    val type: String,
+    val code: String,
+    val model: String? = null,
+    @SerialName("required_mb") val requiredMb: Long? = null,
+    @SerialName("available_mb") val availableMb: Long? = null,
+)
 
 // ---- Conversion ----
 

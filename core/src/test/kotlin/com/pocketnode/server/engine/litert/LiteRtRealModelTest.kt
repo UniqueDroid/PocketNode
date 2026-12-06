@@ -3,6 +3,7 @@ package com.pocketnode.server.engine.litert
 import com.pocketnode.server.api.ServerLog
 import com.pocketnode.server.engine.Accelerator
 import com.pocketnode.server.engine.ChatMessage
+import com.pocketnode.server.engine.DEFAULT_CONTEXT_TOKENS
 import com.pocketnode.server.engine.EngineException
 import com.pocketnode.server.engine.FinishReason
 import com.pocketnode.server.engine.GenerationEvent
@@ -43,6 +44,7 @@ class LiteRtRealModelTest {
         ServerLog.Stderr.log(level, message, error)
     }
     private var contextTokens = 0
+    private var contextFixed = false
 
     /** Whether the loaded model reads images (vision backend started). */
     private var vision = false
@@ -51,10 +53,14 @@ class LiteRtRealModelTest {
     @Volatile
     private var reuse = true
 
+    /** The backend's "Context size" setting, read per load. */
+    @Volatile
+    private var contextSetting = DEFAULT_CONTEXT_TOKENS
+
     @BeforeAll
     fun loadModel() {
         assumeTrue(path != null && File(path).isFile, "POCKETNODE_TEST_MODEL not set")
-        backend = LiteRtLmBackend(cacheDir = System.getProperty("java.io.tmpdir"), log = recordingLog, conversationReuse = { reuse })
+        backend = LiteRtLmBackend(cacheDir = System.getProperty("java.io.tmpdir"), log = recordingLog, conversationReuse = { reuse }, contextTokens = { contextSetting })
         reload()
     }
 
@@ -63,6 +69,7 @@ class LiteRtRealModelTest {
         val loaded = backend.load(ModelFile("test", path!!, File(path).length()), Accelerator.CPU, 4)
         assertEquals(Accelerator.CPU, loaded.accelerator)
         contextTokens = loaded.contextTokens
+        contextFixed = loaded.contextFixed
         vision = loaded.vision
     }
 
@@ -84,6 +91,8 @@ class LiteRtRealModelTest {
         assertTrue(events.text().isNotBlank())
         assertTrue(events.last() is GenerationEvent.Done)
         assertTrue(contextTokens > 0, "contextTokens = $contextTokens")
+        // A dynamic model reports the size it was created with, not the file's default.
+        if (!contextFixed) assertEquals(contextSetting, contextTokens)
     }
 
     @Test
@@ -114,10 +123,18 @@ class LiteRtRealModelTest {
 
     @Test
     fun `too long input fails with ContextLengthExceeded`() = runBlocking {
-        val error = assertFailsWith<EngineException.ContextLengthExceeded> {
-            backend.generate(ask(ChatMessage(Role.USER, "word ".repeat(contextTokens + 200)))).toList()
+        // The smallest size, so that the prompt stays short; a model with a fixed size keeps its own.
+        contextSetting = 4096
+        try {
+            reload()
+            val error = assertFailsWith<EngineException.ContextLengthExceeded> {
+                backend.generate(ask(ChatMessage(Role.USER, "word ".repeat(contextTokens + 200)))).toList()
+            }
+            assertEquals(contextTokens, error.limitTokens)
+        } finally {
+            contextSetting = DEFAULT_CONTEXT_TOKENS
+            reload()
         }
-        assertEquals(contextTokens, error.limitTokens)
     }
 
     @Test
@@ -485,5 +502,48 @@ class LiteRtRealModelTest {
         assertFalse(logLines.any { it.startsWith("ERROR") }, logLines.toString())
         // The model keeps working afterwards.
         assertTrue(backend.generate(ask(ChatMessage(Role.USER, "Say OK."), maxTokens = 8)).toList().last() is GenerationEvent.Done)
+    }
+}
+
+/**
+ * Runs only when `/tmp/models/Qwen2.5_Coder_3B_It.litertlm` exists: a model whose own chat template LiteRT-LM 0.20.0
+ * cannot apply (it concatenates `message.content`, which the Kotlin API always passes as a list of parts). The backend
+ * must answer through the ChatML fallback. A class of its own so that only one engine is loaded at a time.
+ */
+class LiteRtTemplateFallbackRealModelTest {
+    private val path = "/tmp/models/Qwen2.5_Coder_3B_It.litertlm"
+
+    @Test
+    fun `a model whose template the engine cannot apply answers through the ChatML fallback`() = runBlocking<Unit> {
+        assumeTrue(File(path).isFile, "$path not present")
+        val logLines = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val log = ServerLog { level, message, error ->
+            logLines += "$level $message"
+            ServerLog.Stderr.log(level, message, error)
+        }
+        val backend = LiteRtLmBackend(cacheDir = System.getProperty("java.io.tmpdir"), log = log)
+        try {
+            backend.load(ModelFile("qwen", path, File(path).length()), Accelerator.CPU, 4)
+            val events = backend.generate(
+                GenerationRequest(
+                    listOf(
+                        ChatMessage(Role.SYSTEM, "You are a helpful assistant. Answer briefly."),
+                        ChatMessage(Role.USER, "My name is Jan. Please remember it."),
+                        ChatMessage(Role.ASSISTANT, "Nice to meet you, Jan. I will remember your name."),
+                        ChatMessage(Role.USER, "What is my name? Answer with the name only."),
+                    ),
+                    maxTokens = 8,
+                    sampling = Sampling(topK = 1),
+                ),
+            ).toList()
+            val text = events.filterIsInstance<GenerationEvent.Token>().joinToString("") { it.text }
+            println("Fallback answer: $text")
+            assertTrue(events.last() is GenerationEvent.Done)
+            assertTrue(text.isNotBlank())
+            assertTrue("Jan" in text, text)
+            assertTrue(logLines.any { it.startsWith("WARN") && "ChatML" in it }, logLines.toString())
+        } finally {
+            backend.unload()
+        }
     }
 }

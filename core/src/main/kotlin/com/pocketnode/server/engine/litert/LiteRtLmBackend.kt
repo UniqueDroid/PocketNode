@@ -3,6 +3,8 @@ package com.pocketnode.server.engine.litert
 import com.pocketnode.server.api.ServerLog
 import com.pocketnode.server.engine.Accelerator
 import com.pocketnode.server.engine.BackendLoadException
+import com.pocketnode.server.engine.CONTEXT_SIZES
+import com.pocketnode.server.engine.DEFAULT_CONTEXT_TOKENS
 import com.pocketnode.server.engine.EngineException
 import com.pocketnode.server.engine.EngineOptions
 import com.pocketnode.server.engine.FinishReason
@@ -14,6 +16,7 @@ import com.pocketnode.server.engine.ModelCapabilities
 import com.pocketnode.server.engine.ModelFile
 import com.pocketnode.server.engine.ToolCall
 import com.pocketnode.server.engine.Usage
+import com.pocketnode.server.engine.stepDown
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -34,7 +37,6 @@ import kotlin.random.Random
 class LiteRtLmBackend(
     private val runtime: LiteRtRuntime = RealLiteRtRuntime,
     private val cacheDir: String? = null,
-    private val maxTokens: Int? = null,
     /** Directory with the vendor's NPU libraries. The NPU only counts as supported when this is set. */
     private val npuLibraryDir: String? = null,
     private val log: ServerLog = ServerLog.Stderr,
@@ -44,6 +46,11 @@ class LiteRtLmBackend(
      * request whose history equals its content only sends the new message. Off: a new conversation per request.
      */
     private val conversationReuse: () -> Boolean = { true },
+    /**
+     * Setting "Context size", read per load. Applies to models with a dynamic context only; if the engine does not start
+     * with it, smaller sizes from [CONTEXT_SIZES] are tried on the same accelerator first.
+     */
+    private val contextTokens: () -> Int = { DEFAULT_CONTEXT_TOKENS },
 ) : InferenceBackend {
     override val name: String = "LiteRT-LM"
     override val supported: Set<Accelerator> =
@@ -82,6 +89,12 @@ class LiteRtLmBackend(
      * (seen with granite-350m), so nothing is kept until the next load. Only touched on [dispatcher].
      */
     private var reuseRefused = false
+
+    /**
+     * The engine could not apply the loaded model's chat template: every conversation uses [chatMlFallbackTemplate]
+     * until the next load. Only touched on [dispatcher].
+     */
+    private var templateFallback = false
 
     /** [owner] identifies the request that kept it. */
     private class KeptConversation(val conversation: LiteRtConversation, val content: KeptContent, val owner: Any)
@@ -131,12 +144,35 @@ class LiteRtLmBackend(
     }
 
     /**
-     * Opens [model] on [accelerator], with the vision backend if [vision]. If the engine does not start with the vision
-     * backend but does without it, the model is used text-only (WARN); if it does not start at all, the first error is
-     * thrown. Returns the session and whether it reads images.
+     * Opens [model] on [accelerator] with a context of [context] tokens (`null`: the model file's), with the vision
+     * backend if [vision]. With [stepping] each open that fails is tried again with the next smaller context (WARN per
+     * step), first with the vision backend; only when that fails even at the smallest size, the model is used text-only
+     * (WARN), again starting at [context]. If it does not start at all, the vision error is thrown. Returns the session
+     * and whether it reads images.
      */
-    private fun openSession(model: ModelFile, accelerator: Accelerator, cpuThreads: Int, options: EngineOptions, vision: Boolean): Pair<LiteRtSession, Boolean> {
-        fun open(withVision: Boolean) = runtime.open(model.path, accelerator, cpuThreads, cacheDir, maxTokens, npuLibraryDir, log, options, withVision)
+    private fun openSession(
+        model: ModelFile,
+        accelerator: Accelerator,
+        cpuThreads: Int,
+        options: EngineOptions,
+        vision: Boolean,
+        context: Int?,
+        stepping: Boolean,
+    ): Pair<LiteRtSession, Boolean> {
+        fun open(withVision: Boolean): LiteRtSession {
+            var size = context
+            while (true) {
+                try {
+                    return runtime.open(model.path, accelerator, cpuThreads, cacheDir, size, npuLibraryDir, log, options, withVision)
+                } catch (e: Throwable) {
+                    val smaller = if (stepping && e !is CancellationException) size?.let(::stepDown) else null
+                    if (smaller == null) throw e
+                    val what = if (withVision) " with image support and" else " with"
+                    log.log(ServerLog.Level.WARN, "Model '${model.id}' did not start on $accelerator$what a context of $size tokens; trying $smaller", e)
+                    size = smaller
+                }
+            }
+        }
         if (!vision) return open(false) to false
         val visionError = try {
             return open(true) to true
@@ -154,7 +190,12 @@ class LiteRtLmBackend(
         return textOnly to false
     }
 
-    /** Tries the tiers for [preferred] in order; throws [BackendLoadException] if none works. Only on [dispatcher]. */
+    /**
+     * Tries the tiers for [preferred] in order; throws [BackendLoadException] if none works. Only on [dispatcher].
+     * A model with a dynamic context gets the context setting; when that fails, each smaller size down to the smallest is
+     * tried on the same accelerator (WARN per step) before the next tier, except for [strict] loads: measurements compare
+     * candidates at the configured context. A model with a fixed context is tried once per tier.
+     */
     private fun loadTiers(model: ModelFile, preferred: Accelerator, cpuThreads: Int, strict: Boolean, options: EngineOptions): LoadedModel {
         val order = when {
             // For measurements: exactly this accelerator, otherwise an error.
@@ -164,16 +205,17 @@ class LiteRtLmBackend(
             else -> listOf(Accelerator.GPU, Accelerator.CPU)
         }
         val vision = capabilities(model).vision
+        val requested = if (runtime.isDynamicContext(model.path)) contextTokens() else null
         var lastError: Throwable? = null
         for (accelerator in order) {
             try {
-                val (opened, readsImages) = openSession(model, accelerator, cpuThreads, options, vision)
+                val (opened, readsImages) = openSession(model, accelerator, cpuThreads, options, vision, requested, stepping = !strict)
                 session = opened
                 modelId = model.id
                 sessionVision = readsImages
                 val visionText = if (readsImages) " with image support" else ""
-                log.log(ServerLog.Level.INFO, "Model '${model.id}' loaded on $accelerator${optionsText(options)}$visionText", null)
-                return LoadedModel(model.id, accelerator, opened.contextTokens, vision = readsImages)
+                log.log(ServerLog.Level.INFO, "Model '${model.id}' loaded on $accelerator${optionsText(options)}$visionText${contextText(opened)}", null)
+                return LoadedModel(model.id, accelerator, opened.contextTokens, vision = readsImages, contextFixed = opened.contextFixed)
             } catch (e: Throwable) {
                 lastError = e
                 if (accelerator != order.last()) {
@@ -208,6 +250,7 @@ class LiteRtLmBackend(
         val active = session ?: throw IllegalStateException("No model loaded")
         val model = modelId ?: "?"
         var plan = request.toConversationPlan(onWarning = { log.log(ServerLog.Level.WARN, "Model '$model': $it", null) })
+        if (templateFallback) plan = plan.copy(chatTemplate = chatMlFallbackTemplate())
         val reuse = conversationReuse()
         var usage: Usage? = null
         var chunks = 0
@@ -250,8 +293,10 @@ class LiteRtLmBackend(
                 // needs a whole prefill work group of free KV entries (1024 for granite-350m). Nothing went out yet,
                 // so the request reads the full history in a new conversation instead.
                 // An image the engine cannot use is the request's fault, not a refusal to continue.
+                // A template the engine cannot apply is handled by the ChatML fallback below.
                 val imageError = e is EngineException.ImageUnreadable || e is EngineException.ImagesNotSupported
-                if (started.reused && outputs == 0 && e !is CancellationException && e !is ToolsRejectedException && !imageError) {
+                val handledElsewhere = e is ToolsRejectedException || e is TemplateRejectedException || imageError
+                if (started.reused && outputs == 0 && e !is CancellationException && !handledElsewhere) {
                     // It refuses again on later turns: one WARN per load, then every request starts fresh right away.
                     reuseRefused = true
                     log.log(
@@ -266,9 +311,29 @@ class LiteRtLmBackend(
                 throw e
             }
         }
+        // Runs [plan]; if the engine cannot apply the model's chat template before any output, runs it once more with
+        // the ChatML fallback, which the rest of the request (e.g. the retry without tools) and later requests keep.
+        suspend fun runWithTemplateFallback(allowReuse: Boolean, logDecision: Boolean) {
+            try {
+                run(plan, allowReuse, logDecision)
+            } catch (e: TemplateRejectedException) {
+                // Output already sent cannot be taken back; a fallback that fails too is a real error.
+                if (outputs > 0 || plan.chatTemplate != null) throw e
+                templateFallback = true
+                log.log(
+                    ServerLog.Level.WARN,
+                    "Model '$model': its chat template does not work with this runtime; using the built-in ChatML template until it is unloaded",
+                    e.cause,
+                )
+                plan = plan.copy(chatTemplate = chatMlFallbackTemplate())
+                hiddenContent = false
+                // Always a new conversation (the failed attempt's one is closed already); the request was logged.
+                run(plan, allowReuse = false, logDecision = false)
+            }
+        }
         val reason = try {
             try {
-                run(plan, allowReuse = reuse, logDecision = true)
+                runWithTemplateFallback(allowReuse = reuse, logDecision = true)
             } catch (e: ToolsRejectedException) {
                 if (outputs > 0) {
                     // Output already reached the client: a second answer cannot be appended. The answer ends with
@@ -280,7 +345,7 @@ class LiteRtLmBackend(
                     plan = plan.withoutTools(seed = Random.nextInt(1, Int.MAX_VALUE))
                     retriedWithoutTools = true
                     // Always a new conversation (the failed attempt's one is closed already); the request was logged.
-                    run(plan, allowReuse = false, logDecision = false)
+                    runWithTemplateFallback(allowReuse = false, logDecision = false)
                 }
             }
             val produced = usage?.completionTokens ?: chunks
@@ -405,11 +470,19 @@ class LiteRtLmBackend(
         kept = null
         previousNotKept = null
         reuseRefused = false
+        templateFallback = false
         session?.let { runCatching { it.close() } }
         session = null
         modelId = null
         sessionVision = false
     }
+}
+
+/** The context in use for the "loaded" line; empty when the session does not know it. */
+private fun contextText(session: LiteRtSession): String = when {
+    session.contextTokens <= 0 -> ""
+    session.contextFixed -> " with a fixed context of ${session.contextTokens} tokens"
+    else -> " with a context of ${session.contextTokens} tokens"
 }
 
 /** " with speculative decoding, YNNPACK" for the load log line, empty without options. */

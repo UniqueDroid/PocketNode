@@ -1,0 +1,4 @@
+{%- macro text(c) -%}{%- if c is string -%}{{ c }}{%- else -%}{%- for p in c -%}{%- if p.type == 'text' -%}{{ p.text }}{%- endif -%}{%- endfor -%}{%- endif -%}{%- endmacro -%}
+{%- if messages[0].role == 'system' -%}{{ '<|im_start|>system\n' }}{{ text(messages[0].content) }}{{ '<|im_end|>\n' }}{%- endif -%}
+{%- for message in messages -%}{%- if not (loop.first and message.role == 'system') -%}{{ '<|im_start|>' + message.role + '\n' }}{{ text(message.content) }}{{ '<|im_end|>\n' }}{%- endif -%}{%- endfor -%}
+{%- if add_generation_prompt -%}{{ '<|im_start|>assistant\n' }}{%- endif -%}

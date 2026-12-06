@@ -42,6 +42,8 @@ data class AdminStatus(
     @SerialName("active_keys") val activeKeys: Int,
     @SerialName("auth_disabled") val authDisabled: Boolean,
     @SerialName("context_tokens") val contextTokens: Int?,
+    /** The loaded model's file fixes its context size; the context setting does not apply to it. */
+    @SerialName("context_fixed") val contextFixed: Boolean = false,
 )
 
 /** A model file. [source] is `imported` or `folder`. */
@@ -69,6 +71,8 @@ data class AdminSettings(
     @SerialName("idle_unload_minutes") val idleUnloadMinutes: Int,
     @SerialName("conversation_reuse") val conversationReuse: Boolean,
     @SerialName("internet_access") val internetAccess: Boolean,
+    /** Context size for models with a dynamic context, one of [com.pocketnode.server.engine.CONTEXT_SIZES]. */
+    @SerialName("context_tokens") val contextTokens: Int,
 )
 
 /** A partial settings change: null fields stay as they are. */
@@ -83,7 +87,12 @@ data class AdminSettingsPatch(
     @SerialName("idle_unload_minutes") val idleUnloadMinutes: Int? = null,
     @SerialName("conversation_reuse") val conversationReuse: Boolean? = null,
     @SerialName("internet_access") val internetAccess: Boolean? = null,
+    @SerialName("context_tokens") val contextTokens: Int? = null,
 )
+
+/** Body of `POST /models/{id}/load`; an empty body is a normal load. [force] skips the memory check ("load anyway"). */
+@Serializable
+data class AdminLoadRequest(val force: Boolean = false)
 
 /** Result of a settings change: whether the server restarts now, and the port it will listen on. */
 @Serializable

@@ -59,6 +59,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.pocketnode.server.R
+import com.pocketnode.server.engine.CONTEXT_SIZES
 import com.pocketnode.server.settings.AcceleratorPreference
 
 @Composable
@@ -138,6 +139,21 @@ fun SettingsScreen(viewModel: SettingsViewModel, modifier: Modifier = Modifier, 
                 )
             }
         }
+        Text(stringResource(R.string.settings_context))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CONTEXT_SIZES.forEach { tokens ->
+                FilterChip(
+                    selected = current.contextTokens == tokens,
+                    onClick = { viewModel.setContextTokens(tokens) },
+                    label = { Text(stringResource(R.string.settings_context_k, tokens / 1024)) },
+                )
+            }
+        }
+        Text(
+            stringResource(R.string.settings_context_hint),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         SwitchRow(stringResource(R.string.settings_auth_off), current.authDisabled) { off ->
             if (off) confirm = Confirm.AuthOff else viewModel.setAuthDisabled(false)
         }

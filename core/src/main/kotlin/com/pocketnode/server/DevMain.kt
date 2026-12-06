@@ -9,6 +9,7 @@ import com.pocketnode.server.api.ApiDeps
 import com.pocketnode.server.api.PocketNodeServer
 import com.pocketnode.server.api.ServerLog
 import com.pocketnode.server.engine.Accelerator
+import com.pocketnode.server.engine.DEFAULT_CONTEXT_TOKENS
 import com.pocketnode.server.engine.DirectoryModelCatalog
 import com.pocketnode.server.engine.EngineConfig
 import com.pocketnode.server.engine.EngineManager
@@ -54,12 +55,17 @@ fun main() {
     val host = System.getenv("POCKETNODE_HOST")?.takeIf { it.isNotBlank() } ?: "127.0.0.1"
     val modelsDir = System.getenv("POCKETNODE_MODELS_DIR")?.takeIf { it.isNotBlank() }?.let(::File)
 
+    // The web admin holds the context setting; the backend reads it per load, after the admin exists.
+    var admin: DevAdminBackend? = null
     val catalog: ModelCatalog
     val backend: InferenceBackend
     val config: EngineConfig
     if (modelsDir != null) {
         catalog = DirectoryModelCatalog(modelsDir)
-        backend = LiteRtLmBackend(cacheDir = File(System.getProperty("java.io.tmpdir"), "pocketnode-cache").apply { mkdirs() }.path)
+        backend = LiteRtLmBackend(
+            cacheDir = File(System.getProperty("java.io.tmpdir"), "pocketnode-cache").apply { mkdirs() }.path,
+            contextTokens = { admin?.settings()?.contextTokens ?: DEFAULT_CONTEXT_TOKENS },
+        )
         config = EngineConfig(preferred = Accelerator.CPU, cpuThreads = Runtime.getRuntime().availableProcessors().coerceIn(1, 4))
     } else {
         catalog = InMemoryModelCatalog(
@@ -76,23 +82,24 @@ fun main() {
     val engine = EngineManager(backend, catalog, config)
     val adminState = AdminState(keys)
     val server = DevServer(host, log)
-    val admin = DevAdminBackend(
+    val devAdmin = DevAdminBackend(
         engine, catalog, adminState, log, PasswordHasher.hash(password), host, port,
         port = { server.port },
         restart = { server.restartInBackground() },
         fakeLoadMs = FAKE_LOAD_MS.takeIf { modelsDir == null },
     )
+    admin = devAdmin
     server.deps = {
         ApiDeps(
             engine, catalog, keys = keys,
-            authDisabled = { admin.settings().authDisabled },
+            authDisabled = { devAdmin.settings().authDisabled },
             requests = adminState.requests,
-            corsEnabled = { admin.settings().corsEnabled },
+            corsEnabled = { devAdmin.settings().corsEnabled },
             log = log,
-            admin = AdminDeps(adminState, admin),
+            admin = AdminDeps(adminState, devAdmin),
         )
     }
-    server.portToUse = { admin.settings().port }
+    server.portToUse = { devAdmin.settings().port }
     server.start(port)
     log.info("Server started on port ${server.port}")
     println("PocketNode (${backend.name}) started on http://$host:${server.port}")

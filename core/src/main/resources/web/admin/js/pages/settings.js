@@ -1,13 +1,14 @@
 // Settings: the fields of PATCH /settings with the app's texts; restart hint and restart button.
 import { api } from '../api.js';
 import { confirmDialog, el, pageHeader, setChildren, toast } from '../dom.js';
-import { errorText, t } from '../i18n.js';
+import { errorText, fmtNumber, t } from '../i18n.js';
 
 export const title = () => t('nav.settings');
 
 const PORT_MIN = 1024;
 const PORT_MAX = 65535;
 const IDLE_CHOICES = [0, 15, 30, 60, 120];
+const CONTEXT_CHOICES = [4096, 8192, 16384, 32768, 65536, 131072];
 
 export function mount(root, ctx) {
   const form = el('form', { class: 'card form', novalidate: true });
@@ -44,6 +45,8 @@ export function mount(root, ctx) {
     const idle = [...new Set([...IDLE_CHOICES, s.idle_unload_minutes])].sort((a, b) => a - b);
     fields.idle_unload_minutes = el('select', { id: 'set-idle', class: 'input' },
       idle.map((m) => el('option', { value: String(m) }, m === 0 ? t('settings.idle_off') : t('settings.idle_minutes', { minutes: m }))));
+    fields.context_tokens = el('select', { id: 'set-context', class: 'input' },
+      CONTEXT_CHOICES.map((n) => el('option', { value: String(n) }, t('settings.context_tokens', { tokens: fmtNumber(n) }))));
     const saveButton = el('button', { type: 'submit', class: 'btn btn-primary' }, t('common.save'));
 
     setChildren(form,
@@ -63,6 +66,10 @@ export function mount(root, ctx) {
       el('div', { class: 'field' },
         el('label', { for: 'set-idle', class: 'label' }, t('settings.idle_unload')),
         fields.idle_unload_minutes),
+      el('div', { class: 'field' },
+        el('label', { for: 'set-context', class: 'label' }, t('settings.context')),
+        fields.context_tokens,
+        el('p', { class: 'muted tiny' }, t('settings.context_hint'))),
       check('auth_disabled', t('settings.auth_off'), t('settings.auth_off_text')),
       el('div', { class: 'row wrap form-actions' },
         saveButton,
@@ -81,6 +88,7 @@ export function mount(root, ctx) {
     fields.port.value = String(s.port);
     fields.accelerator.value = s.accelerator;
     fields.idle_unload_minutes.value = String(s.idle_unload_minutes);
+    fields.context_tokens.value = String(s.context_tokens);
     for (const name of ['auto_switch', 'cors_enabled', 'autostart', 'conversation_reuse', 'internet_access', 'auth_disabled']) {
       fields[name].checked = Boolean(s[name]);
     }
@@ -94,6 +102,7 @@ export function mount(root, ctx) {
       port,
       accelerator: fields.accelerator.value,
       idle_unload_minutes: Number(fields.idle_unload_minutes.value),
+      context_tokens: Number(fields.context_tokens.value),
       auto_switch: fields.auto_switch.checked,
       cors_enabled: fields.cors_enabled.checked,
       autostart: fields.autostart.checked,

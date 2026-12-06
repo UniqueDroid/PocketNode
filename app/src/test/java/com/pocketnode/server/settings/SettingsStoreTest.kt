@@ -1,6 +1,8 @@
 package com.pocketnode.server.settings
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
@@ -22,10 +24,11 @@ class SettingsStoreTest {
     lateinit var dir: File
     private val scopes = mutableListOf<CoroutineScope>()
 
-    private fun store(name: String = "settings"): SettingsStore {
+    private fun store(name: String = "settings"): SettingsStore = SettingsStore(dataStore(name))
+
+    private fun dataStore(name: String = "settings") = run {
         val scope = CoroutineScope(Dispatchers.IO + SupervisorJob()).also { scopes += it }
-        val dataStore = PreferenceDataStoreFactory.create(scope = scope) { File(dir, "$name.preferences_pb") }
-        return SettingsStore(dataStore)
+        PreferenceDataStoreFactory.create(scope = scope) { File(dir, "$name.preferences_pb") }
     }
 
     @AfterTest
@@ -131,5 +134,30 @@ class SettingsStoreTest {
         assertFalse(store.current().conversationReuse)
         store.update { it.copy(conversationReuse = true) }
         assertTrue(store.current().conversationReuse)
+    }
+
+    @Test
+    fun `context size defaults to 16384 and persists`() = runTest {
+        val store = store()
+        assertEquals(16384, store.current().contextTokens)
+        store.update { it.copy(contextTokens = 131072) }
+        assertEquals(131072, store.current().contextTokens)
+        store.update { it.copy(contextTokens = 4096) }
+        assertEquals(4096, store.current().contextTokens)
+    }
+
+    @Test
+    fun `a stored context size that is not offered reads as the default`() = runTest {
+        val dataStore = dataStore()
+        dataStore.edit { it[intPreferencesKey("context_tokens")] = 12000 }
+        assertEquals(16384, SettingsStore(dataStore).current().contextTokens)
+    }
+
+    @Test
+    fun `a context size that is not offered is refused`() = runTest {
+        val store = store()
+        assertFailsWith<IllegalArgumentException> { store.update { it.copy(contextTokens = 12000, autostart = true) } }
+        assertEquals(16384, store.current().contextTokens)
+        assertFalse(store.current().autostart)
     }
 }

@@ -92,7 +92,7 @@ Since stage 9 the server also serves a web admin on the same port, at `http://<p
 2. Open the address in a browser and sign in. The admin password is separate from API keys: a key sits in plain text in client configs, so whoever copies it does not get admin rights.
 3. Changing the password in the app signs out every browser; removing it switches the web admin off.
 
-**Pages:** Overview (status, endpoint, loaded model and model switch, queue, battery, requests today, share of reused conversations, recent requests), Chat, Models (load, unload), API keys, Settings (port, accelerator, model switching on request, CORS, autostart, idle unload, conversation reuse, authentication on or off, restart), Optimization (start, progress, cancel, result table) and Log. Not in the browser: the model folder, the server-mode screen, the admin password, permissions and stopping the server (it would cut the browser off).
+**Pages:** Overview (status, endpoint, loaded model and model switch, queue, battery, requests today, share of reused conversations, recent requests), Chat, Models (load, unload), API keys, Settings (port, accelerator, context size, model switching on request, CORS, autostart, idle unload, conversation reuse, authentication on or off, restart), Optimization (start, progress, cancel, result table) and Log. Not in the browser: the model folder, the server-mode screen, the admin password, permissions and stopping the server (it would cut the browser off).
 
 **Settings from the browser** behave like the app: a change to the port, accelerator, model switching, CORS or idle unload restarts a running server. The answer goes out first, then the page shows "Server restarting …", waits until the server answers again and, after a port change, moves to the new port on the same host once the old address has been down for about 8 seconds; the browser stays signed in. A port that another program holds is refused before anything is saved: the server does not restart and the page says "Port … is in use – setting not applied." (German: „Port … ist belegt – Einstellung nicht übernommen.“). If another program takes the port in the moment between that check and the restart, the server goes back to the old port (and saves it again), and the page stays there and says "Could not switch to port …" (German: „Port … konnte nicht übernommen werden“). After a port change the chat page starts empty, see **Storage** below.
 
@@ -144,6 +144,14 @@ adb shell am compat disable RESTRICT_LOCAL_NETWORK com.pocketnode.server
 ```
 
 Then restart the app.
+
+### Context size and loading anyway
+
+- **Context size** (German: „Kontextgröße“, app Settings and web admin Settings): 4096, 8192, 16384 (default), 32768, 65536 or 131072 tokens. It applies the next time a model is loaded, not to a model that is already loaded. More context needs more memory and makes the first answer slower on long chats. If a model does not start with the chosen size on the chosen accelerator, PocketNode tries the next smaller size and logs a WARN for each step; the line "Model '…' loaded on …" names the size that was reached. The web admin overview shows the size of the loaded model; the app shows it only in the log line.
+- **Known limit, fixed context:** Some model files fix their context when they are built (for example `ekv4096` in the file name). The setting cannot change them; the overview shows e.g. "4096 · fixed by the model" (German: „fest im Modell“). A longer chat gets `400 context_length_exceeded`. Use a model file with a dynamic context, or a larger `ekv` variant, if you need more.
+- **Chat template fallback:** If a model's own chat template is rejected by the runtime (e.g. Qwen2.5-Coder), PocketNode logs one WARN and uses a built-in ChatML template until the model is unloaded.
+- **Load anyway:** The memory check refuses a model that does not fit into free memory (`503 insufficient_memory`; the message names the needed and the free MB). The Models screen then offers **Load anyway** (German: „Trotzdem laden“), in the app and in the web admin; it skips the check once and can fail if memory really runs out. PocketNode remembers the memory a model took per context size (DataStore key `measured_memory`), so the next check uses the measured value and the button is usually not needed.
+- **Failed requests:** Every failed chat request writes one log line, "Request failed at <path>: <code> (model …)", at WARN for 4xx and ERROR for 5xx. The log details show the full cause chain, and "Recent requests" shows the code (`error · context_length_exceeded`).
 
 ## Device profiles
 

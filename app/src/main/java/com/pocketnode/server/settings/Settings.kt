@@ -1,5 +1,7 @@
 package com.pocketnode.server.settings
 
+import com.pocketnode.server.engine.DEFAULT_CONTEXT_TOKENS
+
 /** AUTO = GPU with fallback to the CPU. */
 enum class AcceleratorPreference { AUTO, GPU, CPU }
 
@@ -25,6 +27,8 @@ data class Settings(
     val conversationReuse: Boolean = true,
     /** Lets the server download images from links (and later search the web). `data:` images work without it. */
     val internetAccess: Boolean = true,
+    /** Context size (tokens) for models with a dynamic context, one of `CONTEXT_SIZES`; applies from the next load. */
+    val contextTokens: Int = DEFAULT_CONTEXT_TOKENS,
 ) {
     companion object {
         const val DEFAULT_PORT = 8080

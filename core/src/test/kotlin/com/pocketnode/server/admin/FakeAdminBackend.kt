@@ -18,6 +18,7 @@ class FakeAdminBackend(
         idleUnloadMinutes = 0,
         conversationReuse = true,
         internetAccess = true,
+        contextTokens = 16384,
     )
     @Volatile var optimizationStarts = true
 
@@ -48,8 +49,8 @@ class FakeAdminBackend(
 
     override fun models() = listOf(AdminModel("m1", "M1", 1_000, "folder", loaded = true, profiled = true, vision = true))
 
-    override suspend fun load(modelId: String) {
-        events += "load:$modelId"
+    override suspend fun load(modelId: String, force: Boolean) {
+        events += if (force) "load:$modelId:force" else "load:$modelId"
     }
 
     override suspend fun unload() {
@@ -72,6 +73,7 @@ class FakeAdminBackend(
             idleUnloadMinutes = patch.idleUnloadMinutes ?: old.idleUnloadMinutes,
             conversationReuse = patch.conversationReuse ?: old.conversationReuse,
             internetAccess = patch.internetAccess ?: old.internetAccess,
+            contextTokens = patch.contextTokens ?: old.contextTokens,
         )
         val new = settings
         val restart = new.port != old.port || new.accelerator != old.accelerator || new.autoSwitch != old.autoSwitch ||

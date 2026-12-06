@@ -448,8 +448,10 @@ class EngineManagerTest {
     @Test
     fun `too large model is rejected and the old model stays loaded`() = runTest {
         val backend = FakeBackend()
-        // small needs 1712 MiB, large 5312 MiB. Free: 3000 MiB, with small unloaded 4712 MiB.
-        val manager = EngineManager(backend, bigCatalog, availableMemoryBytes = { 3000 * mib })
+        // small needs 1712 MiB, large 5312 MiB. Loading small takes 1200 MiB (factor 1.2, as estimated).
+        // Free after it: 3000 MiB, with small unloaded 4712 MiB.
+        val eating = MemoryEatingBackend(backend, free = 4200 * mib, drop = 1200 * mib)
+        val manager = EngineManager(eating, bigCatalog, availableMemoryBytes = { eating.free })
         manager.generate("small", request).text()
         val error = assertFailsWith<EngineException.InsufficientMemory> { manager.generate("large", request).toList() }
         assertEquals("large", error.modelId)
@@ -463,9 +465,10 @@ class EngineManagerTest {
 
     @Test
     fun `memory of the loaded model counts as available for a switch`() = runTest {
-        val backend = FakeBackend()
-        // Free: 3700 MiB. large needs 5312 MiB; with small (1712 MiB) unloaded that is 5412 MiB.
-        val manager = EngineManager(backend, bigCatalog, availableMemoryBytes = { 3700 * mib })
+        // Free after small (which takes 1200 MiB, factor 1.2): 3700 MiB. large needs 5312 MiB; with small (1712 MiB)
+        // unloaded that is 5412 MiB.
+        val eating = MemoryEatingBackend(free = 4900 * mib, drop = 1200 * mib)
+        val manager = EngineManager(eating, bigCatalog, availableMemoryBytes = { eating.free })
         manager.generate("small", request).text()
         manager.generate("large", request).text()
         assertEquals("large", manager.state.value.loaded?.id)
@@ -554,17 +557,17 @@ class EngineManagerTest {
 
     @Test
     fun `memory of the loaded model is reclaimed with its own factor`() = runTest {
-        // small with factor 3.0 needs 3512 MiB. After that 2000 MiB are still free.
+        // small with factor 3.0 needs 3512 MiB, and its load really takes 3000 MiB. After that 2000 MiB are still free.
         // large needs 5312 MiB: 2000 + 3512 = 5512 is enough, with factor 1.2 (2000 + 1712 = 3712) it is not.
-        var free = 4000 * mib
+        val eating = MemoryEatingBackend(free = 5000 * mib, drop = 3000 * mib)
         val manager = EngineManager(
-            FakeBackend(),
+            eating,
             bigCatalog,
-            availableMemoryBytes = { free },
+            availableMemoryBytes = { eating.free },
             choiceFor = { file -> if (file.id == "small") EngineChoice(Accelerator.GPU, 4, 3.0) else null },
         )
         manager.load("small")
-        free = 2000 * mib
+        eating.free = 2000 * mib
         manager.generate("large", request).text()
         assertEquals("large", manager.state.value.loaded?.id)
     }
@@ -579,13 +582,191 @@ class EngineManagerTest {
             override fun list() = models.toList()
             override fun find(id: String) = models.firstOrNull { it.id == id }
         }
-        var free = 4000 * mib
-        val manager = EngineManager(FakeBackend(), dynamic, availableMemoryBytes = { free })
+        // Loading small takes 1200 MiB (factor 1.2, as estimated).
+        val eating = MemoryEatingBackend(free = 4000 * mib, drop = 1200 * mib)
+        val manager = EngineManager(eating, dynamic, availableMemoryBytes = { eating.free })
         manager.load("small")
         models.removeAll { it.id == "small" }
-        free = 3700 * mib
+        eating.free = 3700 * mib
         manager.load("large")
         assertEquals("large", manager.state.value.loaded?.id)
+    }
+
+    private val gib = 1024L * 1024 * 1024
+    private val qwenSize = (6.03 * gib).toLong()
+    private val qwenCatalog = InMemoryModelCatalog(listOf(ModelFile("qwen", "/qwen", qwenSize), ModelFile("small", "/small", 1000 * mib)))
+
+    /** A backend whose load takes [drop] bytes of free memory and adds [rssGrowth] bytes to the process, like a real load. */
+    private class MemoryEatingBackend(
+        val fake: FakeBackend = FakeBackend(),
+        var free: Long,
+        var rss: Long = 0,
+        val drop: Long,
+        val rssGrowth: Long = 0,
+    ) : InferenceBackend by fake {
+        override suspend fun load(model: ModelFile, preferred: Accelerator, cpuThreads: Int, strict: Boolean, options: EngineOptions): LoadedModel {
+            free -= drop
+            rss += rssGrowth
+            return fake.load(model, preferred, cpuThreads, strict, options)
+        }
+    }
+
+    private class Logged(val level: com.pocketnode.server.api.ServerLog.Level, val message: String)
+
+    @Test
+    fun `skipMemoryCheck loads despite a shortage`() = runTest {
+        // qwen needs 6.03 GiB x 1.2 + 512 MiB = 7.74 GiB; free are 7.3 GiB.
+        val logs = mutableListOf<Logged>()
+        val backend = FakeBackend()
+        val manager = EngineManager(
+            backend, qwenCatalog, availableMemoryBytes = { (7.3 * gib).toLong() },
+            log = { level, message, _ -> logs += Logged(level, message) },
+        )
+        assertFailsWith<EngineException.InsufficientMemory> { manager.load("qwen") }
+        assertEquals(emptyList(), backend.loadCalls)
+        assertTrue(logs.isEmpty())
+        manager.load("qwen", skipMemoryCheck = true)
+        assertEquals("qwen", manager.state.value.loaded?.id)
+        val skipped = logs.filter { "memory check skipped" in it.message }
+        assertEquals(1, skipped.size, logs.joinToString { it.message })
+        assertEquals(com.pocketnode.server.api.ServerLog.Level.WARN, skipped.single().level)
+    }
+
+    @Test
+    fun `a successful load records the measured factor`() = runTest {
+        val measurements = InMemoryMeasurements()
+        val backend = MemoryEatingBackend(free = 20 * gib, drop = (4.8 * gib).toLong())
+        val manager = EngineManager(backend, qwenCatalog, availableMemoryBytes = { backend.free }, measurements = measurements)
+        manager.load("qwen")
+        val expected = com.pocketnode.server.profile.memoryFactor((4.8 * gib).toLong(), qwenSize)
+        // FakeBackend loads with a context of 4096 tokens.
+        assertEquals(expected, measurements.factorFor(MeasurementKey("qwen", qwenSize, 4096)))
+    }
+
+    @Test
+    fun `the larger of free-memory drop and process growth counts`() = runTest {
+        val measurements = InMemoryMeasurements()
+        val backend = MemoryEatingBackend(free = 20 * gib, drop = 2 * gib, rssGrowth = 9 * gib)
+        val manager = EngineManager(
+            backend, qwenCatalog, availableMemoryBytes = { backend.free }, measurements = measurements,
+            processMemoryBytes = { backend.rss },
+        )
+        manager.load("qwen")
+        val expected = com.pocketnode.server.profile.memoryFactor(9 * gib, qwenSize)
+        assertEquals(expected, measurements.factorFor(MeasurementKey("qwen", qwenSize, 4096)))
+    }
+
+    @Test
+    fun `nothing is recorded without any memory reading`() = runTest {
+        val measurements = object : MemoryMeasurements {
+            val records = mutableListOf<MeasurementKey>()
+            override fun factorFor(key: MeasurementKey): Double? = null
+            override fun record(key: MeasurementKey, factor: Double) { records += key }
+        }
+        val manager = EngineManager(FakeBackend(), qwenCatalog, measurements = measurements)
+        manager.load("qwen")
+        assertEquals(emptyList(), measurements.records)
+    }
+
+    @Test
+    fun `a switch reclaims what the loaded model measured, not the estimate`() = runTest {
+        // small (1000 MiB) is estimated at 1712 MiB but measured at 300 MiB growth: factor 1.0, so 1512 MiB.
+        // large needs 5312 MiB; free after the load 3700 MiB: with the estimate 5412 would pass, measured 5212 does not.
+        val backend = MemoryEatingBackend(free = 10 * gib, drop = 300 * mib)
+        val manager = EngineManager(backend, bigCatalog, availableMemoryBytes = { backend.free })
+        manager.load("small")
+        backend.free = 3700 * mib
+        val error = assertFailsWith<EngineException.InsufficientMemory> { manager.load("large") }
+        assertEquals(5212, error.availableMb)
+        assertEquals("small", manager.state.value.loaded?.id)
+    }
+
+    @Test
+    fun `the measured factor is used next time`() = runTest {
+        val measurements = InMemoryMeasurements()
+        measurements.record(MeasurementKey("qwen", qwenSize, 16384), com.pocketnode.server.profile.memoryFactor((4.8 * gib).toLong(), qwenSize))
+        val manager = EngineManager(
+            FakeBackend(), qwenCatalog, availableMemoryBytes = { (7.3 * gib).toLong() },
+            measurements = measurements, contextTokens = { 16384 },
+        )
+        manager.load("qwen")
+        assertEquals("qwen", manager.state.value.loaded?.id)
+    }
+
+    @Test
+    fun `the model's own profile measurement wins over a remembered factor`() = runTest {
+        val measurements = InMemoryMeasurements()
+        measurements.record(MeasurementKey("qwen", qwenSize, 16384), 1.0)
+        val manager = EngineManager(
+            FakeBackend(), qwenCatalog, availableMemoryBytes = { (7.3 * gib).toLong() },
+            measurements = measurements, contextTokens = { 16384 },
+            choiceFor = { EngineChoice(Accelerator.GPU, 4, 1.5, measuredForModel = true) },
+        )
+        val error = assertFailsWith<EngineException.InsufficientMemory> { manager.load("qwen") }
+        assertEquals(((qwenSize * 1.5).toLong() + 512 * mib) / mib, error.requiredMb)
+    }
+
+    @Test
+    fun `a remembered factor wins over a device default or an accelerator setting`() = runTest {
+        // The profile's device default (or the GPU/CPU setting) is not a measurement of this model.
+        val measurements = InMemoryMeasurements()
+        measurements.record(MeasurementKey("qwen", qwenSize, 16384), 1.0)
+        val manager = EngineManager(
+            FakeBackend(), qwenCatalog, availableMemoryBytes = { (7.3 * gib).toLong() },
+            measurements = measurements, contextTokens = { 16384 },
+            choiceFor = { EngineChoice(Accelerator.GPU, 4, 1.5) },
+        )
+        manager.load("qwen")
+        assertEquals("qwen", manager.state.value.loaded?.id)
+    }
+
+    @Test
+    fun `without a remembered factor the device default still applies`() = runTest {
+        val manager = EngineManager(
+            FakeBackend(), qwenCatalog, availableMemoryBytes = { (7.3 * gib).toLong() },
+            measurements = InMemoryMeasurements(), contextTokens = { 16384 },
+            choiceFor = { EngineChoice(Accelerator.GPU, 4, 1.5) },
+        )
+        val error = assertFailsWith<EngineException.InsufficientMemory> { manager.load("qwen") }
+        assertEquals(((qwenSize * 1.5).toLong() + 512 * mib) / mib, error.requiredMb)
+    }
+
+    @Test
+    fun `a different context is a different key`() = runTest {
+        val measurements = InMemoryMeasurements()
+        measurements.record(MeasurementKey("qwen", qwenSize, 16384), 1.0)
+        var context = 65536
+        val manager = EngineManager(
+            FakeBackend(), qwenCatalog, availableMemoryBytes = { (7.3 * gib).toLong() },
+            measurements = measurements, contextTokens = { context },
+        )
+        assertFailsWith<EngineException.InsufficientMemory> { manager.load("qwen") }
+        context = 16384
+        manager.load("qwen")
+        assertEquals("qwen", manager.state.value.loaded?.id)
+    }
+
+    @Test
+    fun `a load that ends up with another context is also remembered for the requested one`() = runTest {
+        // The model fixes its context (or stepped down): a load requested at 16384 runs at 4096 again next time.
+        val measurements = InMemoryMeasurements()
+        val backend = MemoryEatingBackend(free = 20 * gib, drop = (4.8 * gib).toLong())
+        val manager = EngineManager(
+            backend, qwenCatalog, availableMemoryBytes = { backend.free }, measurements = measurements, contextTokens = { 16384 },
+        )
+        manager.load("qwen")
+        val expected = com.pocketnode.server.profile.memoryFactor((4.8 * gib).toLong(), qwenSize)
+        assertEquals(expected, measurements.factorFor(MeasurementKey("qwen", qwenSize, 4096)))
+        assertEquals(expected, measurements.factorFor(MeasurementKey("qwen", qwenSize, 16384)))
+    }
+
+    @Test
+    fun `requests never skip the memory check`() = runTest {
+        // A model loaded anyway does not make the automatic switch skip the check.
+        val manager = EngineManager(FakeBackend(), qwenCatalog, availableMemoryBytes = { 100 * mib })
+        manager.load("small", skipMemoryCheck = true)
+        assertFailsWith<EngineException.InsufficientMemory> { manager.generate("qwen", request).toList() }
+        assertEquals("small", manager.state.value.loaded?.id)
     }
 
     @Test

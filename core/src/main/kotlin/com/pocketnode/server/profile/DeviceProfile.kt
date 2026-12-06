@@ -3,6 +3,7 @@ package com.pocketnode.server.profile
 import com.pocketnode.server.engine.Accelerator
 import com.pocketnode.server.engine.EngineOptions
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
 /** Current version of the profile format. Other versions are rejected on reading. */
 const val PROFILE_SCHEMA_VERSION = 1
@@ -38,6 +39,12 @@ data class EngineChoice(
     val memoryFactor: Double,
     val speculativeDecoding: Boolean = false,
     val ynnpack: Boolean = false,
+    /**
+     * [memoryFactor] was measured for the model this choice is for (its own entry in a profile), not a device default or
+     * an accelerator setting. Only then does it outrank the factor remembered from an earlier load of that model.
+     * Not part of the profile JSON: it says how the choice was picked, not what was measured.
+     */
+    @Transient val measuredForModel: Boolean = false,
 ) {
     /** The options to load the engine with. */
     val options: EngineOptions get() = EngineOptions(speculativeDecoding, ynnpack)

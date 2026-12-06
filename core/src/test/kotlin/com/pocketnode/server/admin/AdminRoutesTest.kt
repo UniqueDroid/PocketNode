@@ -589,6 +589,38 @@ class AdminRoutesTest {
     }
 
     @Test
+    fun `admin settings patch context_tokens and refuse other sizes`() {
+        val events = CopyOnWriteArrayList<String>()
+        val fixture = AdminFixture()
+        val backend = FakeAdminBackend(fixture.backend.hash, events)
+        testApplication {
+            application { pocketNodeModule(fixture.deps(AdminDeps(fixture.state, backend))) }
+            val cookie = signIn()
+            val before = client.get("/admin/api/settings") { header(HttpHeaders.Cookie, cookie) }.json()
+            assertEquals(16384L, before.getValue("context_tokens").jsonPrimitive.long)
+            val answer = client.patch("/admin/api/settings") {
+                page(cookie)
+                jsonBody("""{"context_tokens":65536}""")
+            }.json()
+            assertFalse(answer.getValue("restarting").jsonPrimitive.boolean)
+            assertEquals(65536, backend.settings.contextTokens)
+            client.patch("/admin/api/settings") {
+                page(cookie)
+                jsonBody("""{"context_tokens":16384}""")
+            }
+            assertEquals(16384, backend.settings.contextTokens)
+            val message = client.patch("/admin/api/settings") {
+                page(cookie)
+                jsonBody("""{"context_tokens":12000,"autostart":true}""")
+            }.assertError(400, "invalid_request_error", "invalid_settings")
+            assertTrue("12000" in message, message)
+            assertEquals(16384, backend.settings.contextTokens)
+            assertFalse(backend.settings.autostart)
+            assertEquals(listOf("updateSettings", "updateSettings"), events, "the invalid patch never reaches the backend")
+        }
+    }
+
+    @Test
     fun `admin models report vision`() = AdminFixture().run {
         val cookie = signIn()
         val model = client.get("/admin/api/models") { header(HttpHeaders.Cookie, cookie) }.array().single().jsonObject
@@ -762,10 +794,11 @@ class AdminRoutesTest {
         }
         assertFalse("load_progress" in status.keys, "null fields are left out")
         assertEquals(4096L, status.getValue("context_tokens").jsonPrimitive.long)
+        assertFalse(status.getValue("context_fixed").jsonPrimitive.boolean)
         assertEquals("size_bytes", get("/admin/api/models").array().single().jsonObject.keys.first { "_" in it })
         val settings = get("/admin/api/settings").json()
         assertEquals(
-            setOf("port", "auth_disabled", "accelerator", "auto_switch", "cors_enabled", "autostart", "idle_unload_minutes", "conversation_reuse", "internet_access"),
+            setOf("port", "auth_disabled", "accelerator", "auto_switch", "cors_enabled", "autostart", "idle_unload_minutes", "conversation_reuse", "internet_access", "context_tokens"),
             settings.keys,
         )
         assertEquals(setOf("running"), get("/admin/api/optimize").json().keys)
@@ -819,10 +852,50 @@ class AdminRoutesTest {
     }
 
     @Test
+    fun `load takes force from the body, an empty body is a normal load`() {
+        val fixture = AdminFixture()
+        fixture.run {
+            val cookie = signIn()
+            assertEquals(204, client.post("/admin/api/models/x/load") { page(cookie); jsonBody("""{"force":true}""") }.status.value)
+            assertEquals(204, client.post("/admin/api/models/x/load") { page(cookie); jsonBody("""{"force":false}""") }.status.value)
+            assertEquals(204, client.post("/admin/api/models/x/load") { page(cookie) }.status.value)
+            assertEquals(listOf("load:x:force", "load:x", "load:x"), fixture.backend.events)
+        }
+    }
+
+    @Test
+    fun `load anyway skips the memory check, chat requests never do`() {
+        // No free memory at all: every model is refused by the check.
+        val fixture = AdminFixture(api = ApiFixture(availableMemoryBytes = { 0L }))
+        val engine = fixture.api.engine
+        val backend = object : AdminBackend by fixture.backend {
+            override suspend fun load(modelId: String, force: Boolean) {
+                engine.load(modelId, skipMemoryCheck = force)
+            }
+        }
+        testApplication {
+            application { pocketNodeModule(fixture.deps(AdminDeps(fixture.state, backend))) }
+            val cookie = signIn()
+            client.post("/v1/chat/completions") { chat() }.assertError(503, "server_error", "insufficient_memory")
+            val refused = client.post("/admin/api/models/m1/load") { page(cookie) }
+            refused.assertError(503, "server_error", "insufficient_memory")
+            // The page shows both numbers in its own language, so they come as fields, not only inside the message.
+            val error = refused.json().getValue("error").jsonObject
+            assertEquals("m1", error.getValue("model").jsonPrimitive.content)
+            assertEquals(512L, error.getValue("required_mb").jsonPrimitive.long)
+            assertEquals(0L, error.getValue("available_mb").jsonPrimitive.long)
+            assertEquals(null, engine.state.value.loaded)
+            assertEquals(204, client.post("/admin/api/models/m1/load") { page(cookie); jsonBody("""{"force":true}""") }.status.value)
+            assertEquals("m1", engine.state.value.loaded?.id)
+            assertEquals(listOf("m1"), fixture.api.backend.loadCalls)
+        }
+    }
+
+    @Test
     fun `engine errors from the backend keep the api error shape`() {
         val fixture = AdminFixture()
         val backend = object : AdminBackend by fixture.backend {
-            override suspend fun load(modelId: String) = throw com.pocketnode.server.engine.EngineException.ModelNotFound(modelId)
+            override suspend fun load(modelId: String, force: Boolean) = throw com.pocketnode.server.engine.EngineException.ModelNotFound(modelId)
         }
         testApplication {
             application { pocketNodeModule(fixture.deps(AdminDeps(fixture.state, backend))) }

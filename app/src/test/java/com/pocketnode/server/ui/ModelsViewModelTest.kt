@@ -30,6 +30,8 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
@@ -55,7 +57,7 @@ class ModelsViewModelTest {
 
     private fun viewModel(
         io: CoroutineDispatcher = Dispatchers.Unconfined,
-        load: suspend (String) -> Unit = { loaded += it },
+        load: suspend (String, Boolean) -> Unit = { id, force -> loaded += if (force) "$id:force" else id },
     ) = ModelsViewModel(
         catalog = DirectoryModelCatalog(dir),
         importer = ModelImporter(dir),
@@ -101,7 +103,7 @@ class ModelsViewModelTest {
             catalog = DirectoryModelCatalog(dir),
             importer = ModelImporter(dir),
             status = status,
-            loadModel = {},
+            loadModel = { _, _ -> },
             io = io,
             capabilities = { readOn += it.id; ModelCapabilities(vision = it.id == "zwei") },
         )
@@ -115,7 +117,7 @@ class ModelsViewModelTest {
         var rss = 2_000L
         val vm = ModelsViewModel(
             catalog = DirectoryModelCatalog(dir), importer = ModelImporter(dir), status = status,
-            loadModel = {}, io = Dispatchers.Unconfined, readRss = { rss }, sampleContext = EmptyCoroutineContext,
+            loadModel = { _, _ -> }, io = Dispatchers.Unconfined, readRss = { rss }, sampleContext = EmptyCoroutineContext,
         )
         status.value = ServerStatus.Running(8080, EngineState(loading = "b", loadingRequiredBytes = null, loadStartRssBytes = 1_000L))
         // collector starts mid-load: baseline stays the engine's, not "now"
@@ -170,7 +172,7 @@ class ModelsViewModelTest {
             catalog = CombinedModelCatalog(DirectoryModelCatalog(dir), folder = { external }),
             importer = ModelImporter(dir),
             status = status,
-            loadModel = { loaded += it },
+            loadModel = { id, _ -> loaded += id },
             io = Dispatchers.Unconfined,
         )
         assertEquals(listOf("own" to false, "ext" to true), vm.state.value.models.map { it.id to it.fromFolder })
@@ -189,7 +191,7 @@ class ModelsViewModelTest {
             catalog = CombinedModelCatalog(DirectoryModelCatalog(dir), folder = { current }),
             importer = ModelImporter(dir),
             status = status,
-            loadModel = {},
+            loadModel = { _, _ -> },
             io = Dispatchers.Unconfined,
             modelFolder = folder,
         )
@@ -233,7 +235,7 @@ class ModelsViewModelTest {
     fun `engine failures on load carry their error code and values`() {
         file("eins.litertlm")
         status.value = ServerStatus.Running(8080, EngineState())
-        val vm = viewModel(load = { throw EngineException.InsufficientMemory("eins", 2600, 900) })
+        val vm = viewModel(load = { _, _ -> throw EngineException.InsufficientMemory("eins", 2600, 900) })
         vm.load("eins")
         assertEquals(
             ModelsMessage.LoadFailed("eins", EngineError("insufficient_memory", "Not enough free memory for 'eins': 2600 MB needed, 900 MB free", modelId = "eins", requiredMb = 2600, availableMb = 900)),
@@ -242,10 +244,33 @@ class ModelsViewModelTest {
     }
 
     @Test
+    fun `load anyway repeats the load with force and clears the message`() {
+        file("eins.litertlm")
+        status.value = ServerStatus.Running(8080, EngineState())
+        val vm = viewModel(load = { id, force ->
+            loaded += if (force) "$id:force" else id
+            if (!force) throw EngineException.InsufficientMemory(id, 7920, 7475)
+        })
+        vm.load("eins")
+        assertIs<ModelsMessage.LoadFailed>(vm.state.value.message)
+        assertTrue(loadAnywayOffered(vm.state.value.message!!))
+        vm.loadAnyway("eins")
+        assertEquals(listOf("eins", "eins:force"), loaded)
+        assertNull(vm.state.value.message)
+    }
+
+    @Test
+    fun `load anyway is offered only for a lack of memory`() {
+        assertTrue(loadAnywayOffered(ModelsMessage.LoadFailed("x", EngineError("insufficient_memory", "m", modelId = "x", requiredMb = 1, availableMb = 0))))
+        assertFalse(loadAnywayOffered(ModelsMessage.LoadFailed("x", EngineError("model_load_failed", "m", modelId = "x"))))
+        assertFalse(loadAnywayOffered(ModelsMessage.ServerStopped))
+    }
+
+    @Test
     fun `other failures on load keep the raw message`() {
         file("eins.litertlm")
         status.value = ServerStatus.Running(8080, EngineState())
-        val vm = viewModel(load = { throw IllegalStateException("boom") })
+        val vm = viewModel(load = { _, _ -> throw IllegalStateException("boom") })
         vm.load("eins")
         assertEquals(ModelsMessage.LoadFailed("eins", EngineError("load_failed", "boom")), vm.state.value.message)
     }
