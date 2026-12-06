@@ -46,6 +46,11 @@ data class ConversationPlan(
      * conversation stores holds no image bytes; the bytes live as long as this plan (one request).
      */
     val images: Map<String, ImageInput> = emptyMap(),
+    /**
+     * The chat template the conversation uses instead of the model's own; `null` uses the model's. Set to
+     * [chatMlFallbackTemplate] when the engine cannot apply the model's template.
+     */
+    val chatTemplate: String? = null,
 ) {
     /** The same conversation without tools and with a new [seed], used when the engine rejects the tools. */
     fun withoutTools(seed: Int): ConversationPlan =

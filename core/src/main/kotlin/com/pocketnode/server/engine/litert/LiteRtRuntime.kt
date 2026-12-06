@@ -84,7 +84,8 @@ interface LiteRtSession : AutoCloseable {
     /**
      * Opens a conversation with the plan's system instruction, history, tools, sampler and output limit.
      * The plan's last message is not sent; that is [LiteRtConversation.send]'s job.
-     * Throws [ToolsRejectedException] if the engine rejects the plan's tools (only when the plan has tools).
+     * Throws [ToolsRejectedException] if the engine rejects the plan's tools (only when the plan has tools), and
+     * [TemplateRejectedException] if it cannot apply the chat template.
      * [close] also closes conversations that are still open.
      */
     fun openConversation(plan: ConversationPlan): LiteRtConversation
@@ -100,8 +101,9 @@ interface LiteRtConversation : AutoCloseable {
      * [toolChoice] is passed only when not `null`.
      * After the last output [onDone] is called with the tokens read for this message and the tokens generated
      * (`null` if unknown). Cancellation stops the generation in the engine; the conversation stays open,
-     * the caller closes it. Throws [ToolsRejectedException] if the engine rejects the conversation's tools, and the
-     * exceptions of [imageErrorOf] for images the engine cannot use.
+     * the caller closes it. Throws [ToolsRejectedException] if the engine rejects the conversation's tools,
+     * [TemplateRejectedException] if it cannot apply the chat template, and the exceptions of [imageErrorOf] for images
+     * the engine cannot use.
      */
     fun send(
         message: LiteRtMessageSpec,
@@ -200,9 +202,11 @@ private class RealSession(
                     // The client executes tools; the engine must hand the calls back instead of running them.
                     automaticToolCalling = false,
                     maxOutputToken = plan.maxOutputTokens,
+                    chatTemplate = plan.chatTemplate,
                 ),
             )
         } catch (e: LiteRtLmJniException) {
+            if (isTemplateRejectionMessage(e.message)) throw TemplateRejectedException(e.message.orEmpty(), e)
             if (withTools && isToolRejectionMessage(e.message)) throw ToolsRejectedException(e.message.orEmpty(), e)
             imageErrorOf(e.message, e)?.let { throw it }
             throw e
@@ -260,6 +264,7 @@ private class RealConversation(
             runCatching { conversation.cancelProcess() }
             throw e
         } catch (e: LiteRtLmJniException) {
+            if (isTemplateRejectionMessage(e.message)) throw TemplateRejectedException(e.message.orEmpty(), e)
             // 0.20.0 reports inputs that are too long as "Input token ids are too long. Exceeding the maximum number of tokens …".
             if (e.message.orEmpty().contains("too long", ignoreCase = true)) {
                 throw EngineException.ContextLengthExceeded(contextTokens)
@@ -277,6 +282,30 @@ private class RealConversation(
         conversation.close()
     }
 }
+
+/**
+ * The engine could not apply the conversation's chat template. LiteRT-LM's Kotlin API always passes message content
+ * as a list of parts; templates that concatenate `message.content` as a string fail on that (seen with
+ * Qwen2.5-Coder-3B in 0.20.0: "Failed to apply template: invalid operation: tried to use + operator on unsupported
+ * types string and sequence").
+ */
+class TemplateRejectedException(message: String, cause: Throwable) : RuntimeException(message, cause)
+
+/** The marker of LiteRT-LM 0.20.0's template errors, at conversation creation and at send time. */
+internal fun isTemplateRejectionMessage(message: String?): Boolean = message.orEmpty().contains("Failed to apply template")
+
+private val chatMlFallback: String by lazy {
+    val stream = checkNotNull(LiteRtRuntime::class.java.getResourceAsStream("/templates/chatml-fallback.jinja")) {
+        "The ChatML fallback template is missing from the resources"
+    }
+    stream.use { it.readBytes().decodeToString() }
+}
+
+/**
+ * A plain ChatML template (Qwen's format) that reads string content and lists of text parts: used instead of a model's own
+ * template when the engine cannot apply that one. Loaded from the resources once.
+ */
+fun chatMlFallbackTemplate(): String = chatMlFallback
 
 /**
  * A process-global, nullable LiteRT-LM switch such as `ExperimentalFlags.enableYnnpack` (`null` = library default).

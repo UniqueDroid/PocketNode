@@ -90,6 +90,12 @@ class LiteRtLmBackend(
      */
     private var reuseRefused = false
 
+    /**
+     * The engine could not apply the loaded model's chat template: every conversation uses [chatMlFallbackTemplate]
+     * until the next load. Only touched on [dispatcher].
+     */
+    private var templateFallback = false
+
     /** [owner] identifies the request that kept it. */
     private class KeptConversation(val conversation: LiteRtConversation, val content: KeptContent, val owner: Any)
 
@@ -244,6 +250,7 @@ class LiteRtLmBackend(
         val active = session ?: throw IllegalStateException("No model loaded")
         val model = modelId ?: "?"
         var plan = request.toConversationPlan(onWarning = { log.log(ServerLog.Level.WARN, "Model '$model': $it", null) })
+        if (templateFallback) plan = plan.copy(chatTemplate = chatMlFallbackTemplate())
         val reuse = conversationReuse()
         var usage: Usage? = null
         var chunks = 0
@@ -286,8 +293,10 @@ class LiteRtLmBackend(
                 // needs a whole prefill work group of free KV entries (1024 for granite-350m). Nothing went out yet,
                 // so the request reads the full history in a new conversation instead.
                 // An image the engine cannot use is the request's fault, not a refusal to continue.
+                // A template the engine cannot apply is handled by the ChatML fallback below.
                 val imageError = e is EngineException.ImageUnreadable || e is EngineException.ImagesNotSupported
-                if (started.reused && outputs == 0 && e !is CancellationException && e !is ToolsRejectedException && !imageError) {
+                val handledElsewhere = e is ToolsRejectedException || e is TemplateRejectedException || imageError
+                if (started.reused && outputs == 0 && e !is CancellationException && !handledElsewhere) {
                     // It refuses again on later turns: one WARN per load, then every request starts fresh right away.
                     reuseRefused = true
                     log.log(
@@ -302,9 +311,29 @@ class LiteRtLmBackend(
                 throw e
             }
         }
+        // Runs [plan]; if the engine cannot apply the model's chat template before any output, runs it once more with
+        // the ChatML fallback, which the rest of the request (e.g. the retry without tools) and later requests keep.
+        suspend fun runWithTemplateFallback(allowReuse: Boolean, logDecision: Boolean) {
+            try {
+                run(plan, allowReuse, logDecision)
+            } catch (e: TemplateRejectedException) {
+                // Output already sent cannot be taken back; a fallback that fails too is a real error.
+                if (outputs > 0 || plan.chatTemplate != null) throw e
+                templateFallback = true
+                log.log(
+                    ServerLog.Level.WARN,
+                    "Model '$model': its chat template does not work with this runtime; using the built-in ChatML template until it is unloaded",
+                    e.cause,
+                )
+                plan = plan.copy(chatTemplate = chatMlFallbackTemplate())
+                hiddenContent = false
+                // Always a new conversation (the failed attempt's one is closed already); the request was logged.
+                run(plan, allowReuse = false, logDecision = false)
+            }
+        }
         val reason = try {
             try {
-                run(plan, allowReuse = reuse, logDecision = true)
+                runWithTemplateFallback(allowReuse = reuse, logDecision = true)
             } catch (e: ToolsRejectedException) {
                 if (outputs > 0) {
                     // Output already reached the client: a second answer cannot be appended. The answer ends with
@@ -316,7 +345,7 @@ class LiteRtLmBackend(
                     plan = plan.withoutTools(seed = Random.nextInt(1, Int.MAX_VALUE))
                     retriedWithoutTools = true
                     // Always a new conversation (the failed attempt's one is closed already); the request was logged.
-                    run(plan, allowReuse = false, logDecision = false)
+                    runWithTemplateFallback(allowReuse = false, logDecision = false)
                 }
             }
             val produced = usage?.completionTokens ?: chunks
@@ -441,6 +470,7 @@ class LiteRtLmBackend(
         kept = null
         previousNotKept = null
         reuseRefused = false
+        templateFallback = false
         session?.let { runCatching { it.close() } }
         session = null
         modelId = null

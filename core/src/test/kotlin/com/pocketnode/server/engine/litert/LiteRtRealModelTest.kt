@@ -487,3 +487,46 @@ class LiteRtRealModelTest {
         assertTrue(backend.generate(ask(ChatMessage(Role.USER, "Say OK."), maxTokens = 8)).toList().last() is GenerationEvent.Done)
     }
 }
+
+/**
+ * Runs only when `/tmp/models/Qwen2.5_Coder_3B_It.litertlm` exists: a model whose own chat template LiteRT-LM 0.20.0
+ * cannot apply (it concatenates `message.content`, which the Kotlin API always passes as a list of parts). The backend
+ * must answer through the ChatML fallback. A class of its own so that only one engine is loaded at a time.
+ */
+class LiteRtTemplateFallbackRealModelTest {
+    private val path = "/tmp/models/Qwen2.5_Coder_3B_It.litertlm"
+
+    @Test
+    fun `a model whose template the engine cannot apply answers through the ChatML fallback`() = runBlocking<Unit> {
+        assumeTrue(File(path).isFile, "$path not present")
+        val logLines = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val log = ServerLog { level, message, error ->
+            logLines += "$level $message"
+            ServerLog.Stderr.log(level, message, error)
+        }
+        val backend = LiteRtLmBackend(cacheDir = System.getProperty("java.io.tmpdir"), log = log)
+        try {
+            backend.load(ModelFile("qwen", path, File(path).length()), Accelerator.CPU, 4)
+            val events = backend.generate(
+                GenerationRequest(
+                    listOf(
+                        ChatMessage(Role.SYSTEM, "You are a helpful assistant. Answer briefly."),
+                        ChatMessage(Role.USER, "My name is Jan. Please remember it."),
+                        ChatMessage(Role.ASSISTANT, "Nice to meet you, Jan. I will remember your name."),
+                        ChatMessage(Role.USER, "What is my name? Answer with the name only."),
+                    ),
+                    maxTokens = 8,
+                    sampling = Sampling(topK = 1),
+                ),
+            ).toList()
+            val text = events.filterIsInstance<GenerationEvent.Token>().joinToString("") { it.text }
+            println("Fallback answer: $text")
+            assertTrue(events.last() is GenerationEvent.Done)
+            assertTrue(text.isNotBlank())
+            assertTrue("Jan" in text, text)
+            assertTrue(logLines.any { it.startsWith("WARN") && "ChatML" in it }, logLines.toString())
+        } finally {
+            backend.unload()
+        }
+    }
+}

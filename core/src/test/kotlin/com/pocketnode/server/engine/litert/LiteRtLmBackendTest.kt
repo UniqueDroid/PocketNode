@@ -58,6 +58,8 @@ private class FakeRuntime(
     @Volatile var failContinuedSend: Throwable? = null,
     /** Thrown by every send before any output (e.g. an engine error about images). */
     @Volatile var failBeforeOutput: Throwable? = null,
+    /** Sends to conversations whose plan matches throw [TemplateRejectedException] before any output. */
+    @Volatile var rejectTemplate: (ConversationPlan) -> Boolean = { false },
     /** Every reply carries channel content (reasoning) before its text, like a template that thinks by default. */
     @Volatile var channelContent: Boolean = false,
     /** Loads with any engine option fail (a stale profile, an option the model no longer supports). */
@@ -187,6 +189,9 @@ private class FakeConversation(val session: FakeSession, val plan: ConversationP
         toolChoices += toolChoice
         if (sent.size > 1) runtime.failContinuedSend?.let { throw it }
         runtime.failBeforeOutput?.let { throw it }
+        if (runtime.rejectTemplate(plan)) {
+            throw TemplateRejectedException("Failed to apply template: string and sequence", IllegalStateException("native template"))
+        }
         val reject = plan.tools.isNotEmpty() && session.rejected < runtime.rejectTools
         if (reject && !runtime.rejectAfterText) {
             session.rejected++
@@ -899,6 +904,95 @@ class LiteRtLmBackendTest {
         assertEquals(2, plans.size)
         assertTrue(plans[0].sampler.seed != plans[1].sampler.seed, "seeds: ${plans.map { it.sampler.seed }}")
         assertEquals(plans[0].sampler.copy(seed = plans[1].sampler.seed), plans[1].sampler)
+    }
+
+    @Test
+    fun `template rejection retries once with the ChatML fallback and warns`() = runTest {
+        val runtime = FakeRuntime(rejectTemplate = { it.chatTemplate == null })
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        logs.clear()
+        val events = backend.generate(request).toList()
+        assertEquals(listOf(Token("Hal"), Token("lo"), Done(FinishReason.STOP, Usage(7, 2))), events)
+        val session = runtime.sessions.single()
+        assertEquals(listOf(null, chatMlFallbackTemplate()), session.plans.map { it.chatTemplate })
+        assertEquals(session.plans[0].copy(chatTemplate = null), session.plans[1].copy(chatTemplate = null))
+        // The failed attempt's conversation is closed; only the answering one is alive (kept).
+        assertTrue(session.conversations[0].closed)
+        assertEquals(listOf(session.conversations[1]), session.alive)
+        val warnings = logs.filter { it.first == ServerLog.Level.WARN }.map { it.second }
+        assertEquals(
+            listOf("Model 'gemma': its chat template does not work with this runtime; using the built-in ChatML template until it is unloaded"),
+            warnings,
+        )
+    }
+
+    @Test
+    fun `the ChatML fallback is kept for later requests without another warning`() = runTest {
+        val runtime = FakeRuntime(rejectTemplate = { it.chatTemplate == null })
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        backend.generate(request).toList()
+        logs.clear()
+        val events = backend.generate(GenerationRequest(listOf(ChatMessage(Role.USER, "Another question")))).toList()
+        assertEquals(listOf(Token("Hal"), Token("lo"), Done(FinishReason.STOP, Usage(7, 2))), events)
+        val plans = runtime.sessions.single().plans
+        assertEquals(3, plans.size)
+        assertEquals(chatMlFallbackTemplate(), plans[2].chatTemplate)
+        assertEquals(0, logs.count { it.first == ServerLog.Level.WARN })
+    }
+
+    @Test
+    fun `a failing ChatML fallback surfaces as internal_error without a third attempt`() = runTest {
+        val runtime = FakeRuntime(rejectTemplate = { true })
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        val error = assertFailsWith<TemplateRejectedException> { backend.generate(request).toList() }
+        assertEquals("internal_error", error.toApiError().code)
+        val session = runtime.sessions.single()
+        assertEquals(listOf(null, chatMlFallbackTemplate()), session.plans.map { it.chatTemplate })
+        assertEquals(emptyList(), session.alive)
+    }
+
+    @Test
+    fun `a template rejection after output was streamed is not retried`() = runTest {
+        val runtime = FakeRuntime(failSend = TemplateRejectedException("Failed to apply template: late", IllegalStateException("native")))
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        logs.clear()
+        assertFailsWith<TemplateRejectedException> { backend.generate(request).toList() }
+        assertEquals(listOf<String?>(null), runtime.sessions.single().plans.map { it.chatTemplate })
+        assertEquals(0, logs.count { it.first == ServerLog.Level.WARN })
+    }
+
+    @Test
+    fun `a new load forgets the ChatML fallback`() = runTest {
+        val runtime = FakeRuntime(rejectTemplate = { it.chatTemplate == null })
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        backend.generate(request).toList()
+        backend.unload()
+        backend.load(model, Accelerator.GPU, 4)
+        backend.generate(request).toList()
+        // A load without an unload before it forgets it as well.
+        backend.load(model, Accelerator.GPU, 4)
+        backend.generate(request).toList()
+        runtime.sessions.forEach { assertEquals(listOf(null, chatMlFallbackTemplate()), it.plans.map { p -> p.chatTemplate }) }
+        assertEquals(3, logs.count { it.first == ServerLog.Level.WARN && "ChatML" in it.second })
+    }
+
+    @Test
+    fun `tools rejected after the template fallback are retried with the fallback`() = runTest {
+        val runtime = FakeRuntime(rejectTools = 1, rejectTemplate = { it.chatTemplate == null })
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        logs.clear()
+        val events = backend.generate(toolRequest).toList()
+        assertEquals(listOf(Token("Hal"), Token("lo"), Done(FinishReason.STOP, Usage(7, 2))), events)
+        val plans = runtime.sessions.single().plans
+        assertEquals(listOf(null, chatMlFallbackTemplate(), chatMlFallbackTemplate()), plans.map { it.chatTemplate })
+        assertEquals(listOf(toolRequest.tools, toolRequest.tools, emptyList()), plans.map { it.tools })
+        assertEquals(2, logs.count { it.first == ServerLog.Level.WARN })
     }
 
     @Test
