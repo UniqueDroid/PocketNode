@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Larger context for models that allow it, a working Qwen2.5-Coder, and an error code plus root cause for every failed request.
+**Goal:** Larger context for models that allow it, a working Qwen2.5-Coder, an error code plus root cause for every failed request, and a memory check that does not block models that fit.
 
 **Architecture:** A new setting `context_tokens` flows from the app's DataStore (and the web admin) into `LiteRtLmBackend` as a lambda read at load time; `RealLiteRtRuntime.open` passes it as `EngineConfig.maxNumTokens` only for dynamic-context files and steps down on failure. A template failure on send becomes a typed exception that the backend answers by reopening the conversation with a built-in ChatML template. The chat handler records an error code in `RequestRecord` and writes exactly one log line per failed request.
 
@@ -28,6 +28,7 @@
 - A model whose engine fails on GPU at 8192 but works at 4096: it must load on GPU at 4096 (step-down before the next tier), not fall to CPU.
 - Template fallback with a reused conversation and with tools in the request: the retry must not loop and must not send twice to the client.
 - Settings saved from an old app version (no `context_tokens` key) read as 8192; a value outside the list (e.g. 12000 via API) is rejected with 400 `invalid_request_error`.
+- A forced load that really runs out of memory: the error is shown with its cause, nothing is recorded as a measurement, the app stays alive.
 - Cause chain in log details: repeated identical messages appear once; a chain of depth > 8 does not hang.
 
 ---
@@ -135,12 +136,44 @@ The template must render string content and lists of `{type: "text", text}` part
 - [ ] **Step 4: Run** the tests (stop Gradle/Kotlin daemons before the real-model test) → PASS.
 - [ ] **Step 5: Commit** `fix: fall back to a ChatML template when a model's own template fails`.
 
-### Task 5: Docs and device test
+### Task 5: Load anyway and measured memory per model
+
+**Files:**
+- Create: `core/src/main/kotlin/com/pocketnode/server/engine/MemoryMeasurements.kt`
+- Modify: `core/src/main/kotlin/com/pocketnode/server/engine/EngineManager.kt` (`load`, `loadLocked`, `checkMemory`, `requiredFor`)
+- Modify: `core/src/main/kotlin/com/pocketnode/server/admin/AdminBackend.kt`, `AdminRoutes.kt` (`POST /models/{id}/load`), `DevAdminBackend.kt`
+- Modify: `app/src/main/java/com/pocketnode/server/admin/AppAdminBackend.kt`, `PocketNodeApp.kt`, the model list UI and its ViewModel, `ui/EngineErrorTexts.kt`, strings (de/en)
+- Create: `app/src/main/java/com/pocketnode/server/settings/MemoryMeasurementStore.kt` (DataStore, key `measured_memory`)
+- Modify: web `js/pages/models.js` (or the page that loads models), `js/i18n.js`
+- Test: `EngineManagerTest.kt`, `MemoryMeasurementsTest.kt`, the admin routes test, an app store test
+
+**Interfaces:**
+- Produces: `interface MemoryMeasurements { fun factorFor(key: MeasurementKey): Double?; fun record(key: MeasurementKey, factor: Double) }`, `data class MeasurementKey(val modelId: String, val sizeBytes: Long, val contextTokens: Int)`, `class InMemoryMeasurements : MemoryMeasurements` (default for core and tests).
+- Produces: `EngineManager.load(modelId: String, skipMemoryCheck: Boolean = false)`; `AdminBackend.load(modelId: String, force: Boolean = false)`; route body `{"force": true}` (empty body = false).
+- Consumes: `memoryFactor(growthBytes, sizeBytes)` from `profile/OptimizationRules.kt` (clamps to the allowed range); `LoadedModel.contextTokens`.
+
+Factor precedence in `requiredFor`: profile factor → measured factor → `DEFAULT_MEMORY_FACTOR`. Growth after a successful load = max(drop of `availableMemoryBytes`, growth of `processMemoryBytes`) between just before `backend.load` and just after; skip recording when neither value is known. GPU memory does not always show in the process RSS, hence the system-wide drop.
+
+- [ ] **Step 1: Write failing tests.**
+  - `skipMemoryCheckLoadsDespiteShortage`: free 7.3 GB, file 6.03 GB, no profile → `load(id)` throws `InsufficientMemory`; `load(id, skipMemoryCheck = true)` loads; one WARN containing `memory check skipped`.
+  - `successfulLoadRecordsMeasuredFactor`: available drops by 4.8 GB during a load of a 6.03 GB file → `record(key, memoryFactor(4.8 GB, 6.03 GB))`.
+  - `measuredFactorIsUsedNextTime`: with that record, `load(id)` with 7.3 GB free passes the check.
+  - `profileFactorWinsOverMeasured`.
+  - `differentContextIsDifferentKey`: a record at 8192 does not apply at 32768.
+  - Admin route: `POST /models/x/load` with `{"force":true}` calls `load("x", true)`; `/v1/chat/completions` auto-switch never skips.
+  - App store: round-trip of two keys; unreadable data reads as empty.
+- [ ] **Step 2: Run** → FAIL.
+- [ ] **Step 3: Implement core** as above; `/v1` paths keep `skipMemoryCheck = false`.
+- [ ] **Step 4: Implement app + web.** Where a load fails with `insufficient_memory`, the message shows needed and free MB (de: „Nicht genug freier Speicher für „%1$s“: %2$d MB nötig, %3$d MB frei“, existing string) and a button de „Trotzdem laden“ / en "Load anyway" that repeats the load with force. A short line under it: de „Kann fehlschlagen, wenn der Speicher wirklich nicht reicht.“ / en "May fail if memory really runs out."
+- [ ] **Step 5: Run** the new tests and the full check → PASS, lint 0/4.
+- [ ] **Step 6: Commit** `feat: load anyway and remember measured memory per model`.
+
+### Task 6: Docs and device test
 
 **Files:**
 - Create: `docs/geraetetest-kontext.md` (German, numbered steps)
 - Modify: `README.md` (settings list: context size; known limits: fixed-context models)
 
-- [ ] **Step 1:** Device test covers: default 8192 shown after loading Gemma-4-E2B; switch to 16384, reload, overview shows 16384; DeepSeek-1.5B (`ekv4096`) shows "4096 · fest im Modell"; long Open WebUI chat no longer fails at 4096 with Qwen3.5-4B (if its file is dynamic); Qwen2.5-Coder-3B answers, log shows the template WARN once; a provoked error (context too long at 4096) shows `Fehler · context_length_exceeded` in the table and one WARN in the log; Gemma-4-E4B failure shows the CPU cause in the log detail.
+- [ ] **Step 1:** Device test covers: default 8192 shown after loading Gemma-4-E2B; switch to 16384, reload, overview shows 16384; DeepSeek-1.5B (`ekv4096`) shows "4096 · fest im Modell"; long Open WebUI chat no longer fails at 4096 with Qwen3.5-4B (if its file is dynamic); Qwen2.5-Coder-3B answers, log shows the template WARN once; the 9B/8B with too little free memory shows both numbers and „Trotzdem laden“, loads with it, and loads without the button the next time; a provoked error (context too long at 4096) shows `Fehler · context_length_exceeded` in the table and one WARN in the log; Gemma-4-E4B failure shows the CPU cause in the log detail.
 - [ ] **Step 2:** Full check passes.
 - [ ] **Step 3: Commit** `docs: device test for context size and diagnostics`.

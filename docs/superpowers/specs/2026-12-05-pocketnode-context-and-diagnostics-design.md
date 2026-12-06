@@ -23,6 +23,11 @@ Jan's stage 10 device test in Open WebUI showed four problems:
 4. **Load failures without the real cause.** The log line keeps only the outer exception
    ("Model 'gemma-4-E4B-it' could not be loaded"); why the last tier (CPU) failed is lost.
 
+5. **Memory check too strict.** Jan cannot load `Qwen3.5-9B_mixed_int4_gpu_composite_v0200` (6.03 GB) with 7.3–7.4 GB
+   free, and `qwen3_8b_mixed_int4` mostly fails the same way. The refusal comes from PocketNode's own pre-check
+   (file size × 1.2 + 512 MiB ≈ 7.75 GB), not from Android. Measured factors exist only for models the optimizer ran.
+   Android's "available" memory also excludes background apps it would end for a foreground service.
+
 ## Goals
 
 - A setting **"Kontextgröße" / "Context size"**: 4096, 8192, 16384 or 32768 tokens; default **8192**.
@@ -42,12 +47,21 @@ Jan's stage 10 device test in Open WebUI showed four problems:
 - **Log details carry the cause chain**: the detail of a log entry lists each distinct message in the cause chain, not
   only the outer one.
 
+- **"Load anyway" / „Trotzdem laden“** (added 2026-12-06, approved by Jan): when a load is refused with
+  `insufficient_memory`, the app and the web admin offer a button that loads once without the memory pre-check and
+  writes a WARN line. Requests through `/v1` never skip the check.
+- **Remember measured memory per model** (added 2026-12-06): after every successful load PocketNode measures how much
+  memory the model really took and stores it per model file (id, size and context size). Later checks for that model
+  use the measured value instead of the default factor; the optimizer's measured factor still wins when a profile has one.
+- **The refusal always names both numbers** (needed and free, in MB) wherever it is shown.
+
 ## Non-goals
 
 - Per-model context sizes (Jan chose one setting for all).
 - Making fixed-context files larger (impossible without re-exporting the model).
 - Automatically trimming long histories.
 - Reloading the model automatically when the setting changes.
+- A "free RAM" button: Android does not let an app end other apps, and PocketNode already frees its own memory on unload.
 
 ## Approaches considered
 
