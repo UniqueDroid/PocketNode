@@ -8,6 +8,7 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
@@ -110,5 +111,15 @@ class RequestLogTest {
         )
         assertEquals("web_chat", json.getValue("caller").jsonPrimitive.content)
         assertNotNull(json["time_millis"])
+    }
+
+    @Test
+    fun `error code is sent as error_code and left out when null`() {
+        val failed = ApiJson.parseToJsonElement(
+            ApiJson.encodeToString(record("chatcmpl-2", outcome = "error").copy(errorCode = "context_length_exceeded")),
+        ).jsonObject
+        assertEquals("context_length_exceeded", failed.getValue("error_code").jsonPrimitive.content)
+        val ok = ApiJson.parseToJsonElement(ApiJson.encodeToString(record("chatcmpl-3"))).jsonObject
+        assertFalse("error_code" in ok.keys)
     }
 }

@@ -170,7 +170,7 @@ export function mount(root, ctx) {
           }, tokens == null ? '–' : fmtNumber(tokens)),
           el('td', { class: 'num' }, fmtSeconds(r.duration_ms)),
           el('td', null,
-            badge(outcomeText(r.outcome), r.outcome === 'ok' ? 'ok' : r.outcome === 'cancelled' ? 'muted' : 'danger'),
+            badge(outcomeText(r.outcome) + (r.error_code ? ' · ' + r.error_code : ''), r.outcome === 'ok' ? 'ok' : r.outcome === 'cancelled' ? 'muted' : 'danger'),
             r.reused_tokens > 0 ? el('span', { class: 'muted tiny after-badge' }, t('overview.reused')) : null));
       }))));
   }
