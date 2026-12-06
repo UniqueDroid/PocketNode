@@ -300,12 +300,15 @@ class EngineManager(
     }
 
     /**
-     * Memory requirement. The factor is the device profile's, else the one measured on an earlier load of this file
-     * at the context size the load asks for, else [DEFAULT_MEMORY_FACTOR].
+     * Memory requirement. The factor is the profile's measurement of this model, else the one measured on an earlier
+     * load of this file at the context size the load asks for, else the profile's device default (or the factor of an
+     * accelerator setting), else [DEFAULT_MEMORY_FACTOR]. A device default is not a measurement of this model, so it
+     * does not hide what this model was seen to need.
      */
     private fun requiredFor(file: ModelFile, choice: EngineChoice? = choiceFor(file)): Long {
+        val ownProfileFactor = choice?.takeIf { it.measuredForModel }?.memoryFactor
         val measured = { requestedContext()?.let { measurements.factorFor(MeasurementKey(file.id, file.sizeBytes, it)) } }
-        return requiredMemoryBytes(file, choice?.memoryFactor ?: measured() ?: DEFAULT_MEMORY_FACTOR)
+        return requiredMemoryBytes(file, ownProfileFactor ?: measured() ?: choice?.memoryFactor ?: DEFAULT_MEMORY_FACTOR)
     }
 
     private fun requestedContext(): Int? = runCatching(contextTokens).getOrNull()

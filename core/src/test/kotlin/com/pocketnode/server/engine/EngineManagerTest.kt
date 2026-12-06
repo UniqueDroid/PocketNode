@@ -694,12 +694,37 @@ class EngineManagerTest {
     }
 
     @Test
-    fun `the profile factor wins over a measured one`() = runTest {
+    fun `the model's own profile measurement wins over a remembered factor`() = runTest {
         val measurements = InMemoryMeasurements()
         measurements.record(MeasurementKey("qwen", qwenSize, 16384), 1.0)
         val manager = EngineManager(
             FakeBackend(), qwenCatalog, availableMemoryBytes = { (7.3 * gib).toLong() },
             measurements = measurements, contextTokens = { 16384 },
+            choiceFor = { EngineChoice(Accelerator.GPU, 4, 1.5, measuredForModel = true) },
+        )
+        val error = assertFailsWith<EngineException.InsufficientMemory> { manager.load("qwen") }
+        assertEquals(((qwenSize * 1.5).toLong() + 512 * mib) / mib, error.requiredMb)
+    }
+
+    @Test
+    fun `a remembered factor wins over a device default or an accelerator setting`() = runTest {
+        // The profile's device default (or the GPU/CPU setting) is not a measurement of this model.
+        val measurements = InMemoryMeasurements()
+        measurements.record(MeasurementKey("qwen", qwenSize, 16384), 1.0)
+        val manager = EngineManager(
+            FakeBackend(), qwenCatalog, availableMemoryBytes = { (7.3 * gib).toLong() },
+            measurements = measurements, contextTokens = { 16384 },
+            choiceFor = { EngineChoice(Accelerator.GPU, 4, 1.5) },
+        )
+        manager.load("qwen")
+        assertEquals("qwen", manager.state.value.loaded?.id)
+    }
+
+    @Test
+    fun `without a remembered factor the device default still applies`() = runTest {
+        val manager = EngineManager(
+            FakeBackend(), qwenCatalog, availableMemoryBytes = { (7.3 * gib).toLong() },
+            measurements = InMemoryMeasurements(), contextTokens = { 16384 },
             choiceFor = { EngineChoice(Accelerator.GPU, 4, 1.5) },
         )
         val error = assertFailsWith<EngineException.InsufficientMemory> { manager.load("qwen") }

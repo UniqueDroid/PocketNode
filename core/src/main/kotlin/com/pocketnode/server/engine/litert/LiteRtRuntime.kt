@@ -163,8 +163,7 @@ object RealLiteRtRuntime : LiteRtRuntime {
             runCatching { engine.close() }
             throw e
         }
-        val context = if (maxTokens != null && modelContext > 0) minOf(maxTokens, modelContext) else maxTokens ?: modelContext
-        return RealSession(engine, context, contextFixed = maxTokens == null, log)
+        return RealSession(engine, sessionContext(maxTokens, modelContext), contextFixed = maxTokens == null, log)
     }
 
     override fun hasVision(modelPath: String): Boolean = ModelInfo.from(modelPath).use { it.inputModalities().vision }
@@ -172,6 +171,14 @@ object RealLiteRtRuntime : LiteRtRuntime {
     override fun isDynamicContext(modelPath: String): Boolean =
         runCatching { ModelInfo.from(modelPath).use { it.isDynamicContext() } }.getOrDefault(false)
 }
+
+/**
+ * The context size a session reports. [maxTokens] is the size the engine was created with (dynamic models only, `null`
+ * for a model with a fixed size); [modelContext] is what the file states, 0 if unknown. A requested size is the size in
+ * use: for a dynamic model the file states only its default (4096 for gemma-4-E2B-it), and an engine that cannot
+ * provide the requested size fails to start instead (the backend then steps down).
+ */
+internal fun sessionContext(maxTokens: Int?, modelContext: Int): Int = maxTokens ?: modelContext
 
 /**
  * At most this many images per request (the API's limit, history included). A kept conversation only ever continues a

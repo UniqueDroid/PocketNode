@@ -172,6 +172,19 @@ class ProfileCoordinatorTest {
     }
 
     @Test
+    fun `a forced accelerator keeps whether the factor was measured for the model`() {
+        val measured = ModelMeasurement("gemma.litertlm", 1000, "2026-11-01", "0.20.0", EngineChoice(Accelerator.CPU, 6, 1.5), emptyList())
+        val profile = bundledProfile(EngineChoice(Accelerator.GPU, 4, 1.2)).copy(
+            tasks = mapOf(TASK_CHAT to TaskProfile(EngineChoice(Accelerator.GPU, 4, 1.2), listOf(measured))),
+        )
+        val coordinator = coordinator(store(listOf(profile)))
+        AcceleratorPreference.entries.forEach { assertTrue(coordinator.choiceFor(model, it)!!.measuredForModel, it.name) }
+        // Another model only gets the device default: not measured for it, whatever the setting.
+        val other = ModelFile("other", "/models/other.litertlm", 5)
+        AcceleratorPreference.entries.forEach { assertFalse(coordinator.choiceFor(other, it)!!.measuredForModel, it.name) }
+    }
+
+    @Test
     fun `a measured choice applies its options, a forced other accelerator drops them`() {
         val withOptions = EngineChoice(Accelerator.CPU, 6, 1.5, speculativeDecoding = true, ynnpack = true)
         val measured = ModelMeasurement("gemma.litertlm", 1000, "2026-11-01", "0.20.0", withOptions, emptyList())
@@ -179,10 +192,11 @@ class ProfileCoordinatorTest {
             tasks = mapOf(TASK_CHAT to TaskProfile(EngineChoice(Accelerator.GPU, 4, 1.2), listOf(measured))),
         )
         val coordinator = coordinator(store(listOf(profile)))
-        assertEquals(withOptions, coordinator.choiceFor(model, AcceleratorPreference.AUTO))
+        val served = withOptions.copy(measuredForModel = true)
+        assertEquals(served, coordinator.choiceFor(model, AcceleratorPreference.AUTO))
         // Forcing the accelerator the options were measured on keeps them; another one was never measured with them.
-        assertEquals(withOptions, coordinator.choiceFor(model, AcceleratorPreference.CPU))
-        assertEquals(EngineChoice(Accelerator.GPU, 6, 1.5), coordinator.choiceFor(model, AcceleratorPreference.GPU))
+        assertEquals(served, coordinator.choiceFor(model, AcceleratorPreference.CPU))
+        assertEquals(EngineChoice(Accelerator.GPU, 6, 1.5, measuredForModel = true), coordinator.choiceFor(model, AcceleratorPreference.GPU))
     }
 
     @Test
@@ -214,7 +228,8 @@ class ProfileCoordinatorTest {
         val profile = bundledProfile(EngineChoice(Accelerator.GPU, 4, 1.2), litertlm = profileLitertlm).copy(
             tasks = mapOf(TASK_CHAT to TaskProfile(EngineChoice(Accelerator.GPU, 4, 1.2), listOf(measured))),
         )
-        return profile to withOptions
+        // As served: the model's own measurement.
+        return profile to withOptions.copy(measuredForModel = true)
     }
 
     @Test

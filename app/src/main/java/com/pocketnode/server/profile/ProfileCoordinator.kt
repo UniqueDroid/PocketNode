@@ -145,6 +145,8 @@ class ProfileCoordinator(
             accelerator,
             choice?.cpuThreads ?: recommendedThreads(),
             choice?.memoryFactor ?: DEFAULT_MEMORY_FACTOR,
+            // The model's own measured factor stays its own on another accelerator.
+            measuredForModel = choice?.measuredForModel == true,
         ).withOptions(choice?.takeIf { it.accelerator == accelerator }?.options ?: EngineOptions())
     }
 

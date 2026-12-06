@@ -28,7 +28,7 @@ fun chooseProfile(
         val taskProfile = profile.tasks[task] ?: return null
         val measured = taskProfile.models.firstOrNull { it.modelName == modelName && it.sizeBytes == sizeBytes }
         // The default is for other models: engine options depend on the model, so it applies without them.
-        return measured?.choice ?: taskProfile.default?.withOptions(EngineOptions())
+        return measured?.choice?.copy(measuredForModel = true) ?: taskProfile.default?.withOptions(EngineOptions())
     }
 
     local?.takeIf { isOwnProfile(it.device, identity) }?.let { p -> pick(p)?.let { return ActiveChoice(it, ProfileSource.MEASURED, p) } }

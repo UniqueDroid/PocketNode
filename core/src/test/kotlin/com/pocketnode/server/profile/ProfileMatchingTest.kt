@@ -29,8 +29,18 @@ class ProfileMatchingTest {
         val local = profile(pixel, localDefault, listOf(measurement("m.litertlm", 100, localModel)))
         val r = chooseProfile(pixel, local, emptyList(), "m.litertlm", 100)
         assertEquals(ProfileSource.MEASURED, r.source)
-        assertEquals(localModel, r.choice)
+        assertEquals(localModel.copy(measuredForModel = true), r.choice)
         assertEquals(local, r.profile)
+    }
+
+    @Test
+    fun `only the model's own measurement is marked as measured for it`() {
+        val local = profile(pixel, localDefault, listOf(measurement("m.litertlm", 100, localModel)))
+        assertTrue(chooseProfile(pixel, local, emptyList(), "m.litertlm", 100).choice!!.measuredForModel)
+        assertFalse(chooseProfile(pixel, local, emptyList(), "other.litertlm", 5).choice!!.measuredForModel)
+        val bundled = profile(pixelSameSoc, bundledChoice, listOf(measurement("m.litertlm", 100, localModel)))
+        assertTrue(chooseProfile(pixel, null, listOf(bundled), "m.litertlm", 100).choice!!.measuredForModel)
+        assertFalse(chooseProfile(pixel, null, listOf(bundled), "other.litertlm", 5).choice!!.measuredForModel)
     }
 
     @Test
@@ -47,7 +57,7 @@ class ProfileMatchingTest {
         // Options depend on the model (speculative decoding needs a drafter): a default never carries them to another model.
         val default = EngineChoice(Accelerator.GPU, 4, 1.5, speculativeDecoding = true)
         val local = profile(pixel, default, listOf(measurement("m.litertlm", 100, measured)))
-        assertEquals(measured, chooseProfile(pixel, local, emptyList(), "m.litertlm", 100).choice)
+        assertEquals(measured.copy(measuredForModel = true), chooseProfile(pixel, local, emptyList(), "m.litertlm", 100).choice)
         assertEquals(EngineChoice(Accelerator.GPU, 4, 1.5), chooseProfile(pixel, local, emptyList(), "other.litertlm", 5).choice)
         val bundled = profile(pixelSameSoc, default)
         assertEquals(EngineChoice(Accelerator.GPU, 4, 1.5), chooseProfile(pixel, null, listOf(bundled), "other.litertlm", 5).choice)

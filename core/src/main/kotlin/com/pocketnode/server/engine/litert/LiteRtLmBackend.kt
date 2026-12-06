@@ -478,7 +478,6 @@ class LiteRtLmBackend(
     }
 }
 
-/** " with speculative decoding, YNNPACK" for the load log line, empty without options. */
 /** The context in use for the "loaded" line; empty when the session does not know it. */
 private fun contextText(session: LiteRtSession): String = when {
     session.contextTokens <= 0 -> ""
@@ -486,6 +485,7 @@ private fun contextText(session: LiteRtSession): String = when {
     else -> " with a context of ${session.contextTokens} tokens"
 }
 
+/** " with speculative decoding, YNNPACK" for the load log line, empty without options. */
 private fun optionsText(options: EngineOptions): String {
     val names = listOfNotNull("speculative decoding".takeIf { options.speculativeDecoding }, "YNNPACK".takeIf { options.ynnpack })
     return if (names.isEmpty()) "" else " with ${names.joinToString(", ")}"
