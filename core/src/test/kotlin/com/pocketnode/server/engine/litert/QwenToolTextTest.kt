@@ -36,14 +36,6 @@ class QwenToolTextTest {
     }
 
     @Test
-    fun `recognises Qwen3_5 files by name`() {
-        assertTrue(isQwen35("/models/Qwen3.5-2B_int8_gpu_composite_v0200.litertlm"))
-        assertTrue(isQwen35("/models/qwen3.5-0.8b.litertlm"))
-        assertFalse(isQwen35("/Qwen3.5/gemma-4-E2B-it.litertlm"))
-        assertFalse(isQwen35("/models/Qwen3-4B.litertlm"))
-    }
-
-    @Test
     fun `the system message is what Qwen's own template writes`() {
         val expected = checkNotNull(javaClass.getResourceAsStream("/qwen35-tool-system.txt")).use { it.readBytes().decodeToString() }
         val changed = plan().withToolText()

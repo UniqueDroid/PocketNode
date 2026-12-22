@@ -991,4 +991,20 @@ class EngineManagerTest {
         assertFailsWith<EngineException.ImagesNotSupported> { manager.generate("m1", imageRequest).toList() }
         assertEquals(1, fake.generateCalls)
     }
+
+    @Test
+    fun `a smaller context found at run time shows in the state and is never raised`() = runTest {
+        val fake = FakeBackend()
+        var limit = 2048
+        val backend = object : InferenceBackend by fake {
+            override fun generate(request: GenerationRequest) =
+                kotlinx.coroutines.flow.flow<GenerationEvent> { throw EngineException.ContextLengthExceeded(limit) }
+        }
+        val manager = EngineManager(backend, catalog)
+        assertFailsWith<EngineException.ContextLengthExceeded> { manager.generate("m1", request).toList() }
+        assertEquals(2048, manager.state.value.loaded?.contextTokens)
+        limit = 8192
+        assertFailsWith<EngineException.ContextLengthExceeded> { manager.generate("m1", request).toList() }
+        assertEquals(2048, manager.state.value.loaded?.contextTokens)
+    }
 }

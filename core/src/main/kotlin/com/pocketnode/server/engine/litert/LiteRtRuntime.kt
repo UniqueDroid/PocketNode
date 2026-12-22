@@ -290,7 +290,9 @@ private class RealConversation(
             if (isTemplateRejectionMessage(e.message)) throw TemplateRejectedException(e.message.orEmpty(), e)
             // 0.20.0 reports inputs that are too long as "Input token ids are too long. Exceeding the maximum number of tokens …".
             if (e.message.orEmpty().contains("too long", ignoreCase = true)) {
-                throw EngineException.ContextLengthExceeded(contextTokens)
+                // The engine's own number can be smaller than the size it accepted at the start.
+                val limit = listOfNotNull(contextTokens.takeIf { it > 0 }, engineContextLimit(e.message)).minOrNull()
+                throw EngineException.ContextLengthExceeded(limit ?: contextTokens)
             }
             if (withTools && isToolRejectionMessage(e.message)) throw ToolsRejectedException(e.message.orEmpty(), e)
             imageErrorOf(e.message, e)?.let { throw it }

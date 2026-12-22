@@ -14,7 +14,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
-import java.io.File
 
 /*
  * Tool calling for Qwen3.5 as plain text. The Qwen3.5 files for LiteRT-LM have a chat template that ignores tools, and
@@ -22,9 +21,6 @@ import java.io.File
  * part of Qwen's original template into the system message itself and reads the calls from the answer. The engine sees
  * an ordinary chat without tools.
  */
-
-/** Whether the model file is a Qwen3.5 (files are named like `Qwen3.5-2B_int8_….litertlm`). */
-fun isQwen35(path: String): Boolean = File(path).name.startsWith("Qwen3.5", ignoreCase = true)
 
 private const val CALL_START = "<tool_call>"
 private const val CALL_END = "</tool_call>"

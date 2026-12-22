@@ -1600,4 +1600,42 @@ class LiteRtLmBackendTest {
         assertEquals(listOf(Token(broken), Done(FinishReason.STOP, Usage(7, 2))), backend.generate(toolRequest).toList())
         assertTrue(logs.any { it.first == ServerLog.Level.WARN && "passed on as text" in it.second })
     }
+
+    // --- True context size ---
+
+    @Test
+    fun `Qwen3_5 is loaded with its real context whatever the setting says`() = runTest {
+        val runtime = FakeRuntime(dynamicContext = true)
+        val loaded = backend(runtime, StandardTestDispatcher(testScheduler), context = { 16384 }).load(qwen, Accelerator.GPU, 4)
+        assertEquals(listOf<Int?>(4096), runtime.openedContext.toList())
+        assertEquals(4096, loaded.contextTokens)
+        assertTrue(loaded.contextFixed)
+        assertTrue(logs.any { it.second.endsWith("with a fixed context of 4096 tokens") }, logs.toString())
+    }
+
+    @Test
+    fun `a smaller limit reported by the engine counts for reuse from then on`() = runTest {
+        val runtime = FakeRuntime(dynamicContext = true)
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        runtime.failBeforeOutput = EngineException.ContextLengthExceeded(20)
+        assertFailsWith<EngineException.ContextLengthExceeded> { backend.generate(GenerationRequest(listOf(user("long")))).toList() }
+        runtime.failBeforeOutput = null
+        backend.generate(firstTurn).toList()
+        backend.generate(secondTurn).toList()
+        assertEquals("Conversation started fresh (context full: 9 kept + ~18 new + 0 max output tokens > 20 context tokens)", infos().last())
+    }
+
+    @Test
+    fun `a full kept conversation starts fresh and reuse stays on`() = runTest {
+        val runtime = FakeRuntime(failContinuedSend = EngineException.ContextLengthExceeded(1280))
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        backend.generate(firstTurn).toList()
+        backend.generate(secondTurn).toList()
+        assertEquals("Conversation started fresh (context full)", infos().last())
+        runtime.failContinuedSend = null
+        backend.generate(thirdTurn).toList()
+        assertEquals("Conversation reused: 9 history tokens not read again", infos().last())
+    }
 }

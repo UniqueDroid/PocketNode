@@ -99,6 +99,9 @@ class LiteRtLmBackend(
     /** Path of the loaded model file. Only touched on [dispatcher]. */
     private var modelPath: String? = null
 
+    /** Context size in use, 0 if unknown. Lowered when the engine turns out to take less. Only touched on [dispatcher]. */
+    private var contextLimit = 0
+
     /** Cached per load by [toolsAsText]. Only touched on [dispatcher]. */
     private var toolsAsText: Boolean? = null
 
@@ -215,7 +218,8 @@ class LiteRtLmBackend(
             else -> listOf(Accelerator.GPU, Accelerator.CPU)
         }
         val vision = capabilities(model).vision
-        val requested = if (runtime.isDynamicContext(model.path)) contextTokens() else null
+        val knownLimit = knownContextLimit(model.path)
+        val requested = if (runtime.isDynamicContext(model.path)) minOf(contextTokens(), knownLimit ?: Int.MAX_VALUE) else null
         var lastError: Throwable? = null
         for (accelerator in order) {
             try {
@@ -223,10 +227,12 @@ class LiteRtLmBackend(
                 session = opened
                 modelId = model.id
                 modelPath = model.path
+                contextLimit = opened.contextTokens
+                val contextFixed = opened.contextFixed || knownLimit != null
                 sessionVision = readsImages
                 val visionText = if (readsImages) " with image support" else ""
-                log.log(ServerLog.Level.INFO, "Model '${model.id}' loaded on $accelerator${optionsText(options)}$visionText${contextText(opened)}", null)
-                return LoadedModel(model.id, accelerator, opened.contextTokens, vision = readsImages, contextFixed = opened.contextFixed)
+                log.log(ServerLog.Level.INFO, "Model '${model.id}' loaded on $accelerator${optionsText(options)}$visionText${contextText(opened.contextTokens, contextFixed)}", null)
+                return LoadedModel(model.id, accelerator, opened.contextTokens, vision = readsImages, contextFixed = contextFixed)
             } catch (e: Throwable) {
                 lastError = e
                 if (accelerator != order.last()) {
@@ -327,6 +333,15 @@ class LiteRtLmBackend(
                 if (side && otherConversationMayWork && e !is EngineException.ContextLengthExceeded && closeKeptForSideRequest(e)) {
                     hiddenContent = false
                     return run(plan, allowReuse = false, logDecision = false)
+                }
+                if (started.reused && otherConversationMayWork && e is EngineException.ContextLengthExceeded) {
+                    // Only this conversation is full; the full history may fit again in a new one, and later turns can be reused.
+                    if (logDecision) log.log(ServerLog.Level.INFO, "Conversation started fresh (${FreshReason.CONTEXT_FULL.text})", null)
+                    hiddenContent = false
+                    return run(plan, allowReuse = false, logDecision = false)
+                }
+                if (e is EngineException.ContextLengthExceeded && e.limitTokens > 0) {
+                    contextLimit = if (contextLimit > 0) minOf(contextLimit, e.limitTokens) else e.limitTokens
                 }
                 if (started.reused && otherConversationMayWork) {
                     // It refuses again on later turns: one WARN per load, then every request starts fresh right away.
@@ -458,7 +473,7 @@ class LiteRtLmBackend(
         var detail: String? = null
         if (decision is ReuseDecision.Reuse) {
             val tokens = previous!!.conversation.tokenCount()
-            val room = active.contextTokens
+            val room = contextLimit
             val newTokens = estimateTokens(plan.last)
             // Room for the whole answer is reserved, so a large max_tokens alone can make it "full".
             val reserved = plan.maxOutputTokens ?: 0
@@ -544,16 +559,17 @@ class LiteRtLmBackend(
         session = null
         modelId = null
         modelPath = null
+        contextLimit = 0
         toolsAsText = null
         sessionVision = false
     }
 }
 
 /** The context in use for the "loaded" line; empty when the session does not know it. */
-private fun contextText(session: LiteRtSession): String = when {
-    session.contextTokens <= 0 -> ""
-    session.contextFixed -> " with a fixed context of ${session.contextTokens} tokens"
-    else -> " with a context of ${session.contextTokens} tokens"
+private fun contextText(tokens: Int, fixed: Boolean): String = when {
+    tokens <= 0 -> ""
+    fixed -> " with a fixed context of $tokens tokens"
+    else -> " with a context of $tokens tokens"
 }
 
 /** " with speculative decoding, YNNPACK" for the load log line, empty without options. */
