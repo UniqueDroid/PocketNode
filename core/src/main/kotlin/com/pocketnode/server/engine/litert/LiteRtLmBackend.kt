@@ -487,6 +487,7 @@ private fun contextText(session: LiteRtSession): String = when {
 
 /** " with speculative decoding, YNNPACK" for the load log line, empty without options. */
 private fun optionsText(options: EngineOptions): String {
-    val names = listOfNotNull("speculative decoding".takeIf { options.speculativeDecoding }, "YNNPACK".takeIf { options.ynnpack })
+    val speculative = if (options.speculativeAdaptive) "adaptive speculative decoding" else "speculative decoding"
+    val names = listOfNotNull(speculative.takeIf { options.speculativeDecoding }, "YNNPACK".takeIf { options.ynnpack })
     return if (names.isEmpty()) "" else " with ${names.joinToString(", ")}"
 }

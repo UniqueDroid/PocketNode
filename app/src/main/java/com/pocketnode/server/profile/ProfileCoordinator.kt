@@ -244,7 +244,8 @@ class ProfileCoordinator(
                     }
                     val choice = result.measurement.choice
                     val options = listOfNotNull(
-                        "speculative decoding".takeIf { choice?.speculativeDecoding == true },
+                        (if (choice?.speculativeAdaptive == true) "adaptive speculative decoding" else "speculative decoding")
+                            .takeIf { choice?.speculativeDecoding == true },
                         "YNNPACK".takeIf { choice?.ynnpack == true },
                     )
                     val optionsText = if (options.isEmpty()) "" else ", ${options.joinToString(", ")}"

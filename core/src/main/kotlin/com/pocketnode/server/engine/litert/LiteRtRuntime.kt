@@ -150,7 +150,11 @@ object RealLiteRtRuntime : LiteRtRuntime {
                 maxNumTokens = maxTokens,
                 cacheDir = cacheDir,
                 // Off means "not set" (library default), exactly as before the option existed.
-                speculativeDecodingConfig = if (options.speculativeDecoding) SpeculativeDecodingConfig(SpeculativeDecodingMode.ON) else null,
+                speculativeDecodingConfig = when {
+                    !options.speculativeDecoding -> null
+                    options.speculativeAdaptive -> SpeculativeDecodingConfig(SpeculativeDecodingMode.ADAPTIVE)
+                    else -> SpeculativeDecodingConfig(SpeculativeDecodingMode.ON)
+                },
             ),
         )
         // YNNPACK has no EngineConfig field, only a process-global flag that initialize() reads when it creates the native

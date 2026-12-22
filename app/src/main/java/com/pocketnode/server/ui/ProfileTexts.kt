@@ -95,13 +95,15 @@ fun candidateLabel(result: CandidateResult): String = candidateLabel(result.acce
 
 /** Names of the engine options a candidate was measured with, in a fixed order: speculative decoding, YNNPACK. */
 fun candidateOptionTexts(options: EngineOptions): List<Int> = listOfNotNull(
-    R.string.opt_candidate_speculative.takeIf { options.speculativeDecoding },
+    (if (options.speculativeAdaptive) R.string.opt_candidate_speculative_adaptive else R.string.opt_candidate_speculative)
+        .takeIf { options.speculativeDecoding },
     R.string.opt_candidate_ynnpack.takeIf { options.ynnpack },
 )
 
 /** "Speculative decoding on", "YNNPACK on" for the engine options the winner keeps; empty without options. */
 fun winnerOptionTexts(choice: EngineChoice): List<Int> = listOfNotNull(
-    R.string.opt_winner_speculative_on.takeIf { choice.speculativeDecoding },
+    (if (choice.speculativeAdaptive) R.string.opt_winner_speculative_adaptive else R.string.opt_winner_speculative_on)
+        .takeIf { choice.speculativeDecoding },
     R.string.opt_winner_ynnpack_on.takeIf { choice.ynnpack },
 )
 

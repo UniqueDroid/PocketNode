@@ -44,6 +44,8 @@ object ProfileJson {
                 for (c in model.candidates) {
                     c.prefillTps?.takeIf(::invalidRate)?.let { return "$where: prefillTps $it invalid" }
                     c.decodeTps?.takeIf(::invalidRate)?.let { return "$where: decodeTps $it invalid" }
+                    c.longPrefillTps?.takeIf(::invalidRate)?.let { return "$where: longPrefillTps $it invalid" }
+                    c.codeDecodeTps?.takeIf(::invalidRate)?.let { return "$where: codeDecodeTps $it invalid" }
                 }
             }
         }

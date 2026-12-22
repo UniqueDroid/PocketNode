@@ -113,6 +113,27 @@ class OptimizationRulesTest {
     }
 
     @Test
+    fun `prose and code count half each`() {
+        val plain = measured(CPU, 100.0, 21.2).copy(codeDecodeTps = 23.0)
+        // Prose slower, code much faster: 15 + 13.3 s against 15 + 13.6 s is not enough.
+        assertFalse(optionPaysOff(plain, measured(CPU, 100.0, 18.3).copy(codeDecodeTps = 32.5, speculativeDecoding = true)))
+        assertTrue(optionPaysOff(plain, measured(CPU, 100.0, 20.0).copy(codeDecodeTps = 40.0, speculativeDecoding = true)))
+        assertFalse(optionPaysOff(plain, measured(CPU, 100.0, 23.0).copy(codeDecodeTps = 18.0, speculativeDecoding = true)))
+        // 15 s reading + (30 s + 10 s) / 2.
+        assertEquals(35.0, typicalRequestSeconds(measured(CPU, 100.0, 10.0).copy(codeDecodeTps = 30.0))!!, 0.001)
+    }
+
+    @Test
+    fun `the long prompt replaces the short one if everyone has it`() {
+        val gpu = measured(GPU, 100.0, 10.0).copy(longPrefillTps = 500.0)
+        val cpu = measured(CPU, 200.0, 10.0).copy(longPrefillTps = 150.0)
+        assertEquals(33.0, typicalRequestSeconds(gpu)!!, 0.001)
+        assertEquals(GPU, pickWinner(listOf(cpu, gpu), 1.0)?.accelerator)
+        // One result without the long prompt: all are compared by the short one.
+        assertEquals(CPU, pickWinner(listOf(cpu.copy(longPrefillTps = null), gpu), 1.0)?.accelerator)
+    }
+
+    @Test
     fun `option exactly 5 percent faster is kept`() {
         // 1500 / 100 + 300 / 10 = 45 s; 1500 / 80 + 300 / 12.5 = 18.75 + 24 = 42.75 s = 0.95 × 45 s exactly.
         val plain = measured(CPU, 100.0, 10.0)

@@ -5,6 +5,7 @@ import com.pocketnode.server.engine.Accelerator.CPU
 import com.pocketnode.server.engine.Accelerator.GPU
 import com.pocketnode.server.engine.Accelerator.NPU
 import com.pocketnode.server.engine.ChatMessage
+import com.pocketnode.server.engine.EngineException
 import com.pocketnode.server.engine.EngineManager
 import com.pocketnode.server.engine.EngineOptions
 import com.pocketnode.server.engine.FakeBackend
@@ -23,6 +24,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
@@ -66,6 +68,7 @@ class EngineOptimizerTest {
     )
 
     private val specOn = EngineOptions(speculativeDecoding = true)
+    private val adaptiveOn = EngineOptions(speculativeDecoding = true, speculativeAdaptive = true)
     private val ynnOn = EngineOptions(ynnpack = true)
     private val bothOn = EngineOptions(speculativeDecoding = true, ynnpack = true)
 
@@ -120,18 +123,15 @@ class EngineOptimizerTest {
         val backend = SlowFirstRunBackend(fake)
         val result = optimizer(engine(backend)).optimize(model, listOf(cpu, gpu), emptyList()) {}
         val measurement = assertIs<OptimizationResult.Done>(result).measurement
-        // CPU, GPU and the GPU winner with speculative decoding: warm-up and measured run each.
-        assertEquals(6, fake.generateCalls)
+        // CPU, GPU and the GPU winner with both modes of speculative decoding: warm-up, prose, code and long prompt each.
+        assertEquals(16, fake.generateCalls)
         // The first run per candidate is slowed by 1 s per token; only the second may count.
         assertEquals(20.0, measurement.result(GPU).decodeTps!!, 0.001)
         assertEquals(10.0, measurement.result(CPU).decodeTps!!, 0.001)
         assertEquals(20.0, measurement.refinement(GPU, specOn).decodeTps!!, 0.001)
-        assertEquals(6, backend.requests.size)
-        backend.requests.forEach { request ->
-            assertEquals(listOf(ChatMessage(Role.USER, BENCHMARK_PROMPT)), request.messages)
-            assertEquals(64, request.maxTokens)
-            assertEquals(1, request.sampling.topK)
-        }
+        val expected = listOf(BENCHMARK_PROMPT to 64, BENCHMARK_PROMPT to 64, CODE_BENCHMARK_PROMPT to 64, LONG_BENCHMARK_PROMPT to 8)
+        assertEquals(List(4) { expected }.flatten(), backend.requests.map { it.messages.single().text to it.maxTokens })
+        assertTrue(backend.requests.all { it.messages.single().role == Role.USER && it.sampling.topK == 1 })
     }
 
     @Test
@@ -242,8 +242,8 @@ class EngineOptimizerTest {
         val measurement = assertIs<OptimizationResult.Done>(result).measurement
         assertEquals(10.0, measurement.result(CPU).decodeTps!!, 0.001)
         assertEquals(20.0, measurement.result(GPU).decodeTps!!, 0.001)
-        // 30 s of waiting, then CPU 2 × 400 ms, GPU 2 × 200 ms and the GPU winner with speculative decoding 2 × 200 ms.
-        assertEquals(31_600L, testScheduler.currentTime)
+        // 30 s of waiting, then CPU 4 × 400 ms, GPU 4 × 200 ms and the GPU winner with both speculative modes, 4 × 200 ms each.
+        assertEquals(34_000L, testScheduler.currentTime)
     }
 
     @Test
@@ -255,7 +255,7 @@ class EngineOptimizerTest {
         val partial = assertIs<OptimizationResult.TooWarm>(result).partial
         assertEquals(listOf(CPU to CandidateOutcome.OK, NPU to CandidateOutcome.UNAVAILABLE), partial.map { it.accelerator to it.outcome })
         assertEquals(listOf("gemma"), backend.loadCalls)
-        assertEquals(800L + 120_000L, testScheduler.currentTime)
+        assertEquals(1_600L + 120_000L, testScheduler.currentTime)
     }
 
     @Test
@@ -264,8 +264,8 @@ class EngineOptimizerTest {
         val heat = { HeatReading(ThermalLevel.NONE, if (testScheduler.currentTime < 30_000) 46.0 else 44.9) }
         val result = optimizer(engine(backend), heat = heat).optimize(model, listOf(cpu, gpu), emptyList()) {}
         assertIs<OptimizationResult.Done>(result)
-        // 30 s of waiting, then CPU 2 x 400 ms, GPU 2 x 200 ms and GPU with speculative decoding 2 x 200 ms.
-        assertEquals(31_600L, testScheduler.currentTime)
+        // 30 s of waiting, then CPU 4 x 400 ms, GPU 4 x 200 ms and GPU with both speculative modes, 4 x 200 ms each.
+        assertEquals(34_000L, testScheduler.currentTime)
     }
 
     @Test
@@ -274,8 +274,8 @@ class EngineOptimizerTest {
         val heat = { HeatReading(ThermalLevel.NONE, if (testScheduler.currentTime < 10_000) 45.0 else 44.0) }
         val result = optimizer(engine(backend), heat = heat).optimize(model, listOf(cpu), emptyList()) {}
         assertIs<OptimizationResult.Done>(result)
-        // 10 s of waiting, then CPU 2 x 400 ms, plain, with speculative decoding and with YNNPACK.
-        assertEquals(12_400L, testScheduler.currentTime)
+        // 10 s of waiting, then CPU 4 x 400 ms: plain, with both speculative modes and with YNNPACK.
+        assertEquals(16_400L, testScheduler.currentTime)
     }
 
     @Test
@@ -284,8 +284,8 @@ class EngineOptimizerTest {
         val heat = { HeatReading(ThermalLevel.NONE, null) }
         val result = optimizer(engine(backend), heat = heat).optimize(model, listOf(cpu), emptyList()) {}
         assertIs<OptimizationResult.Done>(result)
-        // CPU 2 x 400 ms, plain, with speculative decoding and with YNNPACK.
-        assertEquals(2_400L, testScheduler.currentTime)
+        // CPU 4 x 400 ms: plain, with both speculative modes and with YNNPACK.
+        assertEquals(6_400L, testScheduler.currentTime)
     }
 
     @Test
@@ -366,8 +366,8 @@ class EngineOptimizerTest {
         optimizer(engine(backend), free = { times += testScheduler.currentTime; readings.removeFirstOrNull() ?: backend.free }, settleDelayMs = 300)
             .optimize(model, listOf(cpu), emptyList()) {}
         // Candidate: 3 settle readings (the third is close to the second) + after load + after run.
-        // Each refinement (speculative decoding, YNNPACK): 2 settle readings (already settled) + after load + after run.
-        assertEquals(5 + 4 + 4, times.size)
+        // Each refinement (two speculative modes, YNNPACK): 2 settle readings (already settled) + after load + after run.
+        assertEquals(5 + 4 + 4 + 4, times.size)
         assertEquals(600L, times[2] - times[0])
     }
 
@@ -378,8 +378,8 @@ class EngineOptimizerTest {
         // Free memory keeps moving by 100 MiB on every read: it never settles.
         optimizer(engine(backend), free = { times += testScheduler.currentTime; 16_000 * mib + times.size * 100 * mib }, settleDelayMs = 300)
             .optimize(model, listOf(cpu), emptyList()) {}
-        // 3 settle readings + after load + after run, for the candidate and both refinements.
-        assertEquals(3 * (3 + 2), times.size)
+        // 3 settle readings + after load + after run, for the candidate and its three refinements.
+        assertEquals(4 * (3 + 2), times.size)
         assertTrue(times[2] - times[0] <= 1_000, "${times[2] - times[0]} ms")
     }
 
@@ -398,8 +398,8 @@ class EngineOptimizerTest {
         val engine = engine(backend)
         val progress = mutableListOf<OptimizationProgress>()
         val job = launch { optimizer(engine).optimize(model, listOf(cpu, gpu), emptyList()) { progress += it } }
-        // The CPU takes 800 ms; then the GPU runs.
-        advanceTimeBy(860)
+        // The CPU takes 1600 ms; then the GPU runs.
+        advanceTimeBy(1_660)
         runCurrent()
         assertEquals(2, progress.size)
         assertEquals(1, backend.activeGenerations)
@@ -420,8 +420,8 @@ class EngineOptimizerTest {
         val result = optimizer(engine(backend)).optimize(model, listOf(cpu), unavailable) {}
         val measurement = assertIs<OptimizationResult.Done>(result).measurement
         assertEquals(CPU, measurement.choice?.accelerator)
-        // CPU, its two refinements and the two unavailable accelerators.
-        assertEquals(5, measurement.candidates.size)
+        // CPU, its three refinements and the two unavailable accelerators.
+        assertEquals(6, measurement.candidates.size)
         assertTrue(measurement.candidates.containsAll(unavailable))
     }
 
@@ -431,14 +431,15 @@ class EngineOptimizerTest {
         val cpu8 = Candidate(CPU, 8)
         val progress = mutableListOf<OptimizationProgress>()
         optimizer(engine(backend)).optimize(model, listOf(cpu, cpu8, gpu), emptyList()) { progress += it }
-        // The plan counts the possible refinements (speculative decoding, YNNPACK for a CPU winner); once the GPU has
-        // won, only speculative decoding remains.
+        // The plan counts the possible refinements (two speculative modes, YNNPACK for a CPU winner); once the GPU has
+        // won, only the speculative modes remain.
         assertEquals(
             listOf(
-                OptimizationProgress(1, 5, cpu),
-                OptimizationProgress(2, 5, cpu8),
-                OptimizationProgress(3, 5, gpu),
-                OptimizationProgress(4, 4, Candidate(GPU, 4, specOn)),
+                OptimizationProgress(1, 6, cpu),
+                OptimizationProgress(2, 6, cpu8),
+                OptimizationProgress(3, 6, gpu),
+                OptimizationProgress(4, 5, Candidate(GPU, 4, specOn)),
+                OptimizationProgress(5, 5, Candidate(GPU, 4, adaptiveOn)),
             ),
             progress,
         )
@@ -457,7 +458,7 @@ class EngineOptimizerTest {
         assertEquals(specOn, measurement.choice?.options)
         // A GPU winner is not measured with YNNPACK (a CPU option).
         assertTrue(measurement.candidates.none { it.ynnpack })
-        assertEquals(listOf(EngineOptions(), EngineOptions(), specOn), backend.loadOptions)
+        assertEquals(listOf(EngineOptions(), EngineOptions(), specOn, adaptiveOn), backend.loadOptions)
         assertEquals(GPU, backend.lastPreferred)
         assertEquals(true, backend.lastStrict)
         // The plain winner stays in the results unchanged.
@@ -471,7 +472,7 @@ class EngineOptimizerTest {
         val result = optimizer(engine(backend)).optimize(model, listOf(cpu), unavailable) {}
         val measurement = assertIs<OptimizationResult.Done>(result).measurement
         assertEquals(
-            listOf(CPU to EngineOptions(), CPU to specOn, CPU to ynnOn, GPU to EngineOptions(), NPU to EngineOptions()),
+            listOf(CPU to EngineOptions(), CPU to specOn, CPU to adaptiveOn, CPU to ynnOn, GPU to EngineOptions(), NPU to EngineOptions()),
             measurement.candidates.map { it.accelerator to it.options },
         )
         val ynn = measurement.refinement(CPU, ynnOn)
@@ -479,7 +480,7 @@ class EngineOptimizerTest {
         assertEquals(4, ynn.cpuThreads)
         assertEquals(12.5, ynn.decodeTps!!, 0.001)
         assertEquals(EngineChoice(CPU, 4, 1.0, ynnpack = true), measurement.choice)
-        assertEquals(listOf(EngineOptions(), specOn, ynnOn), backend.loadOptions)
+        assertEquals(listOf(EngineOptions(), specOn, adaptiveOn, ynnOn), backend.loadOptions)
         assertEquals(4, backend.lastCpuThreads)
     }
 
@@ -489,7 +490,7 @@ class EngineOptimizerTest {
         val backend = FakeBackend(tokenDelayMsFor = speeds, tokenDelayMsWithOptions = { _, o -> delays[o] })
         val result = optimizer(engine(backend)).optimize(model, listOf(cpu), emptyList()) {}
         val measurement = assertIs<OptimizationResult.Done>(result).measurement
-        assertEquals(listOf(EngineOptions(), specOn, bothOn), measurement.candidates.map { it.options })
+        assertEquals(listOf(EngineOptions(), specOn, adaptiveOn, bothOn), measurement.candidates.map { it.options })
         assertEquals(bothOn, measurement.choice?.options)
     }
 
@@ -521,6 +522,8 @@ class EngineOptimizerTest {
         assertNull(spec.decodeTps)
         assertNull(spec.memoryMb)
         assertFalse(measurement.refinementSkipped)
+        // Without a drafter the other mode cannot work either: the model is not loaded again for it.
+        assertTrue(measurement.candidates.none { it.speculativeAdaptive })
         // Serving uses the plain winner.
         assertEquals(EngineChoice(GPU, 4, 1.0), measurement.choice)
 
@@ -571,8 +574,8 @@ class EngineOptimizerTest {
         assertEquals(CandidateOutcome.OK, measurement.refinement(CPU, specOn).outcome)
         assertEquals(CandidateOutcome.OK, measurement.refinement(CPU, ynnOn).outcome)
         assertFalse(measurement.refinementSkipped)
-        // CPU 800 ms, polls every 5 s until 30.8 s, then both refinements 800 ms each.
-        assertEquals(32_400L, testScheduler.currentTime)
+        // CPU 1600 ms, polls every 5 s until 31.6 s, then three refinements of 1600 ms each.
+        assertEquals(36_400L, testScheduler.currentTime)
     }
 
     @Test
@@ -585,7 +588,59 @@ class EngineOptimizerTest {
         // Not measured is not "unavailable": no refinement rows, but the skip is recorded.
         assertEquals(listOf(EngineOptions()), measurement.candidates.map { it.options })
         assertTrue(measurement.refinementSkipped)
-        assertEquals(800L + 120_000L, testScheduler.currentTime)
+        assertEquals(1_600L + 120_000L, testScheduler.currentTime)
+    }
+
+    @Test
+    fun `adaptive mode replaces the on mode only if it is 5 percent faster`() = runTest {
+        suspend fun optionsWith(onMs: Long, adaptiveMs: Long): EngineOptions? {
+            val delays = mapOf(specOn to onMs, adaptiveOn to adaptiveMs)
+            val backend = FakeBackend(tokenDelayMsFor = speeds, tokenDelayMsWithOptions = { _, o -> delays[o] })
+            return assertIs<OptimizationResult.Done>(optimizer(engine(backend)).optimize(model, listOf(gpu), emptyList()) {}).measurement.choice?.options
+        }
+        assertEquals(adaptiveOn, optionsWith(onMs = 40, adaptiveMs = 36))
+        assertEquals(specOn, optionsWith(onMs = 40, adaptiveMs = 39))
+        // ON does not pay off, ADAPTIVE does.
+        assertEquals(adaptiveOn, optionsWith(onMs = 60, adaptiveMs = 40))
+    }
+
+    @Test
+    fun `code and long prompt are measured`() = runTest {
+        val backend = PerPromptBackend(FakeBackend(tokenDelayMsFor = speeds), mapOf(CODE_BENCHMARK_PROMPT to 25L, LONG_BENCHMARK_PROMPT to 2_000L))
+        val result = assertIs<OptimizationResult.Done>(optimizer(engine(backend)).optimize(model, listOf(gpu), emptyList()) {}).measurement.result(GPU)
+        assertEquals(20.0, result.decodeTps!!, 0.001)
+        assertEquals(40.0, result.codeDecodeTps!!, 0.001)
+        assertEquals(1_100 / 2.0, result.longPrefillTps!!, 0.001)
+    }
+
+    @Test
+    fun `a long prompt beyond the context leaves its rate out`() = runTest {
+        val backend = PerPromptBackend(FakeBackend(tokenDelayMsFor = speeds), emptyMap(), tooLong = LONG_BENCHMARK_PROMPT)
+        val result = assertIs<OptimizationResult.Done>(optimizer(engine(backend)).optimize(model, listOf(gpu), emptyList()) {}).measurement.result(GPU)
+        assertEquals(CandidateOutcome.OK, result.outcome)
+        assertNull(result.longPrefillTps)
+        assertEquals(20.0, result.decodeTps!!, 0.001)
+    }
+
+    @Test
+    fun `chunks with several tokens count by the reported tokens`() = runTest {
+        // 4 chunks of 50 ms each, but 31 tokens: speculative decoding delivers several tokens at once.
+        val fake = FakeBackend(tokenDelayMsFor = speeds, enforcesMaxTokens = true)
+        val backend = object : InferenceBackend by fake {
+            override fun generate(request: GenerationRequest): Flow<GenerationEvent> = flow {
+                fake.generate(request).collect { emit(if (it is GenerationEvent.Done) it.copy(usage = Usage(100, 31)) else it) }
+            }
+        }
+        val result = assertIs<OptimizationResult.Done>(optimizer(engine(backend)).optimize(model, listOf(gpu), emptyList()) {}).measurement.result(GPU)
+        assertEquals(30 / 0.15, result.decodeTps!!, 0.001)
+    }
+
+    @Test
+    fun `the prompts share no beginning and the long one exceeds a 1024 token step`() {
+        val prompts = listOf(BENCHMARK_PROMPT, CODE_BENCHMARK_PROMPT, LONG_BENCHMARK_PROMPT)
+        assertEquals(3, prompts.map { it.substringBefore(' ') }.toSet().size)
+        val words = LONG_BENCHMARK_PROMPT.split(Regex("\\s+")).size
+        assertTrue(words in 700..1_000, "$words words")
     }
 
     @Test
@@ -625,6 +680,25 @@ class EngineOptimizerTest {
         override suspend fun unload() {
             fake.unload()
             optionsLoaded = false
+        }
+    }
+
+    /** Token delays by prompt, 1100 input tokens for each; [tooLong] does not fit the context. */
+    private class PerPromptBackend(
+        private val fake: FakeBackend,
+        private val delays: Map<String, Long>,
+        private val tooLong: String? = null,
+    ) : InferenceBackend by fake {
+        override fun generate(request: GenerationRequest): Flow<GenerationEvent> = flow {
+            val prompt = request.messages.single().text
+            if (prompt == tooLong) throw EngineException.ContextLengthExceeded(4096)
+            val delayMs = delays[prompt]
+            if (delayMs == null) {
+                emitAll(fake.generate(request))
+            } else {
+                repeat(4) { delay(delayMs); emit(GenerationEvent.Token("x")) }
+                emit(GenerationEvent.Done(FinishReason.STOP, Usage(1_100, 4)))
+            }
         }
     }
 

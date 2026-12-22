@@ -93,6 +93,25 @@ class ProfileJsonTest {
     }
 
     @Test
+    fun `adaptive mode and the extra rates survive a round trip and are checked`() {
+        val rated = profile().withChat { chat ->
+            chat.withModel { m ->
+                m.copy(
+                    choice = EngineChoice(Accelerator.CPU, 6, 1.75, speculativeDecoding = true, speculativeAdaptive = true),
+                    candidates = m.candidates.map {
+                        it.copy(speculativeDecoding = true, speculativeAdaptive = true, longPrefillTps = 320.5, codeDecodeTps = 31.25)
+                    },
+                )
+            }
+        }
+        assertEquals(rated, assertIs<ProfileParse.Ok>(ProfileJson.decode(ProfileJson.encode(rated))).profile)
+        fun broken(change: (CandidateResult) -> CandidateResult) =
+            rated.withChat { c -> c.withModel { m -> m.copy(candidates = m.candidates.map(change)) } }
+        assertTrue("longPrefillTps" in rejected(broken { it.copy(longPrefillTps = -1.0) }))
+        assertTrue("codeDecodeTps" in rejected(broken { it.copy(codeDecodeTps = -1.0) }))
+    }
+
+    @Test
     fun `unknown schema version is rejected`() {
         val text = ProfileJson.encode(profile(schemaVersion = 2))
         assertIs<ProfileParse.Rejected>(ProfileJson.decode(text))

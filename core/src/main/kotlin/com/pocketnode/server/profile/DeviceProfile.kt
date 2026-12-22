@@ -45,12 +45,18 @@ data class EngineChoice(
      * Not part of the profile JSON: it says how the choice was picked, not what was measured.
      */
     @Transient val measuredForModel: Boolean = false,
+    /** Speculative decoding in mode ADAPTIVE instead of ON; only together with [speculativeDecoding]. */
+    val speculativeAdaptive: Boolean = false,
 ) {
     /** The options to load the engine with. */
-    val options: EngineOptions get() = EngineOptions(speculativeDecoding, ynnpack)
+    val options: EngineOptions get() = EngineOptions(speculativeDecoding, ynnpack, speculativeAdaptive)
 
     /** This choice with the given options. */
-    fun withOptions(options: EngineOptions): EngineChoice = copy(speculativeDecoding = options.speculativeDecoding, ynnpack = options.ynnpack)
+    fun withOptions(options: EngineOptions): EngineChoice = copy(
+        speculativeDecoding = options.speculativeDecoding,
+        ynnpack = options.ynnpack,
+        speculativeAdaptive = options.speculativeAdaptive,
+    )
 }
 
 @Serializable
@@ -60,7 +66,9 @@ enum class CandidateOutcome { OK, FAILED, OUT_OF_MEMORY, UNAVAILABLE }
  * Measurement result of a tested candidate. Values that were not measured stay null.
  * [error] is a fixed code from [CandidateErrors] or a sanitized English error text from the engine.
  * [speculativeDecoding] and [ynnpack] mark a refinement measurement of the winner with these engine options;
- * plain candidates have both off. An option the model or device does not support is [CandidateOutcome.UNAVAILABLE].
+ * plain candidates have both off. [speculativeAdaptive]: speculative decoding in mode ADAPTIVE instead of ON.
+ * [prefillTps] and [decodeTps] come from the short prompt and its prose answer; [longPrefillTps] from a prompt of about
+ * 1100 tokens (missing if it does not fit the context) and [codeDecodeTps] from a code answer. An option the model or device does not support is [CandidateOutcome.UNAVAILABLE].
  */
 @Serializable
 data class CandidateResult(
@@ -74,9 +82,12 @@ data class CandidateResult(
     val error: String? = null,
     val speculativeDecoding: Boolean = false,
     val ynnpack: Boolean = false,
+    val speculativeAdaptive: Boolean = false,
+    val longPrefillTps: Double? = null,
+    val codeDecodeTps: Double? = null,
 ) {
     /** The engine options this candidate was measured with. */
-    val options: EngineOptions get() = EngineOptions(speculativeDecoding, ynnpack)
+    val options: EngineOptions get() = EngineOptions(speculativeDecoding, ynnpack, speculativeAdaptive)
 }
 
 /**

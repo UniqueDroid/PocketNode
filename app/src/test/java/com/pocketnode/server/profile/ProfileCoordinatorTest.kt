@@ -202,8 +202,8 @@ class ProfileCoordinatorTest {
     @Test
     fun `a profile chosen with speculative decoding is applied on load`() = runBlocking {
         val coordinator = coordinator()
-        // Real time: plain 20 ms per token, speculative decoding 5 ms (kept), YNNPACK on top 20 ms (not kept).
-        val measuring = FakeBackend(tokenDelayMs = 20, tokenDelayMsWithOptions = { _, o -> if (o.ynnpack) 20L else if (o.speculativeDecoding) 5L else null })
+        // Real time: plain 20 ms per token, speculative decoding 5 ms (kept), ADAPTIVE and YNNPACK on top 20 ms (not kept).
+        val measuring = FakeBackend(tokenDelayMs = 20, tokenDelayMsWithOptions = { _, o -> if (o.ynnpack || o.speculativeAdaptive) 20L else if (o.speculativeDecoding) 5L else null })
         val result = coordinator.optimize(coordinator.optimizerFor(engine(measuring)), model, automatic = false)
         val measurement = assertIs<OptimizationResult.Done>(result).measurement
         assertEquals(EngineOptions(speculativeDecoding = true), measurement.choice?.options)

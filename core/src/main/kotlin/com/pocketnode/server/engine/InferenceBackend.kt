@@ -47,6 +47,8 @@ data class EngineOptions(
     val speculativeDecoding: Boolean = false,
     /** LiteRT-LM's YNNPACK CPU kernels. Only affects the CPU; ignored for GPU and NPU. */
     val ynnpack: Boolean = false,
+    /** Speculative decoding in mode ADAPTIVE instead of ON. Only has an effect together with [speculativeDecoding]. */
+    val speculativeAdaptive: Boolean = false,
 ) {
     /** At least one option is on. */
     val any: Boolean get() = speculativeDecoding || ynnpack
