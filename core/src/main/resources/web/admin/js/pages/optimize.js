@@ -121,7 +121,7 @@ function parseProgress(progress) {
 function measurement(r) {
   const choice = r.choice ?? null;
   const optionTexts = choice ? [
-    choice.speculativeDecoding ? t(choice.speculativeAdaptive ? 'opt.winner_speculative_adaptive' : 'opt.winner_speculative_on') : null,
+    choice.speculativeDecoding ? (choice.speculativeAdaptive ? t('opt.winner_speculative_adaptive') : t('opt.winner_speculative_on')) : null,
     choice.ynnpack ? t('opt.winner_ynnpack_on') : null,
   ].filter(Boolean) : [];
   return [
@@ -165,7 +165,7 @@ function isWinner(c, choice) {
 
 function candidateLabel(c) {
   let label = c.accelerator === 'CPU' && c.cpuThreads != null ? t('opt.candidate_cpu', { threads: c.cpuThreads }) : c.accelerator;
-  if (c.speculativeDecoding) label = t('opt.with_option', { label, option: t(c.speculativeAdaptive ? 'opt.candidate_speculative_adaptive' : 'opt.candidate_speculative') });
+  if (c.speculativeDecoding) label = t('opt.with_option', { label, option: c.speculativeAdaptive ? t('opt.candidate_speculative_adaptive') : t('opt.candidate_speculative') });
   if (c.ynnpack) label = t('opt.with_option', { label, option: 'YNNPACK' });
   return label;
 }
