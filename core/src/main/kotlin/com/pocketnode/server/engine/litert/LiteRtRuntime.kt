@@ -89,6 +89,9 @@ interface LiteRtSession : AutoCloseable {
      * [close] also closes conversations that are still open.
      */
     fun openConversation(plan: ConversationPlan): LiteRtConversation
+
+    /** Whether the model's chat template shows tools to the model. Many templates silently ignore them. */
+    fun rendersTools(): Boolean = true
 }
 
 /** One LiteRT-LM conversation and its KV cache. Every [send] appends the message and the reply to it. */
@@ -150,7 +153,11 @@ object RealLiteRtRuntime : LiteRtRuntime {
                 maxNumTokens = maxTokens,
                 cacheDir = cacheDir,
                 // Off means "not set" (library default), exactly as before the option existed.
-                speculativeDecodingConfig = if (options.speculativeDecoding) SpeculativeDecodingConfig(SpeculativeDecodingMode.ON) else null,
+                speculativeDecodingConfig = when {
+                    !options.speculativeDecoding -> null
+                    options.speculativeAdaptive -> SpeculativeDecodingConfig(SpeculativeDecodingMode.ADAPTIVE)
+                    else -> SpeculativeDecodingConfig(SpeculativeDecodingMode.ON)
+                },
             ),
         )
         // YNNPACK has no EngineConfig field, only a process-global flag that initialize() reads when it creates the native
@@ -221,6 +228,15 @@ private class RealSession(
         return RealConversation(conversation, withTools, contextTokens, onClose = { open -= it }).also { open += it }
     }
 
+    override fun rendersTools(): Boolean = try {
+        val probe = ToolSpec("pocketnode_probe", null, null)
+        engine.createConversation(ConversationConfig(tools = listOf(tool(ClientTool(probe, log))), automaticToolCalling = false))
+            .use { probe.name in it.renderPrefaceIntoString() }
+    } catch (e: LiteRtLmJniException) {
+        log.log(ServerLog.Level.WARN, "The chat template could not be checked for tool support; treating it as without", e)
+        false
+    }
+
     override fun close() {
         // The backend closes its conversations first; one left open must not outlive the engine.
         open.toList().forEach { runCatching { it.close() } }
@@ -274,7 +290,9 @@ private class RealConversation(
             if (isTemplateRejectionMessage(e.message)) throw TemplateRejectedException(e.message.orEmpty(), e)
             // 0.20.0 reports inputs that are too long as "Input token ids are too long. Exceeding the maximum number of tokens …".
             if (e.message.orEmpty().contains("too long", ignoreCase = true)) {
-                throw EngineException.ContextLengthExceeded(contextTokens)
+                // The engine's own number can be smaller than the size it accepted at the start.
+                val limit = listOfNotNull(contextTokens.takeIf { it > 0 }, engineContextLimit(e.message)).minOrNull()
+                throw EngineException.ContextLengthExceeded(limit ?: contextTokens)
             }
             if (withTools && isToolRejectionMessage(e.message)) throw ToolsRejectedException(e.message.orEmpty(), e)
             imageErrorOf(e.message, e)?.let { throw it }

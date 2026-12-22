@@ -2,6 +2,7 @@ package com.pocketnode.server.profile
 
 import com.pocketnode.server.engine.Accelerator
 import com.pocketnode.server.engine.ChatMessage
+import com.pocketnode.server.engine.EngineException
 import com.pocketnode.server.engine.EngineManager
 import com.pocketnode.server.engine.EngineOptions
 import com.pocketnode.server.engine.GenerationEvent
@@ -20,30 +21,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import java.io.File
 
-/**
- * Fixed benchmark prompt with about 256 input tokens. It stays unchanged so that measurements
- * from different devices and versions remain comparable. The text is intentionally German (it is
- * model input, not code documentation), so it must not be translated.
- */
-val BENCHMARK_PROMPT: String = """
-    Lies den folgenden Text aufmerksam und fasse ihn anschließend in drei kurzen Sätzen auf Deutsch zusammen.
-
-    Der Leuchtturm am Roten Kliff steht seit über hundert Jahren an der Nordspitze einer kleinen Insel. Früher
-    lebte dort ein Wärter mit seiner Familie, der jede Nacht die Lampe entzündete, die Linse putzte und das Wetter
-    in ein dickes Buch schrieb. Bei Sturm stieg er alle zwei Stunden die einhundertzwölf Stufen hinauf, um zu
-    prüfen, ob das Licht noch gleichmäßig brannte. Im Winter brachte ein Postboot einmal pro Woche Briefe, Mehl,
-    Petroleum und Zeitungen, wenn die Wellen es erlaubten. Die Kinder lernten zu Hause lesen und rechnen und
-    kannten jeden Vogel, der an den Felsen brütete. Später wurde die Lampe elektrisch, und eine Uhr schaltete sie
-    zuverlässig ein und aus. Der Wärter zog aufs Festland, doch die Fischer erzählten noch lange von ihm. Heute
-    ist der Turm ein kleines Museum. Besucher sehen dort alte Karten, das Logbuch mit seinen sorgfältigen
-    Einträgen und die große Linse, die das Licht über zwanzig Seemeilen weit trug. Ein Verein pflegt das Gebäude,
-    repariert das Dach nach jedem Winter und führt im Sommer Gruppen hinauf. Von oben reicht der Blick bei klarem
-    Wetter bis zu den Nachbarinseln, über Sandbänke, Muschelfelder und die Fahrrinne, in der täglich Fähren,
-    Frachter und Segelboote vorbeiziehen.
-""".trimIndent()
-
 /** Output tokens per measurement run. */
 private const val BENCHMARK_MAX_TOKENS = 64
+
+/** The long prompt only measures reading, so its answer stays short. */
+private const val LONG_PROMPT_MAX_TOKENS = 8
 
 /** Maximum length of a stored error text. */
 private const val MAX_ERROR_LENGTH = 200
@@ -59,14 +41,14 @@ private const val SETTLE_TOLERANCE_BYTES = 32L * MIB
 private const val NANOS_PER_MS = 1_000_000L
 private const val NANOS_PER_SECOND = 1_000_000_000.0
 
-private val BENCHMARK_REQUEST = GenerationRequest(
-    messages = listOf(ChatMessage(Role.USER, BENCHMARK_PROMPT)),
-    maxTokens = BENCHMARK_MAX_TOKENS,
+private fun benchmarkRequest(prompt: String, maxTokens: Int = BENCHMARK_MAX_TOKENS) = GenerationRequest(
+    messages = listOf(ChatMessage(Role.USER, prompt)),
+    maxTokens = maxTokens,
     sampling = Sampling(topK = 1),
 )
 
-/** Fallback when the backend reports no input token count: words of the benchmark prompt. */
-private val ESTIMATED_PROMPT_TOKENS = BENCHMARK_PROMPT.split(Regex("\\s+")).count(String::isNotBlank)
+/** Fallback when the backend reports no input token count: words of the prompt. */
+private fun estimatedTokens(prompt: String) = prompt.split(Regex("\\s+")).count(String::isNotBlank)
 
 /**
  * Progress: candidate [index] (starting at 1) of [total]. During the candidate pass [total] includes the refinements a
@@ -88,7 +70,7 @@ sealed interface OptimizationResult {
 
 /**
  * Measures every candidate for a model one after another (load, warm-up run, measurement run, unload)
- * and picks the winner with [pickWinner]. Then refines the winner: measured once more with speculative decoding, and
+ * and picks the winner with [pickWinner]. Then refines the winner: measured again with each mode of speculative decoding, and
  * a CPU winner also with YNNPACK on top of what was kept so far. An option is kept only if [optionPaysOff]; an option
  * the model or device does not support is recorded as [CandidateOutcome.UNAVAILABLE] and changes nothing.
  * Runs entirely inside [EngineManager.exclusive]; requests are rejected in the meantime.
@@ -134,8 +116,8 @@ class EngineOptimizer(
     ): OptimizationResult = engine.exclusive { backend ->
         // Use only the backend passed in: the engine's lock is not reentrant.
         val measured = mutableListOf<Measured>()
-        // Speculative decoding for any winner, YNNPACK only for a CPU winner.
-        val planned = candidates.size + 1 + (if (candidates.any { it.accelerator == Accelerator.CPU }) 1 else 0)
+        // Both modes of speculative decoding for any winner, YNNPACK only for a CPU winner.
+        val planned = candidates.size + 2 + (if (candidates.any { it.accelerator == Accelerator.CPU }) 1 else 0)
         for ((i, candidate) in candidates.withIndex()) {
             onProgress(OptimizationProgress(i + 1, planned, candidate))
             if (!awaitCoolDown()) return@exclusive OptimizationResult.TooWarm(measured.map { it.result } + unavailable)
@@ -162,7 +144,7 @@ class EngineOptimizer(
     }
 
     /**
-     * Measures the [winner] again with engine options: speculative decoding, then (CPU only) YNNPACK on top of what was
+     * Measures the [winner] again with engine options: speculative decoding ON, then ADAPTIVE, then (CPU only) YNNPACK on top of what was
      * kept. Each step is compared with the best so far, starting with the plain winner's row in [measured]. Waits for
      * the device to cool down before each step like before a candidate; if it does not, the remaining steps are skipped
      * (not measured is not unavailable, so no rows), the options kept so far stay and [Refinement.skipped] is set.
@@ -178,16 +160,18 @@ class EngineOptimizer(
             it.outcome == CandidateOutcome.OK && it.accelerator == winner.accelerator &&
                 (it.accelerator != Accelerator.CPU || it.cpuThreads == winner.cpuThreads)
         } ?: return Refinement(emptyList(), EngineOptions())
-        val steps = buildList<(EngineOptions) -> EngineOptions> {
+        val adaptive: (EngineOptions) -> EngineOptions = { it.copy(speculativeDecoding = true, speculativeAdaptive = true) }
+        val steps = mutableListOf<(EngineOptions) -> EngineOptions>().apply {
             add { it.copy(speculativeDecoding = true) }
+            add(adaptive)
             if (winner.accelerator == Accelerator.CPU) add { it.copy(ynnpack = true) }
         }
         var best = plainRow
         var kept = EngineOptions()
         val rows = mutableListOf<Measured>()
-        for ((i, step) in steps.withIndex()) {
-            val candidate = Candidate(winner.accelerator, winner.cpuThreads, step(kept))
-            onProgress(OptimizationProgress(measured.size + i + 1, measured.size + steps.size, candidate))
+        while (steps.isNotEmpty()) {
+            val candidate = Candidate(winner.accelerator, winner.cpuThreads, steps.removeFirst()(kept))
+            onProgress(OptimizationProgress(measured.size + rows.size + 1, measured.size + rows.size + 1 + steps.size, candidate))
             if (!awaitCoolDown()) return Refinement(rows, kept, skipped = true)
             val row = measure(backend, model, candidate).let { m ->
                 // A load or run that fails with the option means the model or device does not support it. The memory of
@@ -199,6 +183,8 @@ class EngineOptimizer(
                 }
             }
             rows += row
+            // Without a drafter (or without memory for it) the other mode cannot work either; do not load the model again.
+            if (row.result.speculativeDecoding && row.result.outcome != CandidateOutcome.OK) steps.remove(adaptive)
             if (optionPaysOff(best, row.result)) {
                 best = row.result
                 kept = candidate.options
@@ -243,8 +229,11 @@ class EngineOptimizer(
             loadMs = (nanoTime() - start) / NANOS_PER_MS
             val freeAfterLoad = availableMemoryBytes()
             growth = growthOf(freeBefore, freeAfterLoad, null)
-            benchmarkRun(backend) // Warm-up (kernel caches), does not count.
-            val rates = benchmarkRun(backend)
+            benchmarkRun(backend, BENCHMARK_PROMPT) // Warm-up (kernel caches), does not count.
+            val rates = benchmarkRun(backend, BENCHMARK_PROMPT)
+            val usable = rates.decodeTps != null
+            val code = if (usable) benchmarkRun(backend, CODE_BENCHMARK_PROMPT) else null
+            val long = if (usable) longPromptRun(backend) else null
             // LiteRT maps CPU weights lazily, so much of the memory is only touched during the run.
             growth = growthOf(freeBefore, freeAfterLoad, availableMemoryBytes())
             if (rates.decodeTps != null) {
@@ -252,6 +241,7 @@ class EngineOptimizer(
                     CandidateResult(
                         candidate.accelerator, threads, CandidateOutcome.OK,
                         loadMs = loadMs, prefillTps = rates.prefillTps, decodeTps = rates.decodeTps, memoryMb = growth.toMb(),
+                        longPrefillTps = long?.prefillTps, codeDecodeTps = code?.decodeTps,
                     ).with(candidate.options),
                     growth,
                 )
@@ -303,32 +293,46 @@ class EngineOptimizer(
         null,
     )
 
-    /** One run with the benchmark prompt. Time to the first token = prefill, the rest = decode. */
-    private suspend fun benchmarkRun(backend: InferenceBackend): Rates {
-        val limit = if (backend.enforcesMaxTokens) null else BENCHMARK_MAX_TOKENS
+    /** Reads the long prompt; `null` if it does not fit into the model's context. */
+    private suspend fun longPromptRun(backend: InferenceBackend): Rates? = try {
+        benchmarkRun(backend, LONG_BENCHMARK_PROMPT, LONG_PROMPT_MAX_TOKENS)
+    } catch (_: EngineException.ContextLengthExceeded) {
+        null
+    }
+
+    /**
+     * One run with [prompt]. Time to the first token = prefill, the rest = decode. With speculative decoding one chunk
+     * can hold several tokens, so the backend's token count is used when it is larger than the number of chunks.
+     */
+    private suspend fun benchmarkRun(backend: InferenceBackend, prompt: String, maxTokens: Int = BENCHMARK_MAX_TOKENS): Rates {
+        val limit = if (backend.enforcesMaxTokens) null else maxTokens
         var tokens = 0
         var firstTokenAt = 0L
         var doneAt: Long? = null
         var promptTokens: Int? = null
+        var completionTokens: Int? = null
         val start = nanoTime()
-        backend.generate(BENCHMARK_REQUEST).withLimits(limit, emptyList()).collect { event ->
+        backend.generate(benchmarkRequest(prompt, maxTokens)).withLimits(limit, emptyList()).collect { event ->
             when (event) {
                 is GenerationEvent.Token -> if (++tokens == 1) firstTokenAt = nanoTime()
                 is GenerationEvent.Done -> {
                     doneAt = nanoTime()
                     promptTokens = event.usage?.promptTokens
+                    // Without a limit of its own the backend may have generated more than was collected here.
+                    if (limit == null) completionTokens = event.usage?.completionTokens
                 }
                 is GenerationEvent.Started, is GenerationEvent.ToolCalls -> Unit
             }
         }
         if (tokens == 0) return Rates(null, null, 0)
         val end = doneAt ?: nanoTime()
-        val inputTokens = promptTokens?.takeIf { it > 0 } ?: ESTIMATED_PROMPT_TOKENS
+        val inputTokens = promptTokens?.takeIf { it > 0 } ?: estimatedTokens(prompt)
         val prefillNanos = firstTokenAt - start
         val decodeNanos = end - firstTokenAt
+        val written = maxOf(tokens, completionTokens ?: 0)
         return Rates(
             prefillTps = if (prefillNanos > 0) inputTokens * NANOS_PER_SECOND / prefillNanos else null,
-            decodeTps = if (tokens >= 2 && decodeNanos > 0) (tokens - 1) * NANOS_PER_SECOND / decodeNanos else null,
+            decodeTps = if (tokens >= 2 && decodeNanos > 0) (written - 1) * NANOS_PER_SECOND / decodeNanos else null,
             tokens = tokens,
         )
     }
@@ -346,7 +350,7 @@ class EngineOptimizer(
 }
 
 private fun CandidateResult.with(options: EngineOptions) =
-    copy(speculativeDecoding = options.speculativeDecoding, ynnpack = options.ynnpack)
+    copy(speculativeDecoding = options.speculativeDecoding, ynnpack = options.ynnpack, speculativeAdaptive = options.speculativeAdaptive)
 
 private fun Long?.toMb(): Long? = this?.let { it.coerceAtLeast(0) / MIB }
 

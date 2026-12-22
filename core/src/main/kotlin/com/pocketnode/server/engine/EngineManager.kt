@@ -150,6 +150,10 @@ class EngineManager(
                         if (e is EngineException.ImagesNotSupported && model.vision) {
                             mutableState.update { state -> state.copy(loaded = state.loaded?.takeIf { it.id == model.id }?.copy(vision = false) ?: state.loaded) }
                         }
+                        // The engine takes less than it was started with: clients read the real size from now on.
+                        if (e is EngineException.ContextLengthExceeded && e.limitTokens > 0) {
+                            mutableState.update { state -> state.copy(loaded = state.loaded?.withContextAtMost(e.limitTokens, model.id)) }
+                        }
                         throw e
                     }
                     .collect { event ->
@@ -404,3 +408,7 @@ class EngineManager(
         return factor
     }
 }
+
+/** The loaded model with a context of at most [limit] tokens if it is [modelId]; a larger limit changes nothing. */
+private fun LoadedModel.withContextAtMost(limit: Int, modelId: String): LoadedModel =
+    if (id == modelId && (contextTokens <= 0 || contextTokens > limit)) copy(contextTokens = limit) else this

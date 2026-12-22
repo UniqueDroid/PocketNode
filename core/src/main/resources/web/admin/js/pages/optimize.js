@@ -121,7 +121,7 @@ function parseProgress(progress) {
 function measurement(r) {
   const choice = r.choice ?? null;
   const optionTexts = choice ? [
-    choice.speculativeDecoding ? t('opt.winner_speculative_on') : null,
+    choice.speculativeDecoding ? (choice.speculativeAdaptive ? t('opt.winner_speculative_adaptive') : t('opt.winner_speculative_on')) : null,
     choice.ynnpack ? t('opt.winner_ynnpack_on') : null,
   ].filter(Boolean) : [];
   return [
@@ -147,20 +147,25 @@ function measurement(r) {
 }
 
 function typicalSeconds(c) {
-  if (c.outcome !== 'OK' || !(c.prefillTps > 0) || !(c.decodeTps > 0)) return null;
-  return REFERENCE_PROMPT_TOKENS / c.prefillTps + REFERENCE_ANSWER_TOKENS / c.decodeTps;
+  const prefill = c.longPrefillTps > 0 ? c.longPrefillTps : c.prefillTps;
+  if (c.outcome !== 'OK' || !(prefill > 0) || !(c.decodeTps > 0)) return null;
+  // Like typicalRequestSeconds in the server: the mean of the times for prose and code.
+  const prose = REFERENCE_ANSWER_TOKENS / c.decodeTps;
+  const write = c.codeDecodeTps > 0 ? (prose + REFERENCE_ANSWER_TOKENS / c.codeDecodeTps) / 2 : prose;
+  return REFERENCE_PROMPT_TOKENS / prefill + write;
 }
 
 function isWinner(c, choice) {
   return choice != null && c.accelerator === choice.accelerator &&
     (c.accelerator !== 'CPU' || c.cpuThreads === choice.cpuThreads) &&
     Boolean(c.speculativeDecoding) === Boolean(choice.speculativeDecoding) &&
+    Boolean(c.speculativeAdaptive) === Boolean(choice.speculativeAdaptive) &&
     Boolean(c.ynnpack) === Boolean(choice.ynnpack);
 }
 
 function candidateLabel(c) {
   let label = c.accelerator === 'CPU' && c.cpuThreads != null ? t('opt.candidate_cpu', { threads: c.cpuThreads }) : c.accelerator;
-  if (c.speculativeDecoding) label = t('opt.with_option', { label, option: t('opt.candidate_speculative') });
+  if (c.speculativeDecoding) label = t('opt.with_option', { label, option: c.speculativeAdaptive ? t('opt.candidate_speculative_adaptive') : t('opt.candidate_speculative') });
   if (c.ynnpack) label = t('opt.with_option', { label, option: 'YNNPACK' });
   return label;
 }

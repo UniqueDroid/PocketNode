@@ -21,12 +21,32 @@ const val REFERENCE_PROMPT_TOKENS = 1500
 /** … and this many tokens of answer. */
 const val REFERENCE_ANSWER_TOKENS = 300
 
+/** Which measured rates count. Results are only comparable when all of them have the rate. */
+private class RateBasis(results: List<CandidateResult>) {
+    private val withLongPrefill = results.all { it.longPrefillTps.isRate() }
+    private val withPrefill = withLongPrefill || results.all { it.prefillTps.isRate() }
+    private val withCode = results.all { it.codeDecodeTps.isRate() }
+
+    /**
+     * Seconds for the typical request. Reading: the long prompt's rate if all have it, else the short prompt's, else
+     * not counted. Writing: the mean of the times for prose and code (speculative decoding can speed up one and slow
+     * down the other), or prose alone. [r] needs a decode rate.
+     */
+    fun seconds(r: CandidateResult): Double {
+        val prose = REFERENCE_ANSWER_TOKENS / r.decodeTps!!
+        val write = if (withCode) (prose + REFERENCE_ANSWER_TOKENS / r.codeDecodeTps!!) / 2 else prose
+        val read = if (withPrefill) REFERENCE_PROMPT_TOKENS / (if (withLongPrefill) r.longPrefillTps!! else r.prefillTps!!) else 0.0
+        return read + write
+    }
+}
+
+private fun Double?.isRate() = this != null && this > 0
+
 /** Seconds for the typical request, or null without a successful prefill and decode measurement. For display. */
 fun typicalRequestSeconds(r: CandidateResult): Double? {
-    if (r.outcome != CandidateOutcome.OK) return null
-    val prefill = r.prefillTps?.takeIf { it > 0 } ?: return null
-    val decode = r.decodeTps?.takeIf { it > 0 } ?: return null
-    return REFERENCE_PROMPT_TOKENS / prefill + REFERENCE_ANSWER_TOKENS / decode
+    if (r.outcome != CandidateOutcome.OK || !r.decodeTps.isRate()) return null
+    if (!r.prefillTps.isRate() && !r.longPrefillTps.isRate()) return null
+    return RateBasis(listOf(r)).seconds(r)
 }
 
 /**
@@ -39,13 +59,9 @@ fun typicalRequestSeconds(r: CandidateResult): Double? {
  */
 fun pickWinner(results: List<CandidateResult>, memoryFactor: Double): EngineChoice? {
     val ok = results.filter { !it.options.any && it.outcome == CandidateOutcome.OK && it.decodeTps != null && it.decodeTps > 0 }
-    val withPrefill = ok.all { it.prefillTps != null && it.prefillTps > 0 }
+    val basis = RateBasis(ok)
     // Speed = 1 / time of the reference request; larger is better.
-    fun speed(r: CandidateResult): Double {
-        val write = REFERENCE_ANSWER_TOKENS / r.decodeTps!!
-        val read = if (withPrefill) REFERENCE_PROMPT_TOKENS / r.prefillTps!! else 0.0
-        return 1.0 / (read + write)
-    }
+    fun speed(r: CandidateResult): Double = 1.0 / basis.seconds(r)
     fun best(a: Accelerator) = ok.filter { it.accelerator == a }.maxByOrNull { speed(it) }
     val cpu = best(Accelerator.CPU)
     val gpu = best(Accelerator.GPU)
@@ -68,14 +84,9 @@ fun pickWinner(results: List<CandidateResult>, memoryFactor: Double): EngineChoi
  */
 fun optionPaysOff(plain: CandidateResult, option: CandidateResult): Boolean {
     if (plain.outcome != CandidateOutcome.OK || option.outcome != CandidateOutcome.OK) return false
-    val plainDecode = plain.decodeTps?.takeIf { it > 0 } ?: return false
-    val optionDecode = option.decodeTps?.takeIf { it > 0 } ?: return false
-    val plainPrefill = plain.prefillTps?.takeIf { it > 0 }
-    val optionPrefill = option.prefillTps?.takeIf { it > 0 }
-    val withPrefill = plainPrefill != null && optionPrefill != null
-    fun seconds(prefill: Double?, decode: Double): Double =
-        REFERENCE_ANSWER_TOKENS / decode + if (withPrefill) REFERENCE_PROMPT_TOKENS / prefill!! else 0.0
-    return seconds(optionPrefill, optionDecode) <= OPTION_MAX_TIME_SHARE * seconds(plainPrefill, plainDecode)
+    if (!plain.decodeTps.isRate() || !option.decodeTps.isRate()) return false
+    val basis = RateBasis(listOf(plain, option))
+    return basis.seconds(option) <= OPTION_MAX_TIME_SHARE * basis.seconds(plain)
 }
 
 /**

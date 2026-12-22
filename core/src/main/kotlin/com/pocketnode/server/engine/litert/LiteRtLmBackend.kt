@@ -75,7 +75,7 @@ class LiteRtLmBackend(
 
     private data class CapabilityKey(val path: String, val size: Long, val lastModified: Long)
 
-    /** The conversation kept after the last request, at most one. Only touched on [dispatcher]. */
+    /** The conversation kept after the last request that was not a side request, at most one. Only touched on [dispatcher]. */
     private var kept: KeptConversation? = null
 
     /**
@@ -96,11 +96,24 @@ class LiteRtLmBackend(
      */
     private var templateFallback = false
 
+    /** Path of the loaded model file. Only touched on [dispatcher]. */
+    private var modelPath: String? = null
+
+    /** Context size in use, 0 if unknown. Lowered when the engine turns out to take less. Only touched on [dispatcher]. */
+    private var contextLimit = 0
+
+    /** Cached per load by [toolsAsText]. Only touched on [dispatcher]. */
+    private var toolsAsText: Boolean? = null
+
     /** [owner] identifies the request that kept it. */
     private class KeptConversation(val conversation: LiteRtConversation, val content: KeptContent, val owner: Any)
 
     /** A conversation ready to take [message]; [keptTokens] tokens of it were already there (0 for a fresh one). */
     private class Started(val conversation: LiteRtConversation, val message: LiteRtMessageSpec, val keptTokens: Int, val reused: Boolean)
+
+    /** Errors that are about the request or the template: another conversation would not help. */
+    private fun handledElsewhere(e: Throwable) = e is ToolsRejectedException || e is TemplateRejectedException ||
+        e is EngineException.ImageUnreadable || e is EngineException.ImagesNotSupported
 
     /**
      * Closes the loaded engine (and with it the kept conversation) before opening the new one: this is the only place
@@ -205,17 +218,21 @@ class LiteRtLmBackend(
             else -> listOf(Accelerator.GPU, Accelerator.CPU)
         }
         val vision = capabilities(model).vision
-        val requested = if (runtime.isDynamicContext(model.path)) contextTokens() else null
+        val knownLimit = knownContextLimit(model.path)
+        val requested = if (runtime.isDynamicContext(model.path)) minOf(contextTokens(), knownLimit ?: Int.MAX_VALUE) else null
         var lastError: Throwable? = null
         for (accelerator in order) {
             try {
                 val (opened, readsImages) = openSession(model, accelerator, cpuThreads, options, vision, requested, stepping = !strict)
                 session = opened
                 modelId = model.id
+                modelPath = model.path
+                contextLimit = opened.contextTokens
+                val contextFixed = opened.contextFixed || knownLimit != null
                 sessionVision = readsImages
                 val visionText = if (readsImages) " with image support" else ""
-                log.log(ServerLog.Level.INFO, "Model '${model.id}' loaded on $accelerator${optionsText(options)}$visionText${contextText(opened)}", null)
-                return LoadedModel(model.id, accelerator, opened.contextTokens, vision = readsImages, contextFixed = opened.contextFixed)
+                log.log(ServerLog.Level.INFO, "Model '${model.id}' loaded on $accelerator${optionsText(options)}$visionText${contextText(opened.contextTokens, contextFixed)}", null)
+                return LoadedModel(model.id, accelerator, opened.contextTokens, vision = readsImages, contextFixed = contextFixed)
             } catch (e: Throwable) {
                 lastError = e
                 if (accelerator != order.last()) {
@@ -251,7 +268,13 @@ class LiteRtLmBackend(
         val model = modelId ?: "?"
         var plan = request.toConversationPlan(onWarning = { log.log(ServerLog.Level.WARN, "Model '$model': $it", null) })
         if (templateFallback) plan = plan.copy(chatTemplate = chatMlFallbackTemplate())
+        // Only what the engine sees changes; reuse and the finish reason go by the client's request.
+        val textTools = plan.usesTools() && toolsAsText(active)
+        fun ConversationPlan.forEngine() = if (textTools) withToolText() else this
+        fun LiteRtMessageSpec.forEngine() = if (textTools) toToolText() else this
         val reuse = conversationReuse()
+        // Runs next to the kept conversation, which stays untouched for the next turn of the chat.
+        val side = reuse && plan.isSideRequest()
         var usage: Usage? = null
         var chunks = 0
         var outputs = 0
@@ -265,10 +288,21 @@ class LiteRtLmBackend(
         // The conversation of the current attempt until it is kept or closed.
         var current: Started? = null
         suspend fun run(plan: ConversationPlan, allowReuse: Boolean, logDecision: Boolean) {
-            val started = startConversation(active, plan, allowReuse, logDecision)
+            val started = if (side) {
+                startSideConversation(active, plan.forEngine(), logDecision)
+            } else {
+                startConversation(active, plan, plan.forEngine(), allowReuse, logDecision)
+            }
             current = started
             try {
-                started.conversation.send(started.message, plan.toolChoice, plan.images) { prompt, completion ->
+                val toolParser = if (textTools && plan.tools.isNotEmpty()) QwenToolParser(plan.tools) else null
+                suspend fun emitText(part: String) {
+                    if (part.isEmpty()) return
+                    chunks++
+                    text.append(part)
+                    emit(GenerationEvent.Token(part))
+                }
+                started.conversation.send(started.message.forEngine(), plan.forEngine().toolChoice, plan.images) { prompt, completion ->
                     // prompt_tokens is the whole prompt: what the kept conversation held plus what was read now.
                     if (prompt != null && completion != null) {
                         usage = Usage(started.keptTokens + prompt, completion, reusedTokens = started.keptTokens)
@@ -277,14 +311,15 @@ class LiteRtLmBackend(
                     // Channel content does not reach the client, so it is not output (see the retries below).
                     if (output != SessionOutput.ChannelContent) outputs++
                     when (output) {
-                        is SessionOutput.Text -> {
-                            chunks++
-                            text.append(output.text)
-                            emit(GenerationEvent.Token(output.text))
-                        }
+                        is SessionOutput.Text -> emitText(toolParser?.feed(output.text) ?: output.text)
                         is SessionOutput.ToolCalls -> calls += output.calls
                         SessionOutput.ChannelContent -> hiddenContent = true
                     }
+                }
+                toolParser?.finish()?.let { rest ->
+                    emitText(rest.text)
+                    calls += rest.calls
+                    if (rest.malformed) log.log(ServerLog.Level.WARN, "Model '$model' wrote a tool call that is incomplete or names no offered tool; passed on as text", null)
                 }
             } catch (e: Throwable) {
                 current = null
@@ -294,9 +329,21 @@ class LiteRtLmBackend(
                 // so the request reads the full history in a new conversation instead.
                 // An image the engine cannot use is the request's fault, not a refusal to continue.
                 // A template the engine cannot apply is handled by the ChatML fallback below.
-                val imageError = e is EngineException.ImageUnreadable || e is EngineException.ImagesNotSupported
-                val handledElsewhere = e is ToolsRejectedException || e is TemplateRejectedException || imageError
-                if (started.reused && outputs == 0 && e !is CancellationException && !handledElsewhere) {
+                val otherConversationMayWork = outputs == 0 && e !is CancellationException && !handledElsewhere(e)
+                if (side && otherConversationMayWork && e !is EngineException.ContextLengthExceeded && closeKeptForSideRequest(e)) {
+                    hiddenContent = false
+                    return run(plan, allowReuse = false, logDecision = false)
+                }
+                if (started.reused && otherConversationMayWork && e is EngineException.ContextLengthExceeded) {
+                    // Only this conversation is full; the full history may fit again in a new one, and later turns can be reused.
+                    if (logDecision) log.log(ServerLog.Level.INFO, "Conversation started fresh (${FreshReason.CONTEXT_FULL.text})", null)
+                    hiddenContent = false
+                    return run(plan, allowReuse = false, logDecision = false)
+                }
+                if (e is EngineException.ContextLengthExceeded && e.limitTokens > 0) {
+                    contextLimit = if (contextLimit > 0) minOf(contextLimit, e.limitTokens) else e.limitTokens
+                }
+                if (started.reused && otherConversationMayWork) {
                     // It refuses again on later turns: one WARN per load, then every request starts fresh right away.
                     reuseRefused = true
                     log.log(
@@ -367,7 +414,9 @@ class LiteRtLmBackend(
                     hiddenContent -> FreshReason.PREVIOUS_REASONING
                     else -> null
                 }
-                if (reuse && notKept == null && !retriedWithoutTools && !reuseRefused) {
+                if (side) {
+                    runCatching { finished.conversation.close() }
+                } else if (reuse && notKept == null && !retriedWithoutTools && !reuseRefused) {
                     val reply = LiteRtMessageSpec(LiteRtMessageSpec.Kind.MODEL, text.toString(), toolCalls = calls.map { it.toToolCallSpec() })
                     val content = KeptContent(plan.reuseKey(), plan.history + plan.last.toMessageSpec() + reply)
                     kept = KeptConversation(finished.conversation, content, ticket)
@@ -377,11 +426,11 @@ class LiteRtLmBackend(
                     if (reuse && !retriedWithoutTools && notKept != null) previousNotKept = notKept
                 }
             }
-            if (brokenOff && reuse) previousNotKept = FreshReason.PREVIOUS_UNFINISHED
+            if (brokenOff && reuse && !side) previousNotKept = FreshReason.PREVIOUS_UNFINISHED
             reason
         } catch (e: Throwable) {
             current?.let { runCatching { it.conversation.close() } }
-            if (reuse) previousNotKept = FreshReason.PREVIOUS_UNFINISHED
+            if (reuse && !side) previousNotKept = FreshReason.PREVIOUS_UNFINISHED
             if (e is EngineException.ImagesNotSupported) {
                 // The engine has no working vision executor although the load started one (e.g. the encoder only
                 // loads at the first image): the session is text-only from now on, until the next load.
@@ -406,10 +455,10 @@ class LiteRtLmBackend(
     }
 
     /**
-     * Takes the kept conversation if [plan] continues it, otherwise closes it and opens a new one.
+     * Takes the kept conversation if [plan] continues it, otherwise closes it and opens a new one with [enginePlan].
      * [logDecision] is false for the retry without tools: one log line per request.
      */
-    private fun startConversation(active: LiteRtSession, plan: ConversationPlan, allowReuse: Boolean, logDecision: Boolean): Started {
+    private fun startConversation(active: LiteRtSession, plan: ConversationPlan, enginePlan: ConversationPlan, allowReuse: Boolean, logDecision: Boolean): Started {
         val previous = kept
         kept = null
         val notKept = previousNotKept
@@ -424,7 +473,7 @@ class LiteRtLmBackend(
         var detail: String? = null
         if (decision is ReuseDecision.Reuse) {
             val tokens = previous!!.conversation.tokenCount()
-            val room = active.contextTokens
+            val room = contextLimit
             val newTokens = estimateTokens(plan.last)
             // Room for the whole answer is reserved, so a large max_tokens alone can make it "full".
             val reserved = plan.maxOutputTokens ?: 0
@@ -446,12 +495,47 @@ class LiteRtLmBackend(
                 Started(previous!!.conversation, decision.newMessage.toMessageSpec(), keptTokens, reused = true)
             }
             is ReuseDecision.Fresh -> {
-                // Close first: never two conversations (two KV caches) alive at once.
+                // Close first: only a side request may run next to a kept conversation (two KV caches).
                 previous?.let { runCatching { it.conversation.close() } }
                 if (logDecision) log.log(ServerLog.Level.INFO, "Conversation started fresh (${decision.reason.text}${detail?.let { ": $it" }.orEmpty()})", null)
-                Started(active.openConversation(plan), plan.last.toMessageSpec(), 0, reused = false)
+                Started(active.openConversation(enginePlan), plan.last.toMessageSpec(), 0, reused = false)
             }
         }
+    }
+
+    /**
+     * Opens a conversation of its own for a side request; the kept one stays. If the engine cannot open a second one
+     * (each has its own KV cache), the kept one is closed and it is tried once more.
+     */
+    private fun startSideConversation(active: LiteRtSession, plan: ConversationPlan, logDecision: Boolean): Started {
+        if (logDecision) log.log(ServerLog.Level.INFO, "Conversation started separately (side request)", null)
+        val conversation = try {
+            active.openConversation(plan)
+        } catch (e: Throwable) {
+            if (e is CancellationException || handledElsewhere(e) || !closeKeptForSideRequest(e)) throw e
+            active.openConversation(plan)
+        }
+        return Started(conversation, plan.last.toMessageSpec(), 0, reused = false)
+    }
+
+    /**
+     * Whether tools go through the text of the conversation (see [withToolText]): a Qwen3.5 file whose chat template
+     * ignores tools. Asked at the first request with tools, then known until the next load.
+     */
+    private fun toolsAsText(active: LiteRtSession): Boolean = toolsAsText ?: run {
+        val asText = isQwen35(modelPath.orEmpty()) && !active.rendersTools()
+        if (asText) log.log(ServerLog.Level.INFO, "Model '${modelId ?: "?"}': its chat template ignores tools; PocketNode describes them in the system message", null)
+        asText.also { toolsAsText = it }
+    }
+
+    /** Closes the kept conversation because [cause] suggests there is no room for a second one; false without one. */
+    private fun closeKeptForSideRequest(cause: Throwable): Boolean {
+        val previous = kept ?: return false
+        kept = null
+        previousNotKept = FreshReason.CLOSED_FOR_SIDE_REQUEST
+        runCatching { previous.conversation.close() }
+        log.log(ServerLog.Level.WARN, "Model '${modelId ?: "?"}': no second conversation next to the kept one (${cause.message}); closed the kept one", cause)
+        return true
     }
 
     /** Closes the kept conversation if the request [owner] kept it. Only on [dispatcher]. */
@@ -474,19 +558,23 @@ class LiteRtLmBackend(
         session?.let { runCatching { it.close() } }
         session = null
         modelId = null
+        modelPath = null
+        contextLimit = 0
+        toolsAsText = null
         sessionVision = false
     }
 }
 
 /** The context in use for the "loaded" line; empty when the session does not know it. */
-private fun contextText(session: LiteRtSession): String = when {
-    session.contextTokens <= 0 -> ""
-    session.contextFixed -> " with a fixed context of ${session.contextTokens} tokens"
-    else -> " with a context of ${session.contextTokens} tokens"
+private fun contextText(tokens: Int, fixed: Boolean): String = when {
+    tokens <= 0 -> ""
+    fixed -> " with a fixed context of $tokens tokens"
+    else -> " with a context of $tokens tokens"
 }
 
 /** " with speculative decoding, YNNPACK" for the load log line, empty without options. */
 private fun optionsText(options: EngineOptions): String {
-    val names = listOfNotNull("speculative decoding".takeIf { options.speculativeDecoding }, "YNNPACK".takeIf { options.ynnpack })
+    val speculative = if (options.speculativeAdaptive) "adaptive speculative decoding" else "speculative decoding"
+    val names = listOfNotNull(speculative.takeIf { options.speculativeDecoding }, "YNNPACK".takeIf { options.ynnpack })
     return if (names.isEmpty()) "" else " with ${names.joinToString(", ")}"
 }

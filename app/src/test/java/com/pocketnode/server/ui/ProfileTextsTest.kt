@@ -60,6 +60,10 @@ class ProfileTextsTest {
     @Test
     fun `winner text lists the active engine options`() {
         assertEquals(emptyList(), winnerOptionTexts(EngineChoice(Accelerator.CPU, 4, 1.2)))
+        assertEquals(
+            listOf(R.string.opt_winner_speculative_adaptive),
+            winnerOptionTexts(EngineChoice(Accelerator.GPU, 4, 1.2, speculativeDecoding = true, speculativeAdaptive = true)),
+        )
         assertEquals(listOf(R.string.opt_winner_speculative_on), winnerOptionTexts(EngineChoice(Accelerator.GPU, 4, 1.2, speculativeDecoding = true)))
         assertEquals(
             listOf(R.string.opt_winner_speculative_on, R.string.opt_winner_ynnpack_on),
@@ -77,6 +81,10 @@ class ProfileTextsTest {
     @Test
     fun `refinement rows name their engine options`() {
         assertEquals(emptyList(), candidateOptionTexts(EngineOptions()))
+        assertEquals(
+            listOf(R.string.opt_candidate_speculative_adaptive),
+            candidateOptionTexts(EngineOptions(speculativeDecoding = true, speculativeAdaptive = true)),
+        )
         assertEquals(listOf(R.string.opt_candidate_speculative), candidateOptionTexts(EngineOptions(speculativeDecoding = true)))
         assertEquals(listOf(R.string.opt_candidate_ynnpack), candidateOptionTexts(EngineOptions(ynnpack = true)))
         assertEquals(

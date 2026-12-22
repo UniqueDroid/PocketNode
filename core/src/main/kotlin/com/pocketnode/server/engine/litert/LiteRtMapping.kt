@@ -256,7 +256,7 @@ fun LiteRtToolCallSpec.toToolCall(random: Random = Random.Default): ToolCall =
  */
 fun argumentsToJson(arguments: Map<String, Any?>): String = arguments.toJsonElement().toString()
 
-private fun Any?.toJsonElement(): JsonElement = when (this) {
+internal fun Any?.toJsonElement(): JsonElement = when (this) {
     null -> JsonNull
     is JsonElement -> this
     is String -> JsonPrimitive(this)

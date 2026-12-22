@@ -268,6 +268,48 @@ class LiteRtRealModelTest {
     }
 
     @Test
+    fun `a side request between two turns leaves the chat reusable`() = runBlocking {
+        reload()
+        val first = ChatMessage(Role.USER, "My name is Alice. Reply with one short sentence.")
+        val answer = backend.generate(ask(first)).toList().text()
+        val title = backend.generate(ask(ChatMessage(Role.USER, "### Task:\nWrite a title of at most four words for this chat: $answer"), maxTokens = 30)).toList()
+        assertTrue(title.text().isNotBlank())
+        logLines.clear()
+        val second = backend.generate(ask(first, ChatMessage(Role.ASSISTANT, answer), ChatMessage(Role.USER, "What is my name?"))).toList()
+        println("Title: ${title.text()} / second turn: ${second.text()}")
+        assertTrue((second.last() as GenerationEvent.Done).usage!!.reusedTokens > 0, logLines.toString())
+        assertTrue("Alice" in second.text(), second.text())
+    }
+
+    @Test
+    fun `Qwen3_5 makes structured calls and answers from the result`() = runBlocking {
+        assumeTrue(isQwen35(path!!), "only for Qwen3.5")
+        val weather = ToolSpec(
+            "get_weather", "Current weather for a city",
+            """{"type":"object","properties":{"city":{"type":"string"},"days":{"type":"integer"}},"required":["city"]}""",
+        )
+        val question = ChatMessage(Role.USER, "What is the weather in Hamburg right now?")
+        val request = ask(question, maxTokens = 120, sampling = Sampling(topK = 1)).copy(tools = listOf(weather))
+        val events = backend.generate(request).toList()
+        val call = events.filterIsInstance<GenerationEvent.ToolCalls>().single().calls.single()
+        println("Call: ${call.name} ${call.argumentsJson}, text before it: '${events.text()}'")
+        assertEquals("get_weather", call.name)
+        assertTrue("Hamburg" in call.argumentsJson)
+        assertFalse("<tool_call>" in events.text())
+        val next = request.copy(
+            messages = listOf(
+                question,
+                ChatMessage(Role.ASSISTANT, events.text(), toolCalls = listOf(call)),
+                ChatMessage(Role.TOOL, """{"temperature_c":7,"sky":"rain"}""", toolCallId = call.id, toolName = call.name),
+            ),
+        )
+        val answer = backend.generate(next).toList()
+        println("Answer from the result: ${answer.text()}")
+        assertTrue("7" in answer.text(), answer.text())
+        assertTrue((answer.last() as GenerationEvent.Done).usage!!.reusedTokens > 0)
+    }
+
+    @Test
     fun `corrupt model file fails to load`() = runBlocking<Unit> {
         val broken = File.createTempFile("broken", ".litertlm").apply { writeText("not a model") }
         val empty = File.createTempFile("empty", ".litertlm")

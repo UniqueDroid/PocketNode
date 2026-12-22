@@ -72,6 +72,12 @@ private class FakeRuntime(
     val dynamicContext: Boolean = false,
     /** Opening throws when this says so for the accelerator and the requested context. */
     val failContext: (Accelerator, Int?) -> Boolean = { _, _ -> false },
+    /** What the model's chat template does with tools. */
+    val templateShowsTools: Boolean = true,
+    /** Opening a conversation throws while another one is open (not enough memory). */
+    val oneConversation: Boolean = false,
+    /** Sends throw before any output while another conversation is open (memory allocated at the first send). */
+    val sendsAlone: Boolean = false,
     /** Opening with the vision backend throws when this says so for the requested context (text-only is not affected). */
     val failVisionContext: (Int?) -> Boolean = { false },
 ) : LiteRtRuntime {
@@ -144,8 +150,13 @@ private class FakeSession(val runtime: FakeRuntime, val number: Int, maxTokens: 
     /** Conversations not closed yet. */
     val alive get() = conversations.filter { !it.closed }
 
+    var toolChecks = 0
+
+    override fun rendersTools(): Boolean = runtime.templateShowsTools.also { toolChecks++ }
+
     override fun openConversation(plan: ConversationPlan): LiteRtConversation {
         check(!closed) { "session closed" }
+        if (runtime.oneConversation && alive.isNotEmpty()) throw IllegalStateException("no memory for a second KV cache")
         plans += plan
         runtime.events += "open conversation ${conversations.size}"
         return FakeConversation(this, plan, conversations.size).also { conversations += it }
@@ -189,6 +200,7 @@ private class FakeConversation(val session: FakeSession, val plan: ConversationP
         toolChoices += toolChoice
         if (sent.size > 1) runtime.failContinuedSend?.let { throw it }
         runtime.failBeforeOutput?.let { throw it }
+        if (runtime.sendsAlone && session.alive.size > 1) throw IllegalStateException("no memory for a second KV cache")
         if (runtime.rejectTemplate(plan)) {
             throw TemplateRejectedException("Failed to apply template: string and sequence", IllegalStateException("native template"))
         }
@@ -1446,5 +1458,184 @@ class LiteRtLmBackendTest {
         backend.generate(toolRequest).toList()
         assertTrue(logs.any { it.first == ServerLog.Level.WARN && "answering without tools" in it.second }, logs.toString())
         assertEquals(2, runtime.sessions.single().conversations.size)
+    }
+
+    // --- Side requests (Open WebUI's title, tags and follow-up prompts) ---
+
+    private val titleTask = GenerationRequest(listOf(user("### Task:\nGenerate a concise title for the chat.\nUSER: Hi\nASSISTANT: Hallo")))
+
+    @Test
+    fun `a side request leaves the kept conversation for the next turn`() = runTest {
+        val runtime = FakeRuntime()
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        backend.generate(firstTurn).toList()
+        assertEquals(Done(FinishReason.STOP, Usage(7, 2)), backend.generate(titleTask).toList().last())
+        backend.generate(titleTask).toList()
+        backend.generate(secondTurn).toList()
+        val session = runtime.sessions.single()
+        assertEquals(listOf(userSpec("Hi"), userSpec("And?")), session.conversations[0].sent)
+        assertEquals(listOf(true, true), session.conversations.drop(1).map { it.closed })
+        assertEquals(
+            listOf(
+                "Conversation started fresh (first request)",
+                "Conversation started separately (side request)",
+                "Conversation started separately (side request)",
+                "Conversation reused: 9 history tokens not read again",
+            ),
+            infos(),
+        )
+    }
+
+    @Test
+    fun `only a single user message that starts with the task marker is a side request`() {
+        fun side(vararg messages: ChatMessage) = GenerationRequest(messages.toList()).toConversationPlan { 1 }.isSideRequest()
+        assertTrue(side(user("### Task:\nGenerate tags")))
+        assertTrue(side(ChatMessage(Role.SYSTEM, "Be brief"), user("### Task:\nGenerate tags")))
+        assertFalse(side(user("What does ### Task: mean?")))
+        assertFalse(side(user("Hi"), assistant("Hallo"), user("### Task:\nGenerate tags")))
+    }
+
+    @Test
+    fun `a cancelled or failed side request keeps the chat`() = runTest {
+        val runtime = FakeRuntime()
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        backend.generate(firstTurn).toList()
+        backend.generate(titleTask).first()
+        runtime.failSend = IllegalStateException("boom")
+        assertFailsWith<IllegalStateException> { backend.generate(titleTask).toList() }
+        runtime.failSend = null
+        backend.generate(secondTurn).toList()
+        val session = runtime.sessions.single()
+        assertEquals(listOf(session.conversations[0]), session.alive)
+        assertEquals(2, session.conversations[0].sent.size)
+    }
+
+    @Test
+    fun `without memory for a second conversation the kept one is closed and the side request answered`() = runTest {
+        for (runtime in listOf(FakeRuntime(oneConversation = true), FakeRuntime(sendsAlone = true))) {
+            logs.clear()
+            val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+            backend.load(model, Accelerator.GPU, 4)
+            backend.generate(firstTurn).toList()
+            assertEquals(Done(FinishReason.STOP, Usage(7, 2)), backend.generate(titleTask).toList().last())
+            backend.generate(secondTurn).toList()
+            val session = runtime.sessions.single()
+            assertTrue(session.conversations[0].closed)
+            assertEquals(1, session.alive.size)
+            assertTrue(logs.any { it.first == ServerLog.Level.WARN && "second conversation" in it.second }, logs.toString())
+            assertEquals("Conversation started fresh (kept conversation closed for a side request)", infos().last())
+        }
+    }
+
+    @Test
+    fun `with reuse switched off a side request is a normal request`() = runTest {
+        val runtime = FakeRuntime()
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler), reuse = { false })
+        backend.load(model, Accelerator.GPU, 4)
+        backend.generate(titleTask).toList()
+        assertEquals(listOf("Conversation started fresh (reuse switched off)"), infos())
+        assertEquals(emptyList(), runtime.sessions.single().alive)
+    }
+
+    // --- Tools as text (Qwen3.5) ---
+
+    private val qwen = ModelFile("qwen", "/models/Qwen3.5-2B_int8.litertlm", 1)
+    private val qwenCall = "<tool_call>\n<function=get_weather>\n<parameter=city>\nBerlin\n</parameter>\n</function>\n</tool_call>"
+
+    @Test
+    fun `Qwen gets tools as text and its calls come back structured`() = runTest {
+        val runtime = FakeRuntime(templateShowsTools = false, chunks = listOf("Moment.\n\n<tool", qwenCall.removePrefix("<tool")))
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(qwen, Accelerator.GPU, 4)
+        val events = backend.generate(toolRequest).toList()
+        assertEquals("Moment.", events.filterIsInstance<Token>().joinToString("") { it.text })
+        val made = events.filterIsInstance<GenerationEvent.ToolCalls>().single().calls.single()
+        assertEquals("get_weather" to """{"city":"Berlin"}""", made.name to made.argumentsJson)
+        assertEquals(FinishReason.TOOL_CALLS, (events.last() as Done).reason)
+
+        // The result continues the same conversation, as text.
+        backend.generate(
+            toolRequest.copy(
+                messages = toolRequest.messages + ChatMessage(Role.ASSISTANT, "Moment.", toolCalls = listOf(made)) +
+                    ChatMessage(Role.TOOL, "21 °C", toolCallId = made.id, toolName = "get_weather"),
+            ),
+        ).toList()
+        val session = runtime.sessions.single()
+        val conversation = session.conversations.single()
+        assertEquals(emptyList(), conversation.plan.tools)
+        assertTrue("\"name\": \"get_weather\"" in conversation.plan.systemInstruction!!)
+        assertEquals(userSpec("<tool_response>\n21 °C\n</tool_response>"), conversation.sent[1])
+        assertEquals(listOf<ToolChoiceSpec?>(null, null), conversation.toolChoices.toList())
+        assertEquals(1, session.toolChecks)
+    }
+
+    @Test
+    fun `tools stay with the engine for other models and templates that show them`() = runTest {
+        for ((file, shows) in listOf(model to false, qwen to true)) {
+            val runtime = FakeRuntime(templateShowsTools = shows, chunks = listOf(qwenCall))
+            val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+            backend.load(file, Accelerator.GPU, 4)
+            assertEquals(Token(qwenCall), backend.generate(toolRequest).toList().first())
+            assertEquals(toolRequest.tools, runtime.sessions.single().plans.single().tools)
+        }
+    }
+
+    @Test
+    fun `a Qwen chat without tools is untouched`() = runTest {
+        val runtime = FakeRuntime(templateShowsTools = false, chunks = listOf("a ", qwenCall))
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(qwen, Accelerator.GPU, 4)
+        assertEquals(listOf(Token("a "), Token(qwenCall)), backend.generate(firstTurn).toList().dropLast(1))
+        assertEquals(0, runtime.sessions.single().toolChecks)
+    }
+
+    @Test
+    fun `an unusable Qwen call is passed on as text with a warning`() = runTest {
+        val broken = qwenCall.replace("get_weather", "nope")
+        val runtime = FakeRuntime(templateShowsTools = false, chunks = listOf(broken))
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(qwen, Accelerator.GPU, 4)
+        assertEquals(listOf(Token(broken), Done(FinishReason.STOP, Usage(7, 2))), backend.generate(toolRequest).toList())
+        assertTrue(logs.any { it.first == ServerLog.Level.WARN && "passed on as text" in it.second })
+    }
+
+    // --- True context size ---
+
+    @Test
+    fun `Qwen3_5 is loaded with its real context whatever the setting says`() = runTest {
+        val runtime = FakeRuntime(dynamicContext = true)
+        val loaded = backend(runtime, StandardTestDispatcher(testScheduler), context = { 16384 }).load(qwen, Accelerator.GPU, 4)
+        assertEquals(listOf<Int?>(4096), runtime.openedContext.toList())
+        assertEquals(4096, loaded.contextTokens)
+        assertTrue(loaded.contextFixed)
+        assertTrue(logs.any { it.second.endsWith("with a fixed context of 4096 tokens") }, logs.toString())
+    }
+
+    @Test
+    fun `a smaller limit reported by the engine counts for reuse from then on`() = runTest {
+        val runtime = FakeRuntime(dynamicContext = true)
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        runtime.failBeforeOutput = EngineException.ContextLengthExceeded(20)
+        assertFailsWith<EngineException.ContextLengthExceeded> { backend.generate(GenerationRequest(listOf(user("long")))).toList() }
+        runtime.failBeforeOutput = null
+        backend.generate(firstTurn).toList()
+        backend.generate(secondTurn).toList()
+        assertEquals("Conversation started fresh (context full: 9 kept + ~18 new + 0 max output tokens > 20 context tokens)", infos().last())
+    }
+
+    @Test
+    fun `a full kept conversation starts fresh and reuse stays on`() = runTest {
+        val runtime = FakeRuntime(failContinuedSend = EngineException.ContextLengthExceeded(1280))
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        backend.generate(firstTurn).toList()
+        backend.generate(secondTurn).toList()
+        assertEquals("Conversation started fresh (context full)", infos().last())
+        runtime.failContinuedSend = null
+        backend.generate(thirdTurn).toList()
+        assertEquals("Conversation reused: 9 history tokens not read again", infos().last())
     }
 }

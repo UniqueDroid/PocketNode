@@ -56,9 +56,21 @@ enum class FreshReason(val text: String) {
     PREVIOUS_UNFINISHED("previous request did not finish"),
     /** The previous answer carried channel content (reasoning) the client never receives, so it was not kept. */
     PREVIOUS_REASONING("previous answer had hidden reasoning"),
+    /** There was no room for a side request next to the kept conversation, so that one was closed. */
+    CLOSED_FOR_SIDE_REQUEST("kept conversation closed for a side request"),
     /** The engine refused to continue a kept conversation of the loaded model; nothing is kept until the next load. */
     REUSE_UNSUPPORTED("reuse not supported by this model"),
 }
+
+/** How the prompts of Open WebUI's background tasks (title, tags, follow-up questions) start. */
+private const val TASK_MARKER = "### Task:"
+
+/**
+ * A request next to a chat instead of a turn of it: a single user message with a task prompt. It never continues a
+ * conversation and nothing continues it, so it runs in its own conversation and the kept one stays for the chat.
+ */
+fun ConversationPlan.isSideRequest(): Boolean =
+    history.isEmpty() && (last as? LastMessage.User)?.text?.startsWith(TASK_MARKER) == true
 
 sealed interface ReuseDecision {
     data class Fresh(val reason: FreshReason) : ReuseDecision
