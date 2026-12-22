@@ -89,6 +89,9 @@ interface LiteRtSession : AutoCloseable {
      * [close] also closes conversations that are still open.
      */
     fun openConversation(plan: ConversationPlan): LiteRtConversation
+
+    /** Whether the model's chat template shows tools to the model. Many templates silently ignore them. */
+    fun rendersTools(): Boolean = true
 }
 
 /** One LiteRT-LM conversation and its KV cache. Every [send] appends the message and the reply to it. */
@@ -223,6 +226,15 @@ private class RealSession(
             throw e
         }
         return RealConversation(conversation, withTools, contextTokens, onClose = { open -= it }).also { open += it }
+    }
+
+    override fun rendersTools(): Boolean = try {
+        val probe = ToolSpec("pocketnode_probe", null, null)
+        engine.createConversation(ConversationConfig(tools = listOf(tool(ClientTool(probe, log))), automaticToolCalling = false))
+            .use { probe.name in it.renderPrefaceIntoString() }
+    } catch (e: LiteRtLmJniException) {
+        log.log(ServerLog.Level.WARN, "The chat template could not be checked for tool support; treating it as without", e)
+        false
     }
 
     override fun close() {

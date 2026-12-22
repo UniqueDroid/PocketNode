@@ -72,6 +72,8 @@ private class FakeRuntime(
     val dynamicContext: Boolean = false,
     /** Opening throws when this says so for the accelerator and the requested context. */
     val failContext: (Accelerator, Int?) -> Boolean = { _, _ -> false },
+    /** What the model's chat template does with tools. */
+    val templateShowsTools: Boolean = true,
     /** Opening a conversation throws while another one is open (not enough memory). */
     val oneConversation: Boolean = false,
     /** Sends throw before any output while another conversation is open (memory allocated at the first send). */
@@ -147,6 +149,10 @@ private class FakeSession(val runtime: FakeRuntime, val number: Int, maxTokens: 
 
     /** Conversations not closed yet. */
     val alive get() = conversations.filter { !it.closed }
+
+    var toolChecks = 0
+
+    override fun rendersTools(): Boolean = runtime.templateShowsTools.also { toolChecks++ }
 
     override fun openConversation(plan: ConversationPlan): LiteRtConversation {
         check(!closed) { "session closed" }
@@ -1531,5 +1537,67 @@ class LiteRtLmBackendTest {
         backend.generate(titleTask).toList()
         assertEquals(listOf("Conversation started fresh (reuse switched off)"), infos())
         assertEquals(emptyList(), runtime.sessions.single().alive)
+    }
+
+    // --- Tools as text (Qwen3.5) ---
+
+    private val qwen = ModelFile("qwen", "/models/Qwen3.5-2B_int8.litertlm", 1)
+    private val qwenCall = "<tool_call>\n<function=get_weather>\n<parameter=city>\nBerlin\n</parameter>\n</function>\n</tool_call>"
+
+    @Test
+    fun `Qwen gets tools as text and its calls come back structured`() = runTest {
+        val runtime = FakeRuntime(templateShowsTools = false, chunks = listOf("Moment.\n\n<tool", qwenCall.removePrefix("<tool")))
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(qwen, Accelerator.GPU, 4)
+        val events = backend.generate(toolRequest).toList()
+        assertEquals("Moment.", events.filterIsInstance<Token>().joinToString("") { it.text })
+        val made = events.filterIsInstance<GenerationEvent.ToolCalls>().single().calls.single()
+        assertEquals("get_weather" to """{"city":"Berlin"}""", made.name to made.argumentsJson)
+        assertEquals(FinishReason.TOOL_CALLS, (events.last() as Done).reason)
+
+        // The result continues the same conversation, as text.
+        backend.generate(
+            toolRequest.copy(
+                messages = toolRequest.messages + ChatMessage(Role.ASSISTANT, "Moment.", toolCalls = listOf(made)) +
+                    ChatMessage(Role.TOOL, "21 °C", toolCallId = made.id, toolName = "get_weather"),
+            ),
+        ).toList()
+        val session = runtime.sessions.single()
+        val conversation = session.conversations.single()
+        assertEquals(emptyList(), conversation.plan.tools)
+        assertTrue("\"name\": \"get_weather\"" in conversation.plan.systemInstruction!!)
+        assertEquals(userSpec("<tool_response>\n21 °C\n</tool_response>"), conversation.sent[1])
+        assertEquals(listOf<ToolChoiceSpec?>(null, null), conversation.toolChoices.toList())
+        assertEquals(1, session.toolChecks)
+    }
+
+    @Test
+    fun `tools stay with the engine for other models and templates that show them`() = runTest {
+        for ((file, shows) in listOf(model to false, qwen to true)) {
+            val runtime = FakeRuntime(templateShowsTools = shows, chunks = listOf(qwenCall))
+            val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+            backend.load(file, Accelerator.GPU, 4)
+            assertEquals(Token(qwenCall), backend.generate(toolRequest).toList().first())
+            assertEquals(toolRequest.tools, runtime.sessions.single().plans.single().tools)
+        }
+    }
+
+    @Test
+    fun `a Qwen chat without tools is untouched`() = runTest {
+        val runtime = FakeRuntime(templateShowsTools = false, chunks = listOf("a ", qwenCall))
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(qwen, Accelerator.GPU, 4)
+        assertEquals(listOf(Token("a "), Token(qwenCall)), backend.generate(firstTurn).toList().dropLast(1))
+        assertEquals(0, runtime.sessions.single().toolChecks)
+    }
+
+    @Test
+    fun `an unusable Qwen call is passed on as text with a warning`() = runTest {
+        val broken = qwenCall.replace("get_weather", "nope")
+        val runtime = FakeRuntime(templateShowsTools = false, chunks = listOf(broken))
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(qwen, Accelerator.GPU, 4)
+        assertEquals(listOf(Token(broken), Done(FinishReason.STOP, Usage(7, 2))), backend.generate(toolRequest).toList())
+        assertTrue(logs.any { it.first == ServerLog.Level.WARN && "passed on as text" in it.second })
     }
 }

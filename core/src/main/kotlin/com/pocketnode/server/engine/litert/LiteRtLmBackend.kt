@@ -96,6 +96,12 @@ class LiteRtLmBackend(
      */
     private var templateFallback = false
 
+    /** Path of the loaded model file. Only touched on [dispatcher]. */
+    private var modelPath: String? = null
+
+    /** Cached per load by [toolsAsText]. Only touched on [dispatcher]. */
+    private var toolsAsText: Boolean? = null
+
     /** [owner] identifies the request that kept it. */
     private class KeptConversation(val conversation: LiteRtConversation, val content: KeptContent, val owner: Any)
 
@@ -216,6 +222,7 @@ class LiteRtLmBackend(
                 val (opened, readsImages) = openSession(model, accelerator, cpuThreads, options, vision, requested, stepping = !strict)
                 session = opened
                 modelId = model.id
+                modelPath = model.path
                 sessionVision = readsImages
                 val visionText = if (readsImages) " with image support" else ""
                 log.log(ServerLog.Level.INFO, "Model '${model.id}' loaded on $accelerator${optionsText(options)}$visionText${contextText(opened)}", null)
@@ -255,6 +262,10 @@ class LiteRtLmBackend(
         val model = modelId ?: "?"
         var plan = request.toConversationPlan(onWarning = { log.log(ServerLog.Level.WARN, "Model '$model': $it", null) })
         if (templateFallback) plan = plan.copy(chatTemplate = chatMlFallbackTemplate())
+        // Only what the engine sees changes; reuse and the finish reason go by the client's request.
+        val textTools = plan.usesTools() && toolsAsText(active)
+        fun ConversationPlan.forEngine() = if (textTools) withToolText() else this
+        fun LiteRtMessageSpec.forEngine() = if (textTools) toToolText() else this
         val reuse = conversationReuse()
         // Runs next to the kept conversation, which stays untouched for the next turn of the chat.
         val side = reuse && plan.isSideRequest()
@@ -271,10 +282,21 @@ class LiteRtLmBackend(
         // The conversation of the current attempt until it is kept or closed.
         var current: Started? = null
         suspend fun run(plan: ConversationPlan, allowReuse: Boolean, logDecision: Boolean) {
-            val started = if (side) startSideConversation(active, plan, logDecision) else startConversation(active, plan, allowReuse, logDecision)
+            val started = if (side) {
+                startSideConversation(active, plan.forEngine(), logDecision)
+            } else {
+                startConversation(active, plan, plan.forEngine(), allowReuse, logDecision)
+            }
             current = started
             try {
-                started.conversation.send(started.message, plan.toolChoice, plan.images) { prompt, completion ->
+                val toolParser = if (textTools && plan.tools.isNotEmpty()) QwenToolParser(plan.tools) else null
+                suspend fun emitText(part: String) {
+                    if (part.isEmpty()) return
+                    chunks++
+                    text.append(part)
+                    emit(GenerationEvent.Token(part))
+                }
+                started.conversation.send(started.message.forEngine(), plan.forEngine().toolChoice, plan.images) { prompt, completion ->
                     // prompt_tokens is the whole prompt: what the kept conversation held plus what was read now.
                     if (prompt != null && completion != null) {
                         usage = Usage(started.keptTokens + prompt, completion, reusedTokens = started.keptTokens)
@@ -283,14 +305,15 @@ class LiteRtLmBackend(
                     // Channel content does not reach the client, so it is not output (see the retries below).
                     if (output != SessionOutput.ChannelContent) outputs++
                     when (output) {
-                        is SessionOutput.Text -> {
-                            chunks++
-                            text.append(output.text)
-                            emit(GenerationEvent.Token(output.text))
-                        }
+                        is SessionOutput.Text -> emitText(toolParser?.feed(output.text) ?: output.text)
                         is SessionOutput.ToolCalls -> calls += output.calls
                         SessionOutput.ChannelContent -> hiddenContent = true
                     }
+                }
+                toolParser?.finish()?.let { rest ->
+                    emitText(rest.text)
+                    calls += rest.calls
+                    if (rest.malformed) log.log(ServerLog.Level.WARN, "Model '$model' wrote a tool call that is incomplete or names no offered tool; passed on as text", null)
                 }
             } catch (e: Throwable) {
                 current = null
@@ -417,10 +440,10 @@ class LiteRtLmBackend(
     }
 
     /**
-     * Takes the kept conversation if [plan] continues it, otherwise closes it and opens a new one.
+     * Takes the kept conversation if [plan] continues it, otherwise closes it and opens a new one with [enginePlan].
      * [logDecision] is false for the retry without tools: one log line per request.
      */
-    private fun startConversation(active: LiteRtSession, plan: ConversationPlan, allowReuse: Boolean, logDecision: Boolean): Started {
+    private fun startConversation(active: LiteRtSession, plan: ConversationPlan, enginePlan: ConversationPlan, allowReuse: Boolean, logDecision: Boolean): Started {
         val previous = kept
         kept = null
         val notKept = previousNotKept
@@ -460,7 +483,7 @@ class LiteRtLmBackend(
                 // Close first: only a side request may run next to a kept conversation (two KV caches).
                 previous?.let { runCatching { it.conversation.close() } }
                 if (logDecision) log.log(ServerLog.Level.INFO, "Conversation started fresh (${decision.reason.text}${detail?.let { ": $it" }.orEmpty()})", null)
-                Started(active.openConversation(plan), plan.last.toMessageSpec(), 0, reused = false)
+                Started(active.openConversation(enginePlan), plan.last.toMessageSpec(), 0, reused = false)
             }
         }
     }
@@ -478,6 +501,16 @@ class LiteRtLmBackend(
             active.openConversation(plan)
         }
         return Started(conversation, plan.last.toMessageSpec(), 0, reused = false)
+    }
+
+    /**
+     * Whether tools go through the text of the conversation (see [withToolText]): a Qwen3.5 file whose chat template
+     * ignores tools. Asked at the first request with tools, then known until the next load.
+     */
+    private fun toolsAsText(active: LiteRtSession): Boolean = toolsAsText ?: run {
+        val asText = isQwen35(modelPath.orEmpty()) && !active.rendersTools()
+        if (asText) log.log(ServerLog.Level.INFO, "Model '${modelId ?: "?"}': its chat template ignores tools; PocketNode describes them in the system message", null)
+        asText.also { toolsAsText = it }
     }
 
     /** Closes the kept conversation because [cause] suggests there is no room for a second one; false without one. */
@@ -510,6 +543,8 @@ class LiteRtLmBackend(
         session?.let { runCatching { it.close() } }
         session = null
         modelId = null
+        modelPath = null
+        toolsAsText = null
         sessionVision = false
     }
 }
