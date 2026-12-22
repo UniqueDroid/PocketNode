@@ -1,6 +1,6 @@
 # PocketNode – Tuning for the two reference models (design)
 
-Date: 2026-12-22 · Status: proposed, waiting for Jan's approval
+Date: 2026-12-22 · Status: approved by Jan on 2026-12-22
 
 ## Intent
 

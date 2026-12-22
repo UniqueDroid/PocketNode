@@ -75,7 +75,7 @@ class LiteRtLmBackend(
 
     private data class CapabilityKey(val path: String, val size: Long, val lastModified: Long)
 
-    /** The conversation kept after the last request, at most one. Only touched on [dispatcher]. */
+    /** The conversation kept after the last request that was not a side request, at most one. Only touched on [dispatcher]. */
     private var kept: KeptConversation? = null
 
     /**
@@ -101,6 +101,10 @@ class LiteRtLmBackend(
 
     /** A conversation ready to take [message]; [keptTokens] tokens of it were already there (0 for a fresh one). */
     private class Started(val conversation: LiteRtConversation, val message: LiteRtMessageSpec, val keptTokens: Int, val reused: Boolean)
+
+    /** Errors that are about the request or the template: another conversation would not help. */
+    private fun handledElsewhere(e: Throwable) = e is ToolsRejectedException || e is TemplateRejectedException ||
+        e is EngineException.ImageUnreadable || e is EngineException.ImagesNotSupported
 
     /**
      * Closes the loaded engine (and with it the kept conversation) before opening the new one: this is the only place
@@ -252,6 +256,8 @@ class LiteRtLmBackend(
         var plan = request.toConversationPlan(onWarning = { log.log(ServerLog.Level.WARN, "Model '$model': $it", null) })
         if (templateFallback) plan = plan.copy(chatTemplate = chatMlFallbackTemplate())
         val reuse = conversationReuse()
+        // Runs next to the kept conversation, which stays untouched for the next turn of the chat.
+        val side = reuse && plan.isSideRequest()
         var usage: Usage? = null
         var chunks = 0
         var outputs = 0
@@ -265,7 +271,7 @@ class LiteRtLmBackend(
         // The conversation of the current attempt until it is kept or closed.
         var current: Started? = null
         suspend fun run(plan: ConversationPlan, allowReuse: Boolean, logDecision: Boolean) {
-            val started = startConversation(active, plan, allowReuse, logDecision)
+            val started = if (side) startSideConversation(active, plan, logDecision) else startConversation(active, plan, allowReuse, logDecision)
             current = started
             try {
                 started.conversation.send(started.message, plan.toolChoice, plan.images) { prompt, completion ->
@@ -294,9 +300,12 @@ class LiteRtLmBackend(
                 // so the request reads the full history in a new conversation instead.
                 // An image the engine cannot use is the request's fault, not a refusal to continue.
                 // A template the engine cannot apply is handled by the ChatML fallback below.
-                val imageError = e is EngineException.ImageUnreadable || e is EngineException.ImagesNotSupported
-                val handledElsewhere = e is ToolsRejectedException || e is TemplateRejectedException || imageError
-                if (started.reused && outputs == 0 && e !is CancellationException && !handledElsewhere) {
+                val otherConversationMayWork = outputs == 0 && e !is CancellationException && !handledElsewhere(e)
+                if (side && otherConversationMayWork && e !is EngineException.ContextLengthExceeded && closeKeptForSideRequest(e)) {
+                    hiddenContent = false
+                    return run(plan, allowReuse = false, logDecision = false)
+                }
+                if (started.reused && otherConversationMayWork) {
                     // It refuses again on later turns: one WARN per load, then every request starts fresh right away.
                     reuseRefused = true
                     log.log(
@@ -367,7 +376,9 @@ class LiteRtLmBackend(
                     hiddenContent -> FreshReason.PREVIOUS_REASONING
                     else -> null
                 }
-                if (reuse && notKept == null && !retriedWithoutTools && !reuseRefused) {
+                if (side) {
+                    runCatching { finished.conversation.close() }
+                } else if (reuse && notKept == null && !retriedWithoutTools && !reuseRefused) {
                     val reply = LiteRtMessageSpec(LiteRtMessageSpec.Kind.MODEL, text.toString(), toolCalls = calls.map { it.toToolCallSpec() })
                     val content = KeptContent(plan.reuseKey(), plan.history + plan.last.toMessageSpec() + reply)
                     kept = KeptConversation(finished.conversation, content, ticket)
@@ -377,11 +388,11 @@ class LiteRtLmBackend(
                     if (reuse && !retriedWithoutTools && notKept != null) previousNotKept = notKept
                 }
             }
-            if (brokenOff && reuse) previousNotKept = FreshReason.PREVIOUS_UNFINISHED
+            if (brokenOff && reuse && !side) previousNotKept = FreshReason.PREVIOUS_UNFINISHED
             reason
         } catch (e: Throwable) {
             current?.let { runCatching { it.conversation.close() } }
-            if (reuse) previousNotKept = FreshReason.PREVIOUS_UNFINISHED
+            if (reuse && !side) previousNotKept = FreshReason.PREVIOUS_UNFINISHED
             if (e is EngineException.ImagesNotSupported) {
                 // The engine has no working vision executor although the load started one (e.g. the encoder only
                 // loads at the first image): the session is text-only from now on, until the next load.
@@ -446,12 +457,37 @@ class LiteRtLmBackend(
                 Started(previous!!.conversation, decision.newMessage.toMessageSpec(), keptTokens, reused = true)
             }
             is ReuseDecision.Fresh -> {
-                // Close first: never two conversations (two KV caches) alive at once.
+                // Close first: only a side request may run next to a kept conversation (two KV caches).
                 previous?.let { runCatching { it.conversation.close() } }
                 if (logDecision) log.log(ServerLog.Level.INFO, "Conversation started fresh (${decision.reason.text}${detail?.let { ": $it" }.orEmpty()})", null)
                 Started(active.openConversation(plan), plan.last.toMessageSpec(), 0, reused = false)
             }
         }
+    }
+
+    /**
+     * Opens a conversation of its own for a side request; the kept one stays. If the engine cannot open a second one
+     * (each has its own KV cache), the kept one is closed and it is tried once more.
+     */
+    private fun startSideConversation(active: LiteRtSession, plan: ConversationPlan, logDecision: Boolean): Started {
+        if (logDecision) log.log(ServerLog.Level.INFO, "Conversation started separately (side request)", null)
+        val conversation = try {
+            active.openConversation(plan)
+        } catch (e: Throwable) {
+            if (e is CancellationException || handledElsewhere(e) || !closeKeptForSideRequest(e)) throw e
+            active.openConversation(plan)
+        }
+        return Started(conversation, plan.last.toMessageSpec(), 0, reused = false)
+    }
+
+    /** Closes the kept conversation because [cause] suggests there is no room for a second one; false without one. */
+    private fun closeKeptForSideRequest(cause: Throwable): Boolean {
+        val previous = kept ?: return false
+        kept = null
+        previousNotKept = FreshReason.CLOSED_FOR_SIDE_REQUEST
+        runCatching { previous.conversation.close() }
+        log.log(ServerLog.Level.WARN, "Model '${modelId ?: "?"}': no second conversation next to the kept one (${cause.message}); closed the kept one", cause)
+        return true
     }
 
     /** Closes the kept conversation if the request [owner] kept it. Only on [dispatcher]. */

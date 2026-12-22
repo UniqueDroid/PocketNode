@@ -72,6 +72,10 @@ private class FakeRuntime(
     val dynamicContext: Boolean = false,
     /** Opening throws when this says so for the accelerator and the requested context. */
     val failContext: (Accelerator, Int?) -> Boolean = { _, _ -> false },
+    /** Opening a conversation throws while another one is open (not enough memory). */
+    val oneConversation: Boolean = false,
+    /** Sends throw before any output while another conversation is open (memory allocated at the first send). */
+    val sendsAlone: Boolean = false,
     /** Opening with the vision backend throws when this says so for the requested context (text-only is not affected). */
     val failVisionContext: (Int?) -> Boolean = { false },
 ) : LiteRtRuntime {
@@ -146,6 +150,7 @@ private class FakeSession(val runtime: FakeRuntime, val number: Int, maxTokens: 
 
     override fun openConversation(plan: ConversationPlan): LiteRtConversation {
         check(!closed) { "session closed" }
+        if (runtime.oneConversation && alive.isNotEmpty()) throw IllegalStateException("no memory for a second KV cache")
         plans += plan
         runtime.events += "open conversation ${conversations.size}"
         return FakeConversation(this, plan, conversations.size).also { conversations += it }
@@ -189,6 +194,7 @@ private class FakeConversation(val session: FakeSession, val plan: ConversationP
         toolChoices += toolChoice
         if (sent.size > 1) runtime.failContinuedSend?.let { throw it }
         runtime.failBeforeOutput?.let { throw it }
+        if (runtime.sendsAlone && session.alive.size > 1) throw IllegalStateException("no memory for a second KV cache")
         if (runtime.rejectTemplate(plan)) {
             throw TemplateRejectedException("Failed to apply template: string and sequence", IllegalStateException("native template"))
         }
@@ -1446,5 +1452,84 @@ class LiteRtLmBackendTest {
         backend.generate(toolRequest).toList()
         assertTrue(logs.any { it.first == ServerLog.Level.WARN && "answering without tools" in it.second }, logs.toString())
         assertEquals(2, runtime.sessions.single().conversations.size)
+    }
+
+    // --- Side requests (Open WebUI's title, tags and follow-up prompts) ---
+
+    private val titleTask = GenerationRequest(listOf(user("### Task:\nGenerate a concise title for the chat.\nUSER: Hi\nASSISTANT: Hallo")))
+
+    @Test
+    fun `a side request leaves the kept conversation for the next turn`() = runTest {
+        val runtime = FakeRuntime()
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        backend.generate(firstTurn).toList()
+        assertEquals(Done(FinishReason.STOP, Usage(7, 2)), backend.generate(titleTask).toList().last())
+        backend.generate(titleTask).toList()
+        backend.generate(secondTurn).toList()
+        val session = runtime.sessions.single()
+        assertEquals(listOf(userSpec("Hi"), userSpec("And?")), session.conversations[0].sent)
+        assertEquals(listOf(true, true), session.conversations.drop(1).map { it.closed })
+        assertEquals(
+            listOf(
+                "Conversation started fresh (first request)",
+                "Conversation started separately (side request)",
+                "Conversation started separately (side request)",
+                "Conversation reused: 9 history tokens not read again",
+            ),
+            infos(),
+        )
+    }
+
+    @Test
+    fun `only a single user message that starts with the task marker is a side request`() {
+        fun side(vararg messages: ChatMessage) = GenerationRequest(messages.toList()).toConversationPlan { 1 }.isSideRequest()
+        assertTrue(side(user("### Task:\nGenerate tags")))
+        assertTrue(side(ChatMessage(Role.SYSTEM, "Be brief"), user("### Task:\nGenerate tags")))
+        assertFalse(side(user("What does ### Task: mean?")))
+        assertFalse(side(user("Hi"), assistant("Hallo"), user("### Task:\nGenerate tags")))
+    }
+
+    @Test
+    fun `a cancelled or failed side request keeps the chat`() = runTest {
+        val runtime = FakeRuntime()
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+        backend.load(model, Accelerator.GPU, 4)
+        backend.generate(firstTurn).toList()
+        backend.generate(titleTask).first()
+        runtime.failSend = IllegalStateException("boom")
+        assertFailsWith<IllegalStateException> { backend.generate(titleTask).toList() }
+        runtime.failSend = null
+        backend.generate(secondTurn).toList()
+        val session = runtime.sessions.single()
+        assertEquals(listOf(session.conversations[0]), session.alive)
+        assertEquals(2, session.conversations[0].sent.size)
+    }
+
+    @Test
+    fun `without memory for a second conversation the kept one is closed and the side request answered`() = runTest {
+        for (runtime in listOf(FakeRuntime(oneConversation = true), FakeRuntime(sendsAlone = true))) {
+            logs.clear()
+            val backend = backend(runtime, StandardTestDispatcher(testScheduler))
+            backend.load(model, Accelerator.GPU, 4)
+            backend.generate(firstTurn).toList()
+            assertEquals(Done(FinishReason.STOP, Usage(7, 2)), backend.generate(titleTask).toList().last())
+            backend.generate(secondTurn).toList()
+            val session = runtime.sessions.single()
+            assertTrue(session.conversations[0].closed)
+            assertEquals(1, session.alive.size)
+            assertTrue(logs.any { it.first == ServerLog.Level.WARN && "second conversation" in it.second }, logs.toString())
+            assertEquals("Conversation started fresh (kept conversation closed for a side request)", infos().last())
+        }
+    }
+
+    @Test
+    fun `with reuse switched off a side request is a normal request`() = runTest {
+        val runtime = FakeRuntime()
+        val backend = backend(runtime, StandardTestDispatcher(testScheduler), reuse = { false })
+        backend.load(model, Accelerator.GPU, 4)
+        backend.generate(titleTask).toList()
+        assertEquals(listOf("Conversation started fresh (reuse switched off)"), infos())
+        assertEquals(emptyList(), runtime.sessions.single().alive)
     }
 }
